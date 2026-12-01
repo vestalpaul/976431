@@ -72,6 +72,9 @@ import com.schwabquant.app.core.quant.StressScenarioResult
 import com.schwabquant.app.domain.model.AccountSummary
 import com.schwabquant.app.domain.model.AggregatedGreeks
 import com.schwabquant.app.domain.model.AssetCategory
+import com.schwabquant.app.domain.model.ExecutionMode
+import com.schwabquant.app.domain.model.PmccBasisMode
+import com.schwabquant.app.domain.model.PmccLedgerSummary
 import com.schwabquant.app.domain.model.PmccPair
 import com.schwabquant.app.domain.model.PmccSeverity
 import com.schwabquant.app.domain.model.PmccValidationReport
@@ -105,6 +108,7 @@ fun DashboardScreen(
     var pmccHealthExpanded by rememberSaveable { mutableStateOf(true) }
     var ordersExpanded by rememberSaveable { mutableStateOf(false) }
     var showLogTradeDialog by rememberSaveable { mutableStateOf(false) }
+    var showRollLedgerSheet by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage ?: return@LaunchedEffect
@@ -215,8 +219,14 @@ fun DashboardScreen(
                         item {
                             PmccStructureHealthCard(
                                 report = pmccReport,
+                                ledgerSummary = state.pmccLedgerSummary,
+                                isLiveMode = state.executionMode == ExecutionMode.LIVE,
+                                isSyncingRolls = state.isSyncingRolls,
                                 expanded = pmccHealthExpanded,
                                 onToggleExpand = { pmccHealthExpanded = !pmccHealthExpanded }
+                                onToggleExpand = { pmccHealthExpanded = !pmccHealthExpanded },
+                                onSyncRolls = viewModel::syncPmccRolls,
+                                onOpenRollLedger = { showRollLedgerSheet = true }
                             )
                         }
                     }
@@ -330,6 +340,17 @@ fun DashboardScreen(
                 )
                 showLogTradeDialog = false
             }
+        )
+    }
+
+    if (showRollLedgerSheet) {
+        PmccRollLedgerBottomSheet(
+            summary = state.pmccLedgerSummary,
+            isLiveMode = state.executionMode == ExecutionMode.LIVE,
+            isSyncingRolls = state.isSyncingRolls,
+            onSyncRolls = viewModel::syncPmccRolls,
+            onAssignManualLink = viewModel::assignManualRollLink,
+            onDismiss = { showRollLedgerSheet = false }
         )
     }
 }
@@ -790,8 +811,14 @@ private fun StressMatrixCard(
 @Composable
 private fun PmccStructureHealthCard(
     report: PmccValidationReport,
+    ledgerSummary: PmccLedgerSummary?,
+    isLiveMode: Boolean,
+    isSyncingRolls: Boolean,
     expanded: Boolean,
     onToggleExpand: () -> Unit
+    onToggleExpand: () -> Unit,
+    onSyncRolls: () -> Unit,
+    onOpenRollLedger: () -> Unit
 ) {
     val activeFindings = report.findings.filter { it.severity != PmccSeverity.INFO }
     val statusColor = when {
@@ -805,6 +832,7 @@ private fun PmccStructureHealthCard(
         activeFindings.any { it.severity == PmccSeverity.CRITICAL } -> "CRITICAL"
         else -> "${activeFindings.size} ISSUE(S)"
     }
+    val hasLedgerAdjusted = report.pairs.any { it.basisMode == PmccBasisMode.LEDGER_ADJUSTED }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = SchwabQuantTheme.colors.surfaceElevated),
@@ -831,6 +859,10 @@ private fun PmccStructureHealthCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    StatusChip(
+                        text = if (hasLedgerAdjusted) "LEDGER_ADJUSTED" else "OPEN_LEG_COST",
+                        color = if (hasLedgerAdjusted) SchwabQuantTheme.colors.profit else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     StatusChip(text = statusText, color = statusColor)
                     Icon(
                         imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
@@ -840,6 +872,18 @@ private fun PmccStructureHealthCard(
             }
 
             if (expanded) {
+                if (ledgerSummary?.lastStatus == "EMPTY_ANOMALY") {
+                    StatusChip(
+                        text = "TX_SYNC_EMPTY_ANOMALY: 0 txns returned; open leg cost kept",
+                        color = SchwabQuantTheme.colors.warning
+                    )
+                }
+                if (ledgerSummary != null && ledgerSummary.seededPreHistorySymbols.isNotEmpty()) {
+                    StatusChip(
+                        text = "PRE-HISTORY SEED: ${ledgerSummary.seededPreHistorySymbols.sorted().joinToString(", ")}",
+                        color = SchwabQuantTheme.colors.warning
+                    )
+                }
                 report.pairs.forEach { pair ->
                     PmccPairSummaryRow(pair)
                 }
@@ -856,11 +900,40 @@ private fun PmccStructureHealthCard(
                         color = fColor
                     )
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onSyncRolls,
+                        enabled = isLiveMode && !isSyncingRolls,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Sync,
+                            contentDescription = "Sync Rolls",
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (isSyncingRolls) "Syncing..." else "Sync Rolls",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenRollLedger,
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Roll Ledger", maxLines = 1, softWrap = false)
+                    }
+                }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PmccPairSummaryRow(pair: PmccPair) {
     val bufColor = if (pair.widthBufferBasis >= 0.0) {
@@ -887,6 +960,24 @@ private fun PmccPairSummaryRow(pair: PmccPair) {
                 maxLines = 1,
                 softWrap = false
             )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            val isAdj = pair.basisMode == PmccBasisMode.LEDGER_ADJUSTED
+            StatusChip(
+                text = pair.basisMode.name,
+                color = if (isAdj) SchwabQuantTheme.colors.profit else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (isAdj || abs(pair.closedRollCredits) > 1e-6) {
+                val rSign = if (pair.closedRollCredits >= 0.0) "+" else "-"
+                val rColor = if (pair.closedRollCredits >= 0.0) SchwabQuantTheme.colors.profit else SchwabQuantTheme.colors.loss
+                StatusChip(
+                    text = "${rSign}$${fmt2(abs(pair.closedRollCredits))}/sh rolls",
+                    color = rColor
+                )
+            }
         }
         Text(
             text = "W $${fmt2(pair.strikeWidth)} • Basis $${fmt2(pair.netDebitBasis)} • MarkBuf ${markSign}$${fmt2(abs(pair.widthBufferMark))} • NetΔ ${fmt2(pair.netDelta)}",

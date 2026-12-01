@@ -30,6 +30,7 @@ import com.schwabquant.app.domain.usecase.OvernightAlertBuilder
 import com.schwabquant.app.service.SentinelForegroundService
 import com.schwabquant.app.service.SentinelRuntimeCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -210,13 +211,17 @@ class SentinelViewModel @Inject constructor(
             return false
         }
 
-        val collar = input.slippageCollarPct.trim().toDoubleOrNull()?.coerceIn(0.0, 10.0) ?: 0.35
+        val collar = input.slippageCollarPct.trim().toDoubleOrNull()
+            ?.takeIf { it.isFinite() }?.coerceIn(0.0, 10.0) ?: 0.35
         val holdSec = input.holdSeconds.trim().toIntOrNull()?.coerceIn(0, 300) ?: 15
         val minTicks = input.minConsecutiveTicks.trim().toIntOrNull()?.coerceIn(1, 20) ?: 3
-        val maxSpread = input.maxSpreadPct.trim().toDoubleOrNull()?.coerceIn(0.1, 25.0) ?: 1.5
-        val sweepBuf = input.sweepBufferPct.trim().toDoubleOrNull()?.coerceIn(0.0, 15.0) ?: 0.0
+        val maxSpread = input.maxSpreadPct.trim().toDoubleOrNull()
+            ?.takeIf { it.isFinite() }?.coerceIn(0.1, 25.0) ?: 1.5
+        val sweepBuf = input.sweepBufferPct.trim().toDoubleOrNull()
+            ?.takeIf { it.isFinite() }?.coerceIn(0.0, 15.0) ?: 0.0
         val lookback = input.antiKnifeLookbackMinutes.trim().toIntOrNull()?.coerceIn(1, 120) ?: 10
-        val bounce = input.antiKnifeBouncePct.trim().toDoubleOrNull()?.coerceIn(0.05, 10.0) ?: 0.25
+        val bounce = input.antiKnifeBouncePct.trim().toDoubleOrNull()
+            ?.takeIf { it.isFinite() }?.coerceIn(0.05, 10.0) ?: 0.25
 
         val rule = SentinelRule(
             symbol = cleanSym,
@@ -238,24 +243,32 @@ class SentinelViewModel @Inject constructor(
         )
 
         viewModelScope.launch {
-            val id = sentinelRepository.upsertRule(rule)
-            sentinelRepository.recordAuditEvent(
-                category = "SENTINEL_RULE_ARMED",
-                severity = "INFO",
-                symbol = cleanSym,
-                executionMode = uiState.value.executionMode.name,
-                message = "Armed #${id} ${rule.ruleType.displayName} on $cleanSym x$qty @ $${rule.triggerPrice.toPlainString()} (collar ${collar}%, hold ${holdSec}s/${minTicks}t)."
-            )
-            if (!uiState.value.serviceStatus.isServiceRunning) {
-                SentinelForegroundService.startSafely(context)
-                    .onSuccess {
-                        setFeedback("Armed ${rule.ruleType.shortTag} on $cleanSym & started Sentinel.", isError = false)
-                    }
-                    .onFailure { err ->
-                        setFeedback("Rule saved, but service launch blocked: ${err.message}", isError = true)
-                    }
-            } else {
-                setFeedback("Armed ${rule.ruleType.shortTag} on $cleanSym @ $${rule.triggerPrice.toPlainString()}.", isError = false)
+            runCatching {
+                val id = sentinelRepository.upsertRule(rule)
+                sentinelRepository.recordAuditEvent(
+                    category = "SENTINEL_RULE_ARMED",
+                    severity = "INFO",
+                    symbol = cleanSym,
+                    executionMode = uiState.value.executionMode.name,
+                    message = "Armed #${id} ${rule.ruleType.displayName} on $cleanSym x$qty @ $${rule.triggerPrice.toPlainString()} (collar ${collar}%, hold ${holdSec}s/${minTicks}t)."
+                )
+                if (!uiState.value.serviceStatus.isServiceRunning) {
+                    SentinelForegroundService.startSafely(context)
+                        .onSuccess {
+                            setFeedback("Armed ${rule.ruleType.shortTag} on $cleanSym & started Sentinel.", isError = false)
+                        }
+                        .onFailure { err ->
+                            setFeedback("Rule saved, but service launch blocked: ${err.message}", isError = true)
+                        }
+                } else {
+                    setFeedback("Armed ${rule.ruleType.shortTag} on $cleanSym @ $${rule.triggerPrice.toPlainString()}.", isError = false)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                setFeedback(
+                    "Failed to save sentinel rule: ${err.message ?: "persistence error"}",
+                    isError = true
+                )
             }
         }
         return true

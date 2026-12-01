@@ -65,6 +65,7 @@ fun StrategyOptimizerTabContent(
     onPreviewOnChart: (OptimizedStrategyCandidate) -> Unit,
     onDeepAnalysisSingle: (StrategyOptimizationResult) -> Unit,
     onDeepAnalysisAllSeven: () -> Unit,
+    onOpenHeldLeapsFinder: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var methodologyExpanded by rememberSaveable { mutableStateOf(false) }
@@ -79,6 +80,43 @@ fun StrategyOptimizerTabContent(
                 contentPadding = PaddingValues(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (state.heldLeapsForSymbol.isNotEmpty()) {
+                    item(key = "held_leaps_finder_banner") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(onClick = onOpenHeldLeapsFinder)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val actionLabel = if (state.hasUnhedgedLeapsForSymbol) {
+                                    "Evaluate Optimal Short Calls"
+                                } else {
+                                    "Evaluate Short Call Roll"
+                                }
+                                Text(
+                                    text = "You hold ${state.heldLeapsForSymbol.size} LEAPS on ${state.symbol} — $actionLabel",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "Open",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                }
                 item(key = "optimizer_controls") {
                     Surface(
                         color = SchwabQuantTheme.colors.surfaceElevated,

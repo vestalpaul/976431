@@ -1,8 +1,8 @@
 param(
     [string]$ApkPath = "",
     [string]$PackageName = "com.schwabquant.app",
-    [string]$ExpectedVersionName = "1.9.1",
-    [int]$ExpectedVersionCode = 24,
+    [string]$ExpectedVersionName = "2.1.1",
+    [int]$ExpectedVersionCode = 28,
     [string]$DeviceSerial = "",
     [int]$SettleSeconds = 5
 )

@@ -7,6 +7,7 @@ import com.schwabquant.app.data.remote.dto.SchwabSymbolNormalizer
 import com.schwabquant.app.domain.model.AssetCategory
 import com.schwabquant.app.domain.model.LiquidUniverse
 import com.schwabquant.app.domain.model.OrderDraft
+import com.schwabquant.app.domain.model.OrderLeg
 import com.schwabquant.app.domain.model.OrderSide
 import com.schwabquant.app.domain.model.OrderStrategyCategory
 import com.schwabquant.app.domain.model.OrderType
@@ -166,51 +167,223 @@ class EvaluatePreTradeRisksUseCase(
         }
     }
 
+    private data class NormalizedDraftCallLeg(
+        val leg: OrderLeg,
+        val underlying: String,
+        val strike: Double,
+        val dte: Int,
+        val expirationIsoDate: String?,
+        var remainingQuantity: Int
+    )
+
+    private fun normalizeDraftCallLeg(
+        leg: OrderLeg,
+        defaultUnderlying: String,
+        today: LocalDate,
+        defaultDte: Int
+    ): NormalizedDraftCallLeg? {
+        val occ = occSymbolFormatter.parse(leg.symbol)
+        val isCall = leg.isCall ?: occ?.isCall ?: true
+        if (!isCall) return null
+        val strike = leg.strike ?: occ?.strike?.toDouble() ?: return null
+        val expirationIsoDate = leg.expirationIsoDate?.trim()?.takeIf { it.isNotEmpty() }
+            ?: occ?.expiration?.toString()
+        val parsedExpiration = expirationIsoDate?.let { raw ->
+            runCatching { LocalDate.parse(raw.take(10)) }.getOrNull()
+        } ?: occ?.expiration
+        val dte = leg.dte
+            ?: parsedExpiration?.let { ChronoUnit.DAYS.between(today, it).toInt().coerceAtLeast(0) }
+            ?: defaultDte
+        val underlying = SchwabSymbolNormalizer.toDisplaySymbol(
+            leg.underlyingSymbol ?: defaultUnderlying
+        )
+        return NormalizedDraftCallLeg(
+            leg = leg,
+            underlying = underlying,
+            strike = strike,
+            dte = dte,
+            expirationIsoDate = expirationIsoDate,
+            remainingQuantity = leg.quantity.coerceAtLeast(1)
+        )
+    }
+
+    private fun sharesSameExpiration(
+        first: NormalizedDraftCallLeg,
+        second: NormalizedDraftCallLeg
+    ): Boolean {
+        val expA = first.expirationIsoDate?.take(10)
+        val expB = second.expirationIsoDate?.take(10)
+        return if (expA != null && expB != null) {
+            expA == expB
+        } else {
+            first.dte == second.dte
+        }
+    }
+
     private fun checkHeldLeapsRollGatekeeper(
         draft: OrderDraft,
         snapshot: PortfolioSnapshot?,
         today: LocalDate,
         warnings: MutableList<RiskWarning>
     ) {
-        if (snapshot == null || snapshot.positions.isEmpty()) return
-        val newShortOrderLeg = draft.legs.firstOrNull { leg ->
-            leg.category == AssetCategory.OPTION &&
-                (leg.side == OrderSide.SELL_TO_OPEN || leg.side == OrderSide.SELL) &&
-                (leg.isCall ?: occSymbolFormatter.parse(leg.symbol)?.isCall ?: true)
-        } ?: return
+        if (snapshot == null) return
 
-        val cleanUnderlying = SchwabSymbolNormalizer.toDisplaySymbol(
-            newShortOrderLeg.underlyingSymbol ?: draft.underlyingSymbol
-        )
-        val snapshotReport = validatePmccStructureUseCase.validatePortfolio(snapshot.positions)
-        val matchingPairs = snapshotReport.pairs.filter { it.underlying == cleanUnderlying }
-        val matchingUnhedgedLeaps = snapshotReport.unhedgedLeaps.filter { it.underlying == cleanUnderlying }
-        if (matchingPairs.isEmpty() && matchingUnhedgedLeaps.isEmpty()) return
+        val stoCallLegs = draft.legs
+            .filter {
+                it.category == AssetCategory.OPTION &&
+                    (it.side == OrderSide.SELL_TO_OPEN || it.side == OrderSide.SELL)
+            }
+            .mapNotNull { normalizeDraftCallLeg(it, draft.underlyingSymbol, today, defaultDte = 30) }
+        if (stoCallLegs.isEmpty()) return
 
-        val shortOcc = occSymbolFormatter.parse(newShortOrderLeg.symbol)
-        val shortStrike = newShortOrderLeg.strike ?: shortOcc?.strike?.toDouble() ?: return
-        val shortDte = newShortOrderLeg.dte
-            ?: shortOcc?.expiration?.let { ChronoUnit.DAYS.between(today, it).toInt().coerceAtLeast(0) }
-            ?: 30
-        val shortUnitPx = newShortOrderLeg.estimatedUnitPrice?.toDouble()
-            ?: draft.estimatedMid
-            ?: draft.limitPrice?.toDouble()
-            ?: 0.0
-        val candidateShort = PmccOptionLeg(
-            symbol = newShortOrderLeg.symbol,
-            underlying = cleanUnderlying,
-            strike = shortStrike,
-            dte = shortDte,
-            quantity = -newShortOrderLeg.quantity.coerceAtLeast(1).toDouble(),
-            avgCost = shortUnitPx,
-            mark = shortUnitPx,
-            delta = newShortOrderLeg.delta ?: 0.30,
-            isCall = true,
-            expirationIsoDate = newShortOrderLeg.expirationIsoDate ?: shortOcc?.expiration?.toString()
-        )
+        val btoCallLegs = draft.legs
+            .filter {
+                it.category == AssetCategory.OPTION &&
+                    (it.side == OrderSide.BUY_TO_OPEN || it.side == OrderSide.BUY)
+            }
+            .mapNotNull { normalizeDraftCallLeg(it, draft.underlyingSymbol, today, defaultDte = 30) }
 
         val btcOrderLeg = draft.legs.firstOrNull { leg ->
-            leg.category == AssetCategory.OPTION && leg.side == OrderSide.BUY_TO_CLOSE
+            leg.category == AssetCategory.OPTION &&
+                leg.side == OrderSide.BUY_TO_CLOSE &&
+                (leg.isCall ?: occSymbolFormatter.parse(leg.symbol)?.isCall ?: true)
+        }
+
+        // Exclude self-hedged same-expiration spreads (Bear Call Vertical / Iron Condor)
+        for (sto in stoCallLegs) {
+            while (sto.remainingQuantity > 0) {
+                val matchingBto = btoCallLegs.firstOrNull { bto ->
+                    bto.remainingQuantity > 0 &&
+                        bto.underlying == sto.underlying &&
+                        sharesSameExpiration(sto, bto)
+                } ?: break
+                val matchedQty = minOf(sto.remainingQuantity, matchingBto.remainingQuantity)
+                sto.remainingQuantity -= matchedQty
+                matchingBto.remainingQuantity -= matchedQty
+            }
+        }
+
+        val uncoveredDraftShorts = stoCallLegs.filter { it.remainingQuantity > 0 }
+        if (uncoveredDraftShorts.isEmpty()) return
+
+        val primaryShort = uncoveredDraftShorts.first()
+        val cleanUnderlying = primaryShort.underlying
+        val rollCredits = snapshot.closedRollCreditsByLongSymbol.takeIf { it.isNotEmpty() }
+        val snapshotReport = snapshot.pmccReport ?: validatePmccStructureUseCase.validatePortfolio(
+            positions = snapshot.positions,
+            rollCreditsByLongSymbol = rollCredits
+        )
+        val matchingPairs = snapshotReport.pairs.filter { it.underlying == cleanUnderlying }
+        val matchingUnhedgedLeaps = snapshotReport.unhedgedLeaps.filter { it.underlying == cleanUnderlying }
+        val scopedShorts = uncoveredDraftShorts.filter { it.underlying == cleanUnderlying }
+        if (matchingPairs.isEmpty() && matchingUnhedgedLeaps.isEmpty()) {
+            var uncoveredDraftShortCallQty = 0
+            for (sto in scopedShorts) {
+                var remaining = sto.remainingQuantity
+                while (remaining > 0) {
+                    val matchingLongBto = btoCallLegs.firstOrNull { bto ->
+                        bto.remainingQuantity > 0 &&
+                            bto.underlying == cleanUnderlying &&
+                            (sharesSameExpiration(sto, bto) ||
+                                (sto.expirationIsoDate != null &&
+                                    bto.expirationIsoDate != null &&
+                                    bto.expirationIsoDate >= sto.expirationIsoDate) ||
+                                bto.dte >= sto.dte)
+                    } ?: break
+                    val coveredQty = minOf(remaining, matchingLongBto.remainingQuantity)
+                    remaining -= coveredQty
+                    matchingLongBto.remainingQuantity -= coveredQty
+                }
+                uncoveredDraftShortCallQty += remaining
+            }
+            if (uncoveredDraftShortCallQty > 0) {
+                val equitySharesHeld = snapshot.positions
+                    .filter {
+                        SchwabSymbolNormalizer.toDisplaySymbol(it.underlyingSymbol) == cleanUnderlying &&
+                            it.category == AssetCategory.EQUITY &&
+                            it.quantity.toDouble() > 0.0
+                    }
+                    .sumOf { it.quantity.toDouble() }
+                val existingShortCallContracts = snapshot.positions
+                    .filter { pos ->
+                        SchwabSymbolNormalizer.toDisplaySymbol(pos.underlyingSymbol) == cleanUnderlying &&
+                            pos.category == AssetCategory.OPTION &&
+                            pos.quantity.toDouble() < 0.0 &&
+                            (pos.isCall ?: occSymbolFormatter.parse(pos.symbol)?.isCall ?: false)
+                    }
+                    .sumOf { kotlin.math.abs(it.quantity.toDouble()).toInt() }
+                val closingShortCallQty = draft.legs
+                    .filter { leg ->
+                        leg.category == AssetCategory.OPTION &&
+                            leg.side == OrderSide.BUY_TO_CLOSE &&
+                            SchwabSymbolNormalizer.toDisplaySymbol(
+                                leg.underlyingSymbol ?: draft.underlyingSymbol
+                            ) == cleanUnderlying &&
+                            (leg.isCall ?: occSymbolFormatter.parse(leg.symbol)?.isCall ?: true)
+                    }
+                    .sumOf { it.quantity }
+                val netExistingShortCalls = (existingShortCallContracts - closingShortCallQty).coerceAtLeast(0)
+                val availableEquityLots =
+                    (kotlin.math.floor(kotlin.math.max(0.0, equitySharesHeld) / 100.0).toInt() - netExistingShortCalls)
+                        .coerceAtLeast(0)
+                if (uncoveredDraftShortCallQty > availableEquityLots) {
+                    warnings += RiskWarning(
+                        code = RiskRuleCode.NAKED_SHORT_CALL,
+                        severity = RiskSeverity.CRITICAL,
+                        plainEnglishImpact = "Selling $uncoveredDraftShortCallQty $cleanUnderlying call(s) to open without covering LEAPS or sufficient 100-share equity lots exposes this account to uncapped upside assignment loss.",
+                        metricDetail = "$cleanUnderlying Uncovered STO Calls: $uncoveredDraftShortCallQty vs Available Equity Lots: $availableEquityLots (${fmt0(equitySharesHeld)} sh, $netExistingShortCalls open short calls)"
+                    )
+                }
+            }
+            return
+        }
+        val candidateShorts = scopedShorts.map { sto ->
+            val unitPx = sto.leg.estimatedUnitPrice?.toDouble()?.takeIf { it.isFinite() && it > 0.0 }
+                ?: draft.estimatedMid?.takeIf { it.isFinite() && it > 0.0 }
+                ?: draft.limitPrice?.toDouble()?.takeIf { it.isFinite() && it > 0.0 }
+                ?: 0.0
+            PmccOptionLeg(
+                symbol = sto.leg.symbol,
+                underlying = cleanUnderlying,
+                strike = sto.strike,
+                dte = sto.dte,
+                quantity = -sto.remainingQuantity.toDouble(),
+                avgCost = unitPx,
+                mark = unitPx,
+                delta = sto.leg.delta ?: 0.30,
+                isCall = true,
+                expirationIsoDate = sto.expirationIsoDate
+            )
+        }
+        val candidateShort = candidateShorts.first()
+
+        val draftLongCalls = if (btcOrderLeg == null) {
+            btoCallLegs
+                .filter { bto ->
+                    bto.remainingQuantity > 0 &&
+                        bto.underlying == cleanUnderlying &&
+                        scopedShorts.any { sto -> bto.dte > sto.dte }
+                }
+                .map { bto ->
+                    val longUnitPx = bto.leg.estimatedUnitPrice?.toDouble()?.takeIf { it.isFinite() && it > 0.0 }
+                        ?: draft.limitPrice?.toDouble()?.takeIf { it.isFinite() && it > 0.0 }
+                        ?: draft.estimatedMid?.takeIf { it.isFinite() && it > 0.0 }
+                        ?: 0.0
+                    PmccOptionLeg(
+                        symbol = bto.leg.symbol,
+                        underlying = cleanUnderlying,
+                        strike = bto.strike,
+                        dte = bto.dte,
+                        quantity = bto.remainingQuantity.toDouble(),
+                        avgCost = longUnitPx,
+                        mark = longUnitPx,
+                        delta = bto.leg.delta ?: 0.80,
+                        isCall = true,
+                        expirationIsoDate = bto.expirationIsoDate
+                    )
+                }
+        } else {
+            emptyList()
         }
 
         val validationReport = if (btcOrderLeg != null && matchingPairs.isNotEmpty()) {
@@ -220,22 +393,35 @@ class EvaluatePreTradeRisksUseCase(
             val netRollCredit = when (draft.orderType) {
                 OrderType.NET_CREDIT -> draft.limitPrice?.toDouble() ?: draft.estimatedMid ?: 0.0
                 OrderType.NET_DEBIT -> -(draft.limitPrice?.toDouble() ?: draft.estimatedMid ?: 0.0)
-                else -> shortUnitPx - (btcOrderLeg.estimatedUnitPrice?.toDouble() ?: 0.0)
+                else -> candidateShort.avgCost - (btcOrderLeg.estimatedUnitPrice?.toDouble() ?: 0.0)
             }
             validatePmccStructureUseCase.validateCandidateRoll(
                 existingPair = targetPair,
                 newShortLeg = candidateShort,
                 netRollCredit = netRollCredit
             )
+        } else if (draftLongCalls.isNotEmpty()) {
+            val existingLegs = matchingPairs.flatMap { listOf(it.longLeg, it.shortLeg) }
+            val baselineLegs = if (existingLegs.isNotEmpty()) {
+                existingLegs + matchingUnhedgedLeaps
+            } else {
+                matchingUnhedgedLeaps
+            }
+            validatePmccStructureUseCase.validatePmccBook(
+                optionLegs = baselineLegs + draftLongCalls + candidateShorts,
+                rollCreditsByLongSymbol = rollCredits
+            )
         } else if (matchingUnhedgedLeaps.isNotEmpty()) {
             val targetLeaps = matchingUnhedgedLeaps.first()
             validatePmccStructureUseCase.validatePmccBook(
-                optionLegs = listOf(targetLeaps, candidateShort)
+                optionLegs = listOf(targetLeaps) + candidateShorts,
+                rollCreditsByLongSymbol = rollCredits
             )
         } else {
             val existingLegs = matchingPairs.flatMap { listOf(it.longLeg, it.shortLeg) }
             validatePmccStructureUseCase.validatePmccBook(
-                optionLegs = existingLegs + candidateShort
+                optionLegs = existingLegs + candidateShorts,
+                rollCreditsByLongSymbol = rollCredits
             )
         }
 

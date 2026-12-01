@@ -1042,7 +1042,7 @@ class OrderTicketViewModel @Inject constructor(
         category != OrderStrategyCategory.OCO_BRACKET &&
         orderType in setOf(OrderType.LIMIT, OrderType.NET_DEBIT, OrderType.NET_CREDIT)
 
-    private fun buildCurrentDraft(): OrderDraft {
+    internal fun buildCurrentDraft(): OrderDraft {
         val s = editState.value
         val base = currentActiveDraftMeta
         val qty = s.quantityInput.toIntOrNull()?.coerceAtLeast(1) ?: 1
@@ -1117,6 +1117,8 @@ class OrderTicketViewModel @Inject constructor(
                 px?.times(qty)
             }
             s.strategyCategory == OrderStrategyCategory.OCO_BRACKET -> s.estimatedBpr
+            s.strategyCategory == OrderStrategyCategory.SINGLE_OPTION &&
+                legs.singleOrNull()?.side == OrderSide.SELL_TO_OPEN -> s.estimatedBpr
             else -> s.estimatedBpr ?: limitBd?.toDouble()?.times(100.0 * qty)
         }
 

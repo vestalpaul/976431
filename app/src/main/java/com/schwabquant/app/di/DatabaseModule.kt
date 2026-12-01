@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.schwabquant.app.data.local.dao.AuditLogDao
+import com.schwabquant.app.data.local.dao.PmccLedgerDao
 import com.schwabquant.app.data.local.dao.SentinelRuleDao
 import com.schwabquant.app.data.local.dao.ShadowLedgerDao
 import com.schwabquant.app.data.local.dao.WashSaleDao
@@ -126,6 +127,129 @@ object DatabaseModule {
         }
     }
 
+    val MIGRATION_5_6 = object : Migration(5, 6) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `pmcc_broker_executions` (" +
+                    "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                    "`accountHash` TEXT NOT NULL, " +
+                    "`activityId` INTEGER NOT NULL, " +
+                    "`itemIdx` INTEGER NOT NULL, " +
+                    "`tradeTimeMs` INTEGER NOT NULL, " +
+                    "`txType` TEXT NOT NULL, " +
+                    "`classification` TEXT NOT NULL, " +
+                    "`orderId` INTEGER, " +
+                    "`underlyingSymbol` TEXT NOT NULL, " +
+                    "`symbol` TEXT NOT NULL, " +
+                    "`assetType` TEXT NOT NULL, " +
+                    "`putCall` TEXT, " +
+                    "`strike` REAL, " +
+                    "`expirationIsoDate` TEXT, " +
+                    "`quantity` REAL NOT NULL, " +
+                    "`price` REAL NOT NULL, " +
+                    "`allocatedFeeDollars` REAL NOT NULL, " +
+                    "`allocatedFeePerShare` REAL NOT NULL, " +
+                    "`positionEffect` TEXT)"
+            )
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_pmcc_broker_executions_accountHash_activityId_itemIdx` " +
+                    "ON `pmcc_broker_executions` (`accountHash`, `activityId`, `itemIdx`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_pmcc_broker_executions_accountHash` " +
+                    "ON `pmcc_broker_executions` (`accountHash`)"
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `pmcc_leaps_lots` (" +
+                    "`lotId` TEXT NOT NULL, " +
+                    "`accountHash` TEXT NOT NULL, " +
+                    "`underlyingSymbol` TEXT NOT NULL, " +
+                    "`optionSymbol` TEXT NOT NULL, " +
+                    "`strike` REAL NOT NULL, " +
+                    "`expirationIsoDate` TEXT NOT NULL, " +
+                    "`openTimeMs` INTEGER NOT NULL, " +
+                    "`openPrice` REAL NOT NULL, " +
+                    "`openFeePerShare` REAL NOT NULL, " +
+                    "`effectiveEntryDebit` REAL NOT NULL, " +
+                    "`isOpen` INTEGER NOT NULL, " +
+                    "`closeTimeMs` INTEGER, " +
+                    "`closePrice` REAL, " +
+                    "`isPositionSeed` INTEGER NOT NULL, " +
+                    "PRIMARY KEY(`lotId`))"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_pmcc_leaps_lots_accountHash` " +
+                    "ON `pmcc_leaps_lots` (`accountHash`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_pmcc_leaps_lots_optionSymbol` " +
+                    "ON `pmcc_leaps_lots` (`optionSymbol`)"
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `pmcc_short_cycles` (" +
+                    "`cycleId` TEXT NOT NULL, " +
+                    "`accountHash` TEXT NOT NULL, " +
+                    "`underlyingSymbol` TEXT NOT NULL, " +
+                    "`optionSymbol` TEXT NOT NULL, " +
+                    "`strike` REAL NOT NULL, " +
+                    "`expirationIsoDate` TEXT NOT NULL, " +
+                    "`openTimeMs` INTEGER NOT NULL, " +
+                    "`openOrderId` INTEGER, " +
+                    "`openActivityId` INTEGER NOT NULL, " +
+                    "`openPrice` REAL NOT NULL, " +
+                    "`openFeePerShare` REAL NOT NULL, " +
+                    "`openNetCredit` REAL NOT NULL, " +
+                    "`status` TEXT NOT NULL, " +
+                    "`closeTimeMs` INTEGER, " +
+                    "`closeOrderId` INTEGER, " +
+                    "`closeActivityId` INTEGER, " +
+                    "`closePrice` REAL, " +
+                    "`closeFeePerShare` REAL NOT NULL, " +
+                    "`realizedCyclePnl` REAL NOT NULL, " +
+                    "PRIMARY KEY(`cycleId`))"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_pmcc_short_cycles_accountHash` " +
+                    "ON `pmcc_short_cycles` (`accountHash`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_pmcc_short_cycles_underlyingSymbol` " +
+                    "ON `pmcc_short_cycles` (`underlyingSymbol`)"
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `pmcc_roll_links` (" +
+                    "`shortCycleId` TEXT NOT NULL, " +
+                    "`accountHash` TEXT NOT NULL, " +
+                    "`leapsLotId` TEXT NOT NULL, " +
+                    "`method` TEXT NOT NULL, " +
+                    "`updatedAtEpochMs` INTEGER NOT NULL, " +
+                    "PRIMARY KEY(`shortCycleId`))"
+            )
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_pmcc_roll_links_accountHash_shortCycleId` " +
+                    "ON `pmcc_roll_links` (`accountHash`, `shortCycleId`)"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_pmcc_roll_links_leapsLotId` " +
+                    "ON `pmcc_roll_links` (`leapsLotId`)"
+            )
+
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `pmcc_ledger_sync_state` (" +
+                    "`accountHash` TEXT NOT NULL, " +
+                    "`lastSyncEpochMs` INTEGER, " +
+                    "`lastSuccessEpochMs` INTEGER, " +
+                    "`lastStatus` TEXT NOT NULL, " +
+                    "`lastError` TEXT, " +
+                    "`seededPreHistorySymbolsCsv` TEXT NOT NULL, " +
+                    "PRIMARY KEY(`accountHash`))"
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideSchwabQuantDatabase(
@@ -135,7 +259,7 @@ object DatabaseModule {
         SchwabQuantDatabase::class.java,
         "schwab_quant.db"
     )
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
         .build()
 
     @Provides
@@ -152,4 +276,7 @@ object DatabaseModule {
 
     @Provides
     fun provideAuditLogDao(db: SchwabQuantDatabase): AuditLogDao = db.auditLogDao()
+
+    @Provides
+    fun providePmccLedgerDao(db: SchwabQuantDatabase): PmccLedgerDao = db.pmccLedgerDao()
 }

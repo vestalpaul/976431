@@ -1102,6 +1102,159 @@ class SentinelExecutionStateMachineTest {
         }
     }
 
+    @Test
+    fun `MEDIUM-1 handles NaN slippageCollarPct and sweepBufferPct safely without NumberFormatException`() = runTest {
+        val sentinelRepo = FakeSentinelRepository()
+        val orderRepo = FakeOrderRepository().apply {
+            submitStatus = "FILLED"
+            polledOrderStatus = "FILLED"
+        }
+        val portfolioRepo = FakePortfolioRepository(symbol = "GOOG", openEquityQty = 10.0)
+        val nanRule = SentinelRule(
+            id = 301L,
+            symbol = "GOOG",
+            ruleType = SentinelRuleType.LONG_STOP_LOSS,
+            triggerPrice = BigDecimal("270.00"),
+            quantity = 10,
+            slippageCollarPct = Double.NaN,
+            sweepBufferPct = Double.NaN,
+            maxSpreadPct = Double.NaN,
+            antiKnifeBouncePct = Double.NaN,
+            executionMode = ExecutionMode.LIVE
+        )
+        sentinelRepo.upsertRule(nanRule)
+
+        val machine = SentinelExecutionStateMachine(
+            sentinelRepository = sentinelRepo,
+            orderRepository = orderRepo,
+            portfolioRepository = portfolioRepo,
+            alertBuilder = OvernightAlertBuilder(),
+            isLiveModeProvider = { true },
+            accountHashProvider = { "HASH_LIVE_1" },
+            accountEventsFlow = emptyFlow(),
+            settlementDelayMs = 0L
+        )
+
+        val outcome = machine.executeTriggeredRule(
+            rule = nanRule,
+            quote = LiveEquityQuote("GOOG", bidPrice = 269.00, askPrice = 269.20, securityStatus = "Normal"),
+            session = MarketSessionWindow.REGULAR
+        )
+
+        assertTrue(outcome is SentinelExecutionOutcome.Filled)
+        val ticket = orderRepo.submittedTickets.single()
+        // Fallback collar 0.35% on bid 269.00 -> 269.00 * (1 - 0.0035) = 268.06
+        assertEquals(BigDecimal("268.06"), ticket.limitPrice)
+    }
+
+    @Test
+    fun `MEDIUM-1 partial fill plus terminal CANCELED or EXPIRED computes exact unfilled remainder`() = runTest {
+        suspend fun verifyPartialTerminalEscalation(terminalStatus: String, ruleId: Long) {
+            val sentinelRepo = FakeSentinelRepository()
+            val orderRepo = FakeOrderRepository().apply {
+                submitStatus = "WORKING"
+                customOrderStatusProvider = { orderId ->
+                    OrderStatusSnapshot(
+                        orderId = orderId,
+                        status = terminalStatus,
+                        filledQuantity = 4.0,
+                        remainingQuantity = 0.0,
+                        orderQuantity = 10.0
+                    )
+                }
+            }
+            val rule = SentinelRule(
+                id = ruleId,
+                symbol = "GOOG",
+                ruleType = SentinelRuleType.LONG_STOP_LOSS,
+                triggerPrice = BigDecimal("270.00"),
+                quantity = 10,
+                executionMode = ExecutionMode.LIVE
+            )
+            sentinelRepo.upsertRule(rule)
+
+            val machine = SentinelExecutionStateMachine(
+                sentinelRepository = sentinelRepo,
+                orderRepository = orderRepo,
+                portfolioRepository = FakePortfolioRepository(symbol = "GOOG", openEquityQty = 10.0),
+                alertBuilder = OvernightAlertBuilder(),
+                isLiveModeProvider = { true },
+                accountHashProvider = { "HASH_LIVE_1" },
+                accountEventsFlow = emptyFlow(),
+                settlementDelayMs = 0L,
+                fillMonitorTimeoutMs = 500L,
+                fillPollIntervalMs = 10L
+            )
+
+            val outcome = machine.executeTriggeredRule(
+                rule = rule,
+                quote = LiveEquityQuote("GOOG", bidPrice = 269.00, askPrice = 269.20, securityStatus = "Normal"),
+                session = MarketSessionWindow.REGULAR
+            )
+
+            assertTrue(outcome is SentinelExecutionOutcome.UnfilledEscalated, "Expected UnfilledEscalated for $terminalStatus")
+            val escalated = outcome as SentinelExecutionOutcome.UnfilledEscalated
+            assertEquals(6, escalated.repriceDraft.legs.single().quantity)
+            assertTrue(
+                escalated.message.contains("4 filled, 6 remaining"),
+                "Expected '4 filled, 6 remaining' in message: ${escalated.message}"
+            )
+        }
+
+        verifyPartialTerminalEscalation("CANCELED", ruleId = 401L)
+        verifyPartialTerminalEscalation("EXPIRED", ruleId = 402L)
+    }
+
+    @Test
+    fun `MEDIUM-1 terminal CANCELED race after full 10-of-10 fill completes as Filled without duplicate exit`() = runTest {
+        val sentinelRepo = FakeSentinelRepository()
+        val orderRepo = FakeOrderRepository().apply {
+            submitStatus = "WORKING"
+            customOrderStatusProvider = { orderId ->
+                OrderStatusSnapshot(
+                    orderId = orderId,
+                    status = "CANCELED",
+                    filledQuantity = 10.0,
+                    remainingQuantity = 0.0,
+                    orderQuantity = 10.0
+                )
+            }
+        }
+        val rule = SentinelRule(
+            id = 403L,
+            symbol = "GOOG",
+            ruleType = SentinelRuleType.LONG_STOP_LOSS,
+            triggerPrice = BigDecimal("270.00"),
+            quantity = 10,
+            executionMode = ExecutionMode.LIVE
+        )
+        sentinelRepo.upsertRule(rule)
+
+        val machine = SentinelExecutionStateMachine(
+            sentinelRepository = sentinelRepo,
+            orderRepository = orderRepo,
+            portfolioRepository = FakePortfolioRepository(symbol = "GOOG", openEquityQty = 10.0),
+            alertBuilder = OvernightAlertBuilder(),
+            isLiveModeProvider = { true },
+            accountHashProvider = { "HASH_LIVE_1" },
+            accountEventsFlow = emptyFlow(),
+            settlementDelayMs = 0L,
+            fillMonitorTimeoutMs = 500L,
+            fillPollIntervalMs = 10L
+        )
+
+        val outcome = machine.executeTriggeredRule(
+            rule = rule,
+            quote = LiveEquityQuote("GOOG", bidPrice = 269.00, askPrice = 269.20, securityStatus = "Normal"),
+            session = MarketSessionWindow.REGULAR
+        )
+
+        assertTrue(outcome is SentinelExecutionOutcome.Filled, "Full 10/10 fill despite terminal CANCELED must finish as Filled")
+        assertEquals(SentinelRuleStatus.TRIGGERED_FILLED, sentinelRepo.getRuleById(403L)?.status)
+        assertTrue("SENTINEL_EXIT_FILLED" in sentinelRepo.auditEvents)
+        assertTrue("SENTINEL_EXIT_UNFILLED_ESCALATED" !in sentinelRepo.auditEvents)
+    }
+
     // --- Pure-JVM Fakes ---
 
     private class FakeSentinelRepository : SentinelRepository {
@@ -1166,6 +1319,7 @@ class SentinelExecutionStateMachineTest {
         var submitStatus: String = "WORKING"
         var polledOrderStatus: String = "WORKING"
         var polledRemainingQtyOverride: Pair<Boolean, Double?> = false to null
+        var customOrderStatusProvider: ((String) -> OrderStatusSnapshot)? = null
         var failCancelOrder: Boolean = false
         var onOrderFilled: (() -> Unit)? = null
         var onGetWorkingOrders: (() -> Unit)? = null
@@ -1180,6 +1334,9 @@ class SentinelExecutionStateMachineTest {
             return Result.success(workingOrders)
         }
         override suspend fun getOrderStatus(accountHash: String, orderId: String): Result<OrderStatusSnapshot> {
+            customOrderStatusProvider?.let { provider ->
+                return Result.success(provider(orderId))
+            }
             val status = if (orderId in canceledOrderIds) "CANCELED" else polledOrderStatus
             val remQty = if (polledRemainingQtyOverride.first) {
                 polledRemainingQtyOverride.second

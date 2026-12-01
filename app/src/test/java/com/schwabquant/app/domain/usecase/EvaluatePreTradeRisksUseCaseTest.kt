@@ -400,6 +400,451 @@ class EvaluatePreTradeRisksUseCaseTest {
         assertTrue(RiskRuleCode.LOW_CASH_RESERVE in codes)
     }
 
+    @Test
+    fun `LOW-1 staging a new 2-leg PMCC on an underlying holding an active PMCC pair emits zero UNCOVERED_SHORT_CALL warnings`() {
+        val heldLeaps = Position(
+            symbol = "AAPL  271224C00190000",
+            underlyingSymbol = "AAPL",
+            category = AssetCategory.OPTION,
+            quantity = BigDecimal("1"),
+            averageCost = BigDecimal("42.00"),
+            markPrice = BigDecimal("44.00"),
+            marketValue = BigDecimal("4400.00"),
+            unrealizedPnl = BigDecimal("200.00"),
+            unrealizedPnlPercent = 4.76,
+            delta = 0.82,
+            isCall = true,
+            strike = 190.0,
+            expirationDate = today.plusDays(400).toString(),
+            daysToExpiration = 400
+        )
+        val heldShort = Position(
+            symbol = "AAPL  261218C00235000",
+            underlyingSymbol = "AAPL",
+            category = AssetCategory.OPTION,
+            quantity = BigDecimal("-1"),
+            averageCost = BigDecimal("4.00"),
+            markPrice = BigDecimal("3.50"),
+            marketValue = BigDecimal("-350.00"),
+            unrealizedPnl = BigDecimal("50.00"),
+            unrealizedPnlPercent = 12.5,
+            delta = -0.28,
+            isCall = true,
+            strike = 235.0,
+            expirationDate = today.plusDays(30).toString(),
+            daysToExpiration = 30
+        )
+        val snapshot = sampleSnapshot(
+            netLiq = 100_000.0,
+            settledCash = 50_000.0,
+            groups = emptyList(),
+            positions = listOf(heldLeaps, heldShort)
+        )
+
+        val secondPmccDraft = OrderDraft(
+            strategyCategory = OrderStrategyCategory.DIAGONAL,
+            underlyingSymbol = "AAPL",
+            orderType = OrderType.NET_DEBIT,
+            limitPrice = BigDecimal("35.00"),
+            legs = listOf(
+                OrderLeg(
+                    symbol = "AAPL  271224C00195000",
+                    category = AssetCategory.OPTION,
+                    side = OrderSide.BUY_TO_OPEN,
+                    quantity = 1,
+                    underlyingSymbol = "AAPL",
+                    estimatedUnitPrice = BigDecimal("38.00"),
+                    strike = 195.0,
+                    expirationIsoDate = today.plusDays(400).toString(),
+                    dte = 400,
+                    isCall = true,
+                    delta = 0.80
+                ),
+                OrderLeg(
+                    symbol = "AAPL  261224C00240000",
+                    category = AssetCategory.OPTION,
+                    side = OrderSide.SELL_TO_OPEN,
+                    quantity = 1,
+                    underlyingSymbol = "AAPL",
+                    estimatedUnitPrice = BigDecimal("3.00"),
+                    strike = 240.0,
+                    expirationIsoDate = today.plusDays(35).toString(),
+                    dte = 35,
+                    isCall = true,
+                    delta = 0.30
+                )
+            )
+        )
+
+        val assessment = useCase.evaluate(secondPmccDraft, snapshot, emptyList(), today = today)
+        assertFalse(
+            assessment.warnings.any {
+                it.code == RiskRuleCode.PMCC_ROLL_STRUCTURE_RISK ||
+                    it.plainEnglishImpact.contains("UNCOVERED_SHORT_CALL", ignoreCase = true)
+            },
+            "Scaling into a second 2-leg PMCC must not emit false UNCOVERED_SHORT_CALL or PMCC_ROLL_STRUCTURE_RISK warnings: ${assessment.warnings}"
+        )
+    }
+
+    @Test
+    fun `LOW-1 staging a Bear Call Vertical on an underlying holding an active PMCC or unhedged LEAPS emits zero false PMCC warnings`() {
+        val bearCallVerticalDraft = OrderDraft(
+            strategyCategory = OrderStrategyCategory.VERTICAL,
+            underlyingSymbol = "AAPL",
+            orderType = OrderType.NET_CREDIT,
+            limitPrice = BigDecimal("1.00"),
+            legs = listOf(
+                OrderLeg(
+                    symbol = "AAPL  261218C00240000",
+                    category = AssetCategory.OPTION,
+                    side = OrderSide.SELL_TO_OPEN,
+                    quantity = 1,
+                    underlyingSymbol = "AAPL",
+                    estimatedUnitPrice = BigDecimal("2.50"),
+                    strike = 240.0,
+                    expirationIsoDate = today.plusDays(30).toString(),
+                    dte = 30,
+                    isCall = true,
+                    delta = 0.30
+                ),
+                OrderLeg(
+                    symbol = "AAPL  261218C00245000",
+                    category = AssetCategory.OPTION,
+                    side = OrderSide.BUY_TO_OPEN,
+                    quantity = 1,
+                    underlyingSymbol = "AAPL",
+                    estimatedUnitPrice = BigDecimal("1.50"),
+                    strike = 245.0,
+                    expirationIsoDate = today.plusDays(30).toString(),
+                    dte = 30,
+                    isCall = true,
+                    delta = 0.20
+                )
+            )
+        )
+
+        val heldLeaps = Position(
+            symbol = "AAPL  271224C00190000",
+            underlyingSymbol = "AAPL",
+            category = AssetCategory.OPTION,
+            quantity = BigDecimal("1"),
+            averageCost = BigDecimal("55.00"),
+            markPrice = BigDecimal("56.00"),
+            marketValue = BigDecimal("5600.00"),
+            unrealizedPnl = BigDecimal("100.00"),
+            unrealizedPnlPercent = 1.8,
+            delta = 0.85,
+            isCall = true,
+            strike = 190.0,
+            expirationDate = today.plusDays(400).toString(),
+            daysToExpiration = 400
+        )
+        val heldShort = Position(
+            symbol = "AAPL  261218C00235000",
+            underlyingSymbol = "AAPL",
+            category = AssetCategory.OPTION,
+            quantity = BigDecimal("-1"),
+            averageCost = BigDecimal("4.00"),
+            markPrice = BigDecimal("3.50"),
+            marketValue = BigDecimal("-350.00"),
+            unrealizedPnl = BigDecimal("50.00"),
+            unrealizedPnlPercent = 12.5,
+            delta = -0.28,
+            isCall = true,
+            strike = 235.0,
+            expirationDate = today.plusDays(30).toString(),
+            daysToExpiration = 30
+        )
+
+        // Case 1: Holding an active PMCC pair
+        val activePairSnapshot = sampleSnapshot(
+            netLiq = 100_000.0,
+            settledCash = 50_000.0,
+            groups = emptyList(),
+            positions = listOf(heldLeaps, heldShort)
+        )
+        val activePairAssessment = useCase.evaluate(bearCallVerticalDraft, activePairSnapshot, emptyList(), today = today)
+        assertFalse(
+            activePairAssessment.warnings.any {
+                it.code == RiskRuleCode.PMCC_ROLL_STRUCTURE_RISK ||
+                    it.plainEnglishImpact.contains("UNCOVERED_SHORT_CALL", ignoreCase = true)
+            },
+            "Bear Call Vertical alongside active PMCC pair must not trigger PMCC_ROLL_STRUCTURE_RISK: ${activePairAssessment.warnings}"
+        )
+
+        // Case 2: Holding an unhedged LEAPS (with $55 cost that would fail width-to-debit if mis-paired against 240C)
+        val unhedgedLeapsSnapshot = sampleSnapshot(
+            netLiq = 100_000.0,
+            settledCash = 50_000.0,
+            groups = emptyList(),
+            positions = listOf(heldLeaps)
+        )
+        val unhedgedLeapsAssessment = useCase.evaluate(bearCallVerticalDraft, unhedgedLeapsSnapshot, emptyList(), today = today)
+        assertFalse(
+            unhedgedLeapsAssessment.warnings.any {
+                it.code == RiskRuleCode.PMCC_ROLL_STRUCTURE_RISK ||
+                    it.plainEnglishImpact.contains("UNCOVERED_SHORT_CALL", ignoreCase = true)
+            },
+            "Bear Call Vertical alongside unhedged LEAPS must not mis-pair or trigger PMCC_ROLL_STRUCTURE_RISK: ${unhedgedLeapsAssessment.warnings}"
+        )
+    }
+
+    @Test
+    fun `HIGH-1 blocks phantom buffer on negative prior closed roll P&L and clears on positive prior roll credits`() {
+        val occ = com.schwabquant.app.core.quant.OccSymbolFormatter()
+        val testToday = LocalDate.of(2026, 4, 15)
+        val leapsSym = occ.format("XYZ", testToday.plusDays(400), true, BigDecimal("100"))
+        val oldShortSym = occ.format("XYZ", testToday.plusDays(7), true, BigDecimal("125"))
+        val rollTo130Sym = occ.format("XYZ", testToday.plusDays(35), true, BigDecimal("130"))
+        val rollTo125Sym = occ.format("XYZ", testToday.plusDays(35), true, BigDecimal("125"))
+
+        val leapsPos = Position(
+            symbol = leapsSym,
+            underlyingSymbol = "XYZ",
+            category = AssetCategory.OPTION,
+            quantity = BigDecimal.ONE,
+            averageCost = BigDecimal("30.00"),
+            markPrice = BigDecimal("32.00"),
+            marketValue = BigDecimal("3200.00"),
+            unrealizedPnl = BigDecimal("200.00"),
+            unrealizedPnlPercent = 6.67,
+            delta = 0.85,
+            isCall = true,
+            strike = 100.0,
+            expirationDate = testToday.plusDays(400).toString(),
+            daysToExpiration = 400
+        )
+        val oldShortPos = Position(
+            symbol = oldShortSym,
+            underlyingSymbol = "XYZ",
+            category = AssetCategory.OPTION,
+            quantity = BigDecimal("-1"),
+            averageCost = BigDecimal("3.00"),
+            markPrice = BigDecimal("1.50"),
+            marketValue = BigDecimal("-150.00"),
+            unrealizedPnl = BigDecimal("150.00"),
+            unrealizedPnlPercent = 50.0,
+            delta = -0.35,
+            isCall = true,
+            strike = 125.0,
+            expirationDate = testToday.plusDays(7).toString(),
+            daysToExpiration = 7
+        )
+
+        val rollTo130Draft = OrderDraft(
+            strategyCategory = OrderStrategyCategory.DIAGONAL,
+            underlyingSymbol = "XYZ",
+            orderType = OrderType.NET_CREDIT,
+            session = TradingSession.NORMAL,
+            duration = OrderDuration.DAY,
+            limitPrice = BigDecimal("0.50"),
+            legs = listOf(
+                OrderLeg(
+                    symbol = oldShortSym,
+                    category = AssetCategory.OPTION,
+                    side = OrderSide.BUY_TO_CLOSE,
+                    quantity = 1,
+                    underlyingSymbol = "XYZ",
+                    estimatedUnitPrice = BigDecimal("1.50"),
+                    strike = 125.0,
+                    dte = 7,
+                    isCall = true,
+                    expirationIsoDate = testToday.plusDays(7).toString()
+                ),
+                OrderLeg(
+                    symbol = rollTo130Sym,
+                    category = AssetCategory.OPTION,
+                    side = OrderSide.SELL_TO_OPEN,
+                    quantity = 1,
+                    underlyingSymbol = "XYZ",
+                    estimatedUnitPrice = BigDecimal("2.00"),
+                    strike = 130.0,
+                    dte = 35,
+                    isCall = true,
+                    expirationIsoDate = testToday.plusDays(35).toString(),
+                    delta = 0.28
+                )
+            ),
+            estimatedMid = 0.50
+        )
+
+        // Scenario 1: Negative prior closed roll P&L (-$5.00/sh) -> LEDGER_ADJUSTED basis = 30 - 3 - (-5) = $32.00.
+        // Rolling for $0.50 credit leaves $31.50 basis > $30.00 width -> MUST emit WIDTH_TO_DEBIT_BREACH.
+        val negativeLedgerCredits = mapOf(leapsSym to -5.00)
+        val negativeLedgerReport = ValidatePmccStructureUseCase().validatePortfolio(
+            positions = listOf(leapsPos, oldShortPos),
+            rollCreditsByLongSymbol = negativeLedgerCredits
+        )
+        val negSnapshot = sampleSnapshot(
+            netLiq = 100_000.0,
+            settledCash = 50_000.0,
+            groups = emptyList(),
+            positions = listOf(leapsPos, oldShortPos),
+            pmccReport = negativeLedgerReport,
+            closedRollCreditsByLongSymbol = negativeLedgerCredits
+        )
+        val negAssessment = useCase.evaluate(rollTo130Draft, negSnapshot, emptyList(), today = testToday)
+        assertTrue(
+            negAssessment.warnings.any {
+                it.code == RiskRuleCode.PMCC_ROLL_STRUCTURE_RISK &&
+                    it.plainEnglishImpact.contains("WIDTH_TO_DEBIT_BREACH")
+            },
+            "Negative closed roll P&L must block phantom buffer and emit WIDTH_TO_DEBIT_BREACH: ${negAssessment.warnings}"
+        )
+
+        // Also verify when snapshot.pmccReport is null, closedRollCreditsByLongSymbol alone still propagates!
+        val negSnapshotNoCachedReport = negSnapshot.copy(pmccReport = null)
+        val negFallbackAssessment = useCase.evaluate(rollTo130Draft, negSnapshotNoCachedReport, emptyList(), today = testToday)
+        assertTrue(
+            negFallbackAssessment.warnings.any {
+                it.code == RiskRuleCode.PMCC_ROLL_STRUCTURE_RISK &&
+                    it.plainEnglishImpact.contains("WIDTH_TO_DEBIT_BREACH")
+            },
+            "Even with null pmccReport, closedRollCreditsByLongSymbol must preserve LEDGER_ADJUSTED basis"
+        )
+
+        // Scenario 2: Positive prior closed roll credits (+$6.00/sh) -> LEDGER_ADJUSTED basis = 30 - 3 - 6 = $21.00.
+        // Rolling out to 125C ($25.00 width) for $0.50 credit yields $20.50 basis (well under $25.00 width; buffer +$4.50) -> clears WIDTH_TO_DEBIT_BREACH.
+        val positiveLedgerCredits = mapOf(leapsSym to 6.00)
+        val positiveReport = ValidatePmccStructureUseCase().validatePortfolio(
+            positions = listOf(leapsPos, oldShortPos),
+            rollCreditsByLongSymbol = positiveLedgerCredits
+        )
+        val rollTo125Draft = rollTo130Draft.copy(
+            legs = listOf(
+                rollTo130Draft.legs[0],
+                rollTo130Draft.legs[1].copy(symbol = rollTo125Sym, strike = 125.0)
+            )
+        )
+        val posSnapshot = sampleSnapshot(
+            netLiq = 100_000.0,
+            settledCash = 50_000.0,
+            groups = emptyList(),
+            positions = listOf(leapsPos, oldShortPos),
+            pmccReport = positiveReport,
+            closedRollCreditsByLongSymbol = positiveLedgerCredits
+        )
+        val posAssessment = useCase.evaluate(rollTo125Draft, posSnapshot, emptyList(), today = testToday)
+        assertFalse(
+            posAssessment.warnings.any {
+                it.code == RiskRuleCode.PMCC_ROLL_STRUCTURE_RISK &&
+                    it.plainEnglishImpact.contains("WIDTH_TO_DEBIT_BREACH")
+            },
+            "Positive closed roll credits (+$6.00/sh) must prevent false WIDTH_TO_DEBIT_BREACH: ${posAssessment.warnings}"
+        )
+
+        // Scenario 3: Unhedged LEAPS with +$6.00/sh prior closed roll credits; staging 125C ($25 width) short @ $3.00:
+        // Unadjusted basis = 30 - 3 = $27.00 > $25 width (would breach), LEDGER_ADJUSTED = 27 - 6 = $21.00 < $25 (buffer +$4.00 -> clears!).
+        val unhedgedShortWriteDraft = OrderDraft(
+            strategyCategory = OrderStrategyCategory.SINGLE_OPTION,
+            underlyingSymbol = "XYZ",
+            orderType = OrderType.LIMIT,
+            session = TradingSession.NORMAL,
+            duration = OrderDuration.DAY,
+            limitPrice = BigDecimal("3.00"),
+            legs = listOf(
+                OrderLeg(
+                    symbol = rollTo125Sym,
+                    category = AssetCategory.OPTION,
+                    side = OrderSide.SELL_TO_OPEN,
+                    quantity = 1,
+                    underlyingSymbol = "XYZ",
+                    estimatedUnitPrice = BigDecimal("3.00"),
+                    strike = 125.0,
+                    dte = 35,
+                    isCall = true,
+                    expirationIsoDate = testToday.plusDays(35).toString(),
+                    delta = 0.28
+                )
+            ),
+            estimatedMid = 3.00
+        )
+        val unhedgedReport = ValidatePmccStructureUseCase().validatePortfolio(
+            positions = listOf(leapsPos),
+            rollCreditsByLongSymbol = positiveLedgerCredits
+        )
+        val unhedgedSnapshot = sampleSnapshot(
+            netLiq = 100_000.0,
+            settledCash = 50_000.0,
+            groups = emptyList(),
+            positions = listOf(leapsPos),
+            pmccReport = unhedgedReport,
+            closedRollCreditsByLongSymbol = positiveLedgerCredits
+        )
+        val unhedgedAssessment = useCase.evaluate(unhedgedShortWriteDraft, unhedgedSnapshot, emptyList(), today = testToday)
+        assertFalse(
+            unhedgedAssessment.warnings.any {
+                it.code == RiskRuleCode.PMCC_ROLL_STRUCTURE_RISK &&
+                    it.plainEnglishImpact.contains("WIDTH_TO_DEBIT_BREACH")
+            },
+            "Unhedged LEAPS write must preserve prior closedRollCreditsByLongSymbol (+$6.00/sh): ${unhedgedAssessment.warnings}"
+        )
+    }
+
+    @Test
+    fun `V2-1-1 HIGH-3 flags naked SELL_TO_OPEN call as CRITICAL and allows 100-share covered call`() {
+        val localToday = java.time.LocalDate.of(2026, 11, 25)
+        val nakedDraft = OrderDraft(
+            strategyCategory = OrderStrategyCategory.SINGLE_OPTION,
+            underlyingSymbol = "AAPL",
+            orderType = OrderType.LIMIT,
+            session = TradingSession.NORMAL,
+            duration = OrderDuration.DAY,
+            limitPrice = BigDecimal("2.50"),
+            legs = listOf(
+                OrderLeg(
+                    symbol = "AAPL  261218C00240000",
+                    category = AssetCategory.OPTION,
+                    side = OrderSide.SELL_TO_OPEN,
+                    quantity = 1,
+                    underlyingSymbol = "AAPL",
+                    estimatedUnitPrice = BigDecimal("2.50"),
+                    strike = 240.0,
+                    dte = 30,
+                    isCall = true,
+                    expirationIsoDate = localToday.plusDays(30).toString()
+                )
+            ),
+            estimatedMid = 2.50
+        )
+
+        val underCoveredSnapshot = sampleSnapshot(
+            netLiq = 100_000.0,
+            settledCash = 50_000.0,
+            groups = emptyList(),
+            positions = listOf(
+                Position(
+                    symbol = "AAPL",
+                    underlyingSymbol = "AAPL",
+                    category = AssetCategory.EQUITY,
+                    quantity = BigDecimal("50"),
+                    averageCost = BigDecimal("210.00"),
+                    markPrice = BigDecimal("225.00"),
+                    marketValue = BigDecimal("11250.00"),
+                    unrealizedPnl = BigDecimal("750.00"),
+                    unrealizedPnlPercent = 7.1
+                )
+            )
+        )
+
+        val nakedAssessment = useCase.evaluate(nakedDraft, underCoveredSnapshot, emptyList(), today = localToday)
+        val nakedWarning = nakedAssessment.warnings.firstOrNull { it.code == RiskRuleCode.NAKED_SHORT_CALL }
+        assertTrue(nakedWarning != null, "Expected CRITICAL NAKED_SHORT_CALL warning: ${nakedAssessment.warnings}")
+        org.junit.jupiter.api.Assertions.assertEquals(
+            com.schwabquant.app.domain.model.RiskSeverity.CRITICAL,
+            nakedWarning!!.severity
+        )
+
+        val coveredSnapshot = underCoveredSnapshot.copy(
+            positions = listOf(underCoveredSnapshot.positions.first().copy(quantity = BigDecimal("100")))
+        )
+        val coveredAssessment = useCase.evaluate(nakedDraft, coveredSnapshot, emptyList(), today = localToday)
+        assertFalse(
+            coveredAssessment.warnings.any { it.code == RiskRuleCode.NAKED_SHORT_CALL },
+            "100 equity shares must cover 1 SELL_TO_OPEN call without NAKED_SHORT_CALL: ${coveredAssessment.warnings}"
+        )
+    }
+
     private fun group(sym: String, value: Double) = UnderlyingPositionGroup(
         underlyingSymbol = sym,
         underlyingSpot = 100.0,
@@ -417,7 +862,9 @@ class EvaluatePreTradeRisksUseCaseTest {
         netLiq: Double,
         settledCash: Double,
         groups: List<UnderlyingPositionGroup>,
-        positions: List<Position> = emptyList()
+        positions: List<Position> = emptyList(),
+        pmccReport: com.schwabquant.app.domain.model.PmccValidationReport? = null,
+        closedRollCreditsByLongSymbol: Map<String, Double> = emptyMap()
     ) = PortfolioSnapshot(
         dataSource = PortfolioDataSource.SHADOW_PAPER_LEDGER,
         accountSummary = AccountSummary(
@@ -438,6 +885,8 @@ class EvaluatePreTradeRisksUseCaseTest {
         positions = positions,
         groups = groups,
         aggregatedGreeks = AggregatedGreeks(),
-        spySpot = 585.0
+        spySpot = 585.0,
+        pmccReport = pmccReport,
+        closedRollCreditsByLongSymbol = closedRollCreditsByLongSymbol
     )
 }

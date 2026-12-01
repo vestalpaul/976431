@@ -3,11 +3,13 @@ package com.schwabquant.app.di
 import com.schwabquant.app.data.repository.AuthRepositoryImpl
 import com.schwabquant.app.data.repository.MarketDataRepositoryImpl
 import com.schwabquant.app.data.repository.OrderRepositoryImpl
+import com.schwabquant.app.data.repository.PmccLedgerRepositoryImpl
 import com.schwabquant.app.data.repository.PortfolioRepositoryImpl
 import com.schwabquant.app.data.repository.SentinelRepositoryImpl
 import com.schwabquant.app.domain.repository.AuthRepository
 import com.schwabquant.app.domain.repository.MarketDataRepository
 import com.schwabquant.app.domain.repository.OrderRepository
+import com.schwabquant.app.domain.repository.PmccLedgerRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
 import com.schwabquant.app.domain.repository.SentinelRepository
 import dagger.Binds
@@ -39,4 +41,8 @@ abstract class RepositoryModule {
     @Binds
     @Singleton
     abstract fun bindSentinelRepository(impl: SentinelRepositoryImpl): SentinelRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindPmccLedgerRepository(impl: PmccLedgerRepositoryImpl): PmccLedgerRepository
 }

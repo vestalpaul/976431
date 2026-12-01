@@ -50,17 +50,26 @@ class OvernightAlertBuilder @Inject constructor() {
             else -> OrderSide.SELL
         }
 
-        val refPrice = when (side) {
-            OrderSide.SELL -> quote.bidPrice ?: quote.markPrice ?: quote.lastPrice ?: rule.triggerPrice.toDouble()
-            else -> quote.askPrice ?: quote.markPrice ?: quote.lastPrice ?: rule.triggerPrice.toDouble()
-        }.coerceAtLeast(0.01)
+        val triggerFallback = rule.triggerPrice.toDouble().takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
+        val rawRefPrice = when (side) {
+            OrderSide.SELL -> quote.bidPrice?.takeIf { it.isFinite() && it > 0.0 }
+                ?: quote.markPrice?.takeIf { it.isFinite() && it > 0.0 }
+                ?: quote.lastPrice?.takeIf { it.isFinite() && it > 0.0 }
+                ?: triggerFallback
+            else -> quote.askPrice?.takeIf { it.isFinite() && it > 0.0 }
+                ?: quote.markPrice?.takeIf { it.isFinite() && it > 0.0 }
+                ?: quote.lastPrice?.takeIf { it.isFinite() && it > 0.0 }
+                ?: triggerFallback
+        }
+        val refPrice = rawRefPrice.takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
 
-        val collar = rule.slippageCollarPct.coerceAtLeast(0.0) / 100.0
-        val rawLimit = if (side == OrderSide.SELL) {
+        val safeCollarPct = rule.slippageCollarPct.takeIf { it.isFinite() && it >= 0.0 } ?: 0.35
+        val collar = safeCollarPct / 100.0
+        val rawLimit = (if (side == OrderSide.SELL) {
             refPrice * (1.0 - collar)
         } else {
             refPrice * (1.0 + collar)
-        }.coerceAtLeast(0.01)
+        }).takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
         val limitBd = BigDecimal.valueOf(rawLimit).setScale(2, RoundingMode.HALF_UP)
         val qty = rule.quantity.coerceAtLeast(1)
 
@@ -81,9 +90,9 @@ class OvernightAlertBuilder @Inject constructor() {
                     estimatedUnitPrice = limitBd
                 )
             ),
-            estimatedBid = quote.bidPrice ?: refPrice,
-            estimatedMid = quote.midPrice ?: refPrice,
-            estimatedAsk = quote.askPrice ?: refPrice,
+            estimatedBid = quote.bidPrice?.takeIf { it.isFinite() && it > 0.0 } ?: refPrice,
+            estimatedMid = quote.midPrice?.takeIf { it.isFinite() && it > 0.0 } ?: refPrice,
+            estimatedAsk = quote.askPrice?.takeIf { it.isFinite() && it > 0.0 } ?: refPrice,
             estimatedBpr = limitBd.toDouble() * qty,
             sourceLabel = "Overnight Alert ($displaySym) — 7:00 AM Queue",
             simulateImmediateMidFill = false
@@ -109,11 +118,16 @@ class OvernightAlertBuilder @Inject constructor() {
         quote: LiveEquityQuote
     ): OvernightAlertPayload {
         val displaySym = SchwabSymbolNormalizer.toDisplaySymbol(rule.symbol)
-        val refPrice = (quote.askPrice ?: quote.bidPrice ?: quote.markPrice ?: rule.triggerPrice.toDouble())
-            .coerceAtLeast(0.01)
-        val collar = rule.slippageCollarPct.coerceAtLeast(0.0) / 100.0
-        val limitBd = BigDecimal.valueOf((refPrice * (1.0 + collar)).coerceAtLeast(0.01))
-            .setScale(2, RoundingMode.HALF_UP)
+        val triggerFallback = rule.triggerPrice.toDouble().takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
+        val refPrice = (quote.askPrice?.takeIf { it.isFinite() && it > 0.0 }
+            ?: quote.bidPrice?.takeIf { it.isFinite() && it > 0.0 }
+            ?: quote.markPrice?.takeIf { it.isFinite() && it > 0.0 }
+            ?: triggerFallback)
+            .takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
+        val safeCollarPct = rule.slippageCollarPct.takeIf { it.isFinite() && it >= 0.0 } ?: 0.35
+        val collar = safeCollarPct / 100.0
+        val rawLimit = (refPrice * (1.0 + collar)).takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
+        val limitBd = BigDecimal.valueOf(rawLimit).setScale(2, RoundingMode.HALF_UP)
         val qty = rule.quantity.coerceAtLeast(1)
 
         val draft = OrderDraft(
@@ -133,9 +147,9 @@ class OvernightAlertBuilder @Inject constructor() {
                     estimatedUnitPrice = limitBd
                 )
             ),
-            estimatedBid = quote.bidPrice ?: refPrice,
-            estimatedMid = quote.midPrice ?: refPrice,
-            estimatedAsk = quote.askPrice ?: refPrice,
+            estimatedBid = quote.bidPrice?.takeIf { it.isFinite() && it > 0.0 } ?: refPrice,
+            estimatedMid = quote.midPrice?.takeIf { it.isFinite() && it > 0.0 } ?: refPrice,
+            estimatedAsk = quote.askPrice?.takeIf { it.isFinite() && it > 0.0 } ?: refPrice,
             estimatedBpr = limitBd.toDouble() * qty,
             sourceLabel = "Anti-Knife Dip Buy ($displaySym) — Biometric Review",
             simulateImmediateMidFill = true
@@ -164,17 +178,27 @@ class OvernightAlertBuilder @Inject constructor() {
         val expectsShortCover = rule.ruleType == SentinelRuleType.SHORT_STOP_LOSS ||
             (rule.ruleType == SentinelRuleType.TAKE_PROFIT && rule.isShortPosition)
         val side = if (expectsShortCover) OrderSide.BUY_TO_COVER else OrderSide.SELL
-        val refPrice = when (side) {
-            OrderSide.SELL -> quote?.bidPrice ?: quote?.markPrice ?: rule.triggerPrice.toDouble()
-            else -> quote?.askPrice ?: quote?.markPrice ?: rule.triggerPrice.toDouble()
-        }.coerceAtLeast(0.01)
+        val triggerFallback = rule.triggerPrice.toDouble().takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
+        val rawRefPrice = when (side) {
+            OrderSide.SELL -> quote?.bidPrice?.takeIf { it.isFinite() && it > 0.0 }
+                ?: quote?.markPrice?.takeIf { it.isFinite() && it > 0.0 }
+                ?: triggerFallback
+            else -> quote?.askPrice?.takeIf { it.isFinite() && it > 0.0 }
+                ?: quote?.markPrice?.takeIf { it.isFinite() && it > 0.0 }
+                ?: triggerFallback
+        }
+        val refPrice = rawRefPrice.takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
 
-        val widerCollar = (rule.slippageCollarPct.coerceAtLeast(0.35) * 2.0) / 100.0
-        val rawLimit = if (side == OrderSide.SELL) {
+        val safeCollarPct = rule.slippageCollarPct
+            .takeIf { it.isFinite() && it >= 0.0 }
+            ?.coerceAtLeast(0.35)
+            ?: 0.35
+        val widerCollar = (safeCollarPct * 2.0) / 100.0
+        val rawLimit = (if (side == OrderSide.SELL) {
             refPrice * (1.0 - widerCollar)
         } else {
             refPrice * (1.0 + widerCollar)
-        }.coerceAtLeast(0.01)
+        }).takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
         val limitBd = BigDecimal.valueOf(rawLimit).setScale(2, RoundingMode.HALF_UP)
         val baseQty = (overrideQuantity ?: rule.quantity).coerceAtLeast(1)
         val qty = if (heldPositionWholeShares != null && heldPositionWholeShares > 0) {
@@ -202,9 +226,9 @@ class OvernightAlertBuilder @Inject constructor() {
                     estimatedUnitPrice = limitBd
                 )
             ),
-            estimatedBid = quote?.bidPrice ?: refPrice,
-            estimatedMid = quote?.midPrice ?: refPrice,
-            estimatedAsk = quote?.askPrice ?: refPrice,
+            estimatedBid = quote?.bidPrice?.takeIf { it.isFinite() && it > 0.0 } ?: refPrice,
+            estimatedMid = quote?.midPrice?.takeIf { it.isFinite() && it > 0.0 } ?: refPrice,
+            estimatedAsk = quote?.askPrice?.takeIf { it.isFinite() && it > 0.0 } ?: refPrice,
             estimatedBpr = limitBd.toDouble() * qty,
             sourceLabel = "Re-Price Escalated Exit ($displaySym #${trackablePriorId ?: priorOrderId})",
             simulateImmediateMidFill = false,

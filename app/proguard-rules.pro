@@ -49,9 +49,10 @@
 -dontwarn javax.crypto.**
 
 # Room Entities, Database & Generated Implementations
--keep class * extends androidx.room.RoomDatabase
+-keep class * extends androidx.room.RoomDatabase { void <init>(); }
 -keep @androidx.room.Entity class * { *; }
 -keep @androidx.room.Database class * { *; }
+-keep @androidx.room.DatabaseView class * { *; }
 
 # Hilt + WorkManager (@HiltWorker)
 -keep class * extends androidx.work.CoroutineWorker {

@@ -15,6 +15,8 @@ import com.schwabquant.app.domain.model.AssetCategory
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
@@ -382,6 +384,126 @@ class PortfolioRepositoryImplTest {
             snapshot.portfolioAnomalies.none { it.type == com.schwabquant.app.domain.model.PortfolioAnomalyType.CONCENTRATION_OVER_25_PCT },
             "CASH & INDEX groups above 25% weight must not emit CONCENTRATION_OVER_25_PCT"
         )
+    }
+
+    @Test
+    fun `HIGH-1 reactively updates live snapshot pmccReport and closedRollCreditsByLongSymbol when Room ledger changes`() = runTest {
+        val traderApi = io.mockk.mockk<com.schwabquant.app.data.remote.api.SchwabTraderApi>()
+        val marketDataRepo = io.mockk.mockk<com.schwabquant.app.domain.repository.MarketDataRepository>()
+        val ledgerRepo = io.mockk.mockk<com.schwabquant.app.domain.repository.PmccLedgerRepository>()
+        val blackScholes = com.schwabquant.app.core.quant.BlackScholesEngine()
+        val leapsSym = "IWM   280121C00190000"
+        val shortSym = "IWM   261218C00235000"
+
+        val initialSummary = com.schwabquant.app.domain.model.PmccLedgerSummary(
+            accountHash = "hash-ledger",
+            lastSyncEpochMs = 100L,
+            lastStatus = "OK",
+            leapsLots = emptyList(),
+            shortCycles = emptyList(),
+            rollLinks = emptyList(),
+            closedRollCreditsByLongSymbol = emptyMap(),
+            seededPreHistorySymbols = emptySet()
+        )
+        val ledgerFlow = MutableStateFlow(initialSummary)
+        io.mockk.every { ledgerRepo.observeLedgerSummary("hash-ledger") } returns ledgerFlow
+        io.mockk.coEvery { ledgerRepo.getLedgerSummarySnapshot("hash-ledger") } answers { ledgerFlow.value }
+
+        val repo = PortfolioRepositoryImpl(
+            traderApi = traderApi,
+            marketDataRepository = marketDataRepo,
+            shadowLedgerDao = io.mockk.mockk(relaxed = true),
+            washSaleDao = io.mockk.mockk(relaxed = true),
+            credentialVault = FakeVault("hash-ledger"),
+            preferences = io.mockk.mockk(relaxed = true),
+            blackScholesEngine = blackScholes,
+            betaWeightingCalculator = com.schwabquant.app.core.quant.BetaWeightingCalculator(blackScholes),
+            occSymbolFormatter = com.schwabquant.app.core.quant.OccSymbolFormatter(),
+            pmccLedgerRepository = ledgerRepo,
+            validatePmccStructureUseCase = com.schwabquant.app.domain.usecase.ValidatePmccStructureUseCase()
+        )
+
+        io.mockk.coEvery { traderApi.getAccount("hash-ledger", fields = "positions") } returns com.schwabquant.app.data.remote.dto.AccountWrapperDto(
+            securitiesAccount = com.schwabquant.app.data.remote.dto.SecuritiesAccountDto(
+                accountNumber = "12345678",
+                type = "MARGIN",
+                currentBalances = com.schwabquant.app.data.remote.dto.BalancesDto(
+                    liquidationValue = 50_000.0,
+                    cashBalance = 15_000.0,
+                    settledFunds = 15_000.0,
+                    buyingPower = 30_000.0
+                ),
+                positions = listOf(
+                    com.schwabquant.app.data.remote.dto.PositionDto(
+                        longQuantity = 1.0,
+                        averagePrice = 46.00,
+                        marketValue = 4820.0,
+                        instrument = com.schwabquant.app.data.remote.dto.InstrumentDto(
+                            symbol = leapsSym,
+                            underlyingSymbol = "IWM",
+                            assetType = "OPTION",
+                            putCall = "CALL"
+                        )
+                    ),
+                    com.schwabquant.app.data.remote.dto.PositionDto(
+                        shortQuantity = 1.0,
+                        averagePrice = 3.10,
+                        marketValue = -245.0,
+                        instrument = com.schwabquant.app.data.remote.dto.InstrumentDto(
+                            symbol = shortSym,
+                            underlyingSymbol = "IWM",
+                            assetType = "OPTION",
+                            putCall = "CALL"
+                        )
+                    )
+                )
+            )
+        )
+        io.mockk.coEvery { marketDataRepo.getQuotes(any(), any()) } returns Result.success(
+            mapOf(
+                "SPY" to com.schwabquant.app.data.remote.dto.QuoteEntryDto(
+                    symbol = "SPY",
+                    quote = com.schwabquant.app.data.remote.dto.QuoteDetailDto(mark = 585.0, lastPrice = 585.0),
+                    fundamental = com.schwabquant.app.data.remote.dto.FundamentalDto(beta = 1.0)
+                ),
+                "IWM" to com.schwabquant.app.data.remote.dto.QuoteEntryDto(
+                    symbol = "IWM",
+                    quote = com.schwabquant.app.data.remote.dto.QuoteDetailDto(mark = 224.0, lastPrice = 224.0),
+                    fundamental = com.schwabquant.app.data.remote.dto.FundamentalDto(beta = 1.15)
+                )
+            )
+        )
+
+        // Single initial live positions fetch -> initially OPEN_LEG_COST
+        repo.refreshLivePortfolio("hash-ledger").getOrThrow()
+        val observedFlow = repo.observePortfolioSnapshot(com.schwabquant.app.domain.model.PortfolioDataSource.LIVE_SCHWAB_READ_ONLY)
+        val beforeSync = observedFlow.filterNotNull().first()
+        assertNotNull(beforeSync)
+        assertEquals(
+            com.schwabquant.app.domain.model.PmccBasisMode.OPEN_LEG_COST,
+            beforeSync.pmccReport!!.pairs.single().basisMode
+        )
+
+        // Mutate Room ledger summary directly (simulating syncPmccRolls / assignManualRollLink) WITHOUT calling refreshLivePortfolio again
+        ledgerFlow.value = initialSummary.copy(
+            closedRollCreditsByLongSymbol = mapOf(leapsSym to 4.25),
+            seededPreHistorySymbols = setOf("IWM")
+        )
+
+        val afterLedgerMutation = observedFlow.filterNotNull().first()
+        assertNotNull(afterLedgerMutation)
+        assertEquals(4.25, afterLedgerMutation.closedRollCreditsByLongSymbol[leapsSym]!!, 1e-6)
+        val updatedPair = afterLedgerMutation.pmccReport!!.pairs.single()
+        assertEquals(com.schwabquant.app.domain.model.PmccBasisMode.LEDGER_ADJUSTED, updatedPair.basisMode)
+        assertEquals(4.25, updatedPair.closedRollCredits, 1e-6)
+        assertTrue(
+            afterLedgerMutation.portfolioAnomalies.any {
+                it.type == com.schwabquant.app.domain.model.PortfolioAnomalyType.LEAPS_OPEN_PREDATES_API_HISTORY &&
+                    it.symbol == "IWM"
+            }
+        )
+        // Verify Schwab getAccount was called strictly once (no redundant HTTP round-trip)
+        io.mockk.coVerify(exactly = 1) { traderApi.getAccount("hash-ledger", fields = "positions") }
     }
 
     private class FakeVault(private val hash: String) : CredentialVault {

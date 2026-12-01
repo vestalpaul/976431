@@ -23,9 +23,15 @@ val localBuildRootPath = localProps.getProperty("localBuildDir")?.trim()?.takeIf
 
 if (localBuildRootPath != null) {
     val localBuildRoot = File(localBuildRootPath)
-    layout.buildDirectory.set(File(localBuildRoot, "root"))
-    subprojects {
-        layout.buildDirectory.set(File(localBuildRoot, name))
+    val sameDriveRoot = runCatching {
+        rootProject.projectDir.toPath().toRealPath().root ==
+            localBuildRoot.toPath().toAbsolutePath().normalize().root
+    }.getOrDefault(false)
+    if (sameDriveRoot) {
+        layout.buildDirectory.set(File(localBuildRoot, "root"))
+        subprojects {
+            layout.buildDirectory.set(File(localBuildRoot, name))
+        }
     }
 }
 

@@ -859,4 +859,58 @@ class OrderTicketViewModelTest {
         aggregatedGreeks = AggregatedGreeks(),
         spySpot = 550.0
     )
+
+    @Test
+    fun `V2-1-1 MEDIUM-1 SINGLE_OPTION SELL_TO_OPEN leaves estimatedBpr null so concentration checks strike notional`() = runTest {
+        val harness = createHarness(isLive = false)
+        val collectJob = backgroundScope.launch { harness.viewModel.uiState.collect {} }
+
+        harness.stagedOrderHolder.stageDraft(
+            OrderDraft(
+                strategyCategory = OrderStrategyCategory.SINGLE_OPTION,
+                underlyingSymbol = "NVDA",
+                orderType = OrderType.LIMIT,
+                session = TradingSession.NORMAL,
+                duration = OrderDuration.DAY,
+                limitPrice = BigDecimal("2.50"),
+                legs = listOf(
+                    OrderLeg(
+                        symbol = "NVDA  261218C00160000",
+                        category = AssetCategory.OPTION,
+                        side = OrderSide.SELL_TO_OPEN,
+                        quantity = 1,
+                        underlyingSymbol = "NVDA",
+                        estimatedUnitPrice = BigDecimal("2.50"),
+                        strike = 160.0,
+                        isCall = true,
+                        dte = 30
+                    )
+                ),
+                estimatedBid = 2.40,
+                estimatedMid = 2.50,
+                estimatedAsk = 2.60,
+                estimatedBpr = null,
+                sourceLabel = "Test Short Call"
+            )
+        )
+        testScheduler.runCurrent()
+
+        val draft = harness.viewModel.buildCurrentDraft()
+        assertEquals(null, draft.estimatedBpr)
+
+        val smallPortfolio = healthyLiveSnapshot().copy(
+            accountSummary = healthyLiveSnapshot().accountSummary.copy(
+                netLiquidationValue = BigDecimal("15000.00"),
+                cashBalance = BigDecimal("15000.00"),
+                settledCash = BigDecimal("15000.00"),
+                cashBufferPercent = 100.0
+            )
+        )
+        val assessment = EvaluatePreTradeRisksUseCase().evaluate(draft, smallPortfolio, emptyList())
+        assertTrue(
+            assessment.warnings.any { it.code == RiskRuleCode.CONCENTRATION_BREACH },
+            "160C x 100 ($16,000) vs $15,000 portfolio must trigger CONCENTRATION_BREACH: ${assessment.warnings}"
+        )
+        collectJob.cancel()
+    }
 }

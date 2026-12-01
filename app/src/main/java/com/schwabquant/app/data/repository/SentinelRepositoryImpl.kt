@@ -45,6 +45,10 @@ class SentinelRepositoryImpl @Inject constructor(
     override suspend fun upsertRule(rule: SentinelRule): Long {
         val now = System.currentTimeMillis()
         val displaySym = SchwabSymbolNormalizer.toDisplaySymbol(rule.symbol)
+        val safeSlippageCollarPct = rule.slippageCollarPct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.35
+        val safeMaxSpreadPct = rule.maxSpreadPct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 1.5
+        val safeSweepBufferPct = rule.sweepBufferPct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0
+        val safeAntiKnifeBouncePct = rule.antiKnifeBouncePct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.25
         val entity = SentinelRuleEntity(
             id = rule.id,
             symbol = displaySym,
@@ -59,12 +63,12 @@ class SentinelRepositoryImpl @Inject constructor(
             isShadowMode = rule.executionMode == ExecutionMode.SHADOW,
             createdAtEpochMs = if (rule.createdAtEpochMs == 0L) now else rule.createdAtEpochMs,
             updatedAtEpochMs = now,
-            slippageCollarPct = rule.slippageCollarPct.coerceAtLeast(0.0),
+            slippageCollarPct = safeSlippageCollarPct,
             minConsecutiveTicks = rule.minConsecutiveTicks.coerceAtLeast(1),
-            maxSpreadPct = rule.maxSpreadPct.coerceAtLeast(0.0),
-            sweepBufferPct = rule.sweepBufferPct.coerceAtLeast(0.0),
+            maxSpreadPct = safeMaxSpreadPct,
+            sweepBufferPct = safeSweepBufferPct,
             antiKnifeLookbackMinutes = rule.antiKnifeLookbackMinutes.coerceAtLeast(1),
-            antiKnifeBouncePct = rule.antiKnifeBouncePct.coerceAtLeast(0.0),
+            antiKnifeBouncePct = safeAntiKnifeBouncePct,
             isShortPosition = rule.isShortPosition || rule.ruleType == SentinelRuleType.SHORT_STOP_LOSS,
             lastTriggerNote = rule.lastTriggerNote,
             lastSubmittedOrderId = rule.lastSubmittedOrderId
@@ -144,13 +148,13 @@ class SentinelRepositoryImpl @Inject constructor(
             ruleType = parsedRuleType,
             triggerPrice = triggerPrice.toBigDecimalOrNull() ?: BigDecimal.ZERO,
             quantity = quantity.coerceAtLeast(1),
-            slippageCollarPct = slippageCollarPct,
+            slippageCollarPct = slippageCollarPct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.35,
             holdSeconds = holdSeconds,
             minConsecutiveTicks = minConsecutiveTicks,
-            maxSpreadPct = maxSpreadPct,
-            sweepBufferPct = sweepBufferPct,
+            maxSpreadPct = maxSpreadPct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 1.5,
+            sweepBufferPct = sweepBufferPct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.0,
             antiKnifeLookbackMinutes = antiKnifeLookbackMinutes,
-            antiKnifeBouncePct = antiKnifeBouncePct,
+            antiKnifeBouncePct = antiKnifeBouncePct.takeIf { it.isFinite() }?.coerceAtLeast(0.0) ?: 0.25,
             isShortPosition = isShortPosition || parsedRuleType == SentinelRuleType.SHORT_STOP_LOSS,
             session = runCatching { TradingSession.valueOf(session) }.getOrDefault(TradingSession.SEAMLESS),
             status = parsedStatus,

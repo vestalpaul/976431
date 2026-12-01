@@ -479,18 +479,25 @@ class SentinelExecutionStateMachine(
                 }
 
                 // STEP 5: Boundary-safe SEAMLESS LIMIT DAY collar-protected exit (Safeguard #3 + H-2 BRK/B)
-                val refPrice = if (exitSide == OrderSide.SELL) {
-                    pricingQuote.bidPrice ?: pricingQuote.markPrice ?: rule.triggerPrice.toDouble()
+                val triggerFallback = rule.triggerPrice.toDouble().takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
+                val rawRefPrice = if (exitSide == OrderSide.SELL) {
+                    pricingQuote.bidPrice?.takeIf { it.isFinite() && it > 0.0 }
+                        ?: pricingQuote.markPrice?.takeIf { it.isFinite() && it > 0.0 }
+                        ?: triggerFallback
                 } else {
-                    pricingQuote.askPrice ?: pricingQuote.markPrice ?: rule.triggerPrice.toDouble()
-                }.coerceAtLeast(0.01)
+                    pricingQuote.askPrice?.takeIf { it.isFinite() && it > 0.0 }
+                        ?: pricingQuote.markPrice?.takeIf { it.isFinite() && it > 0.0 }
+                        ?: triggerFallback
+                }
+                val refPrice = rawRefPrice.takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
 
-                val collarFraction = rule.slippageCollarPct.coerceAtLeast(0.0) / 100.0
-                val rawLimit = if (exitSide == OrderSide.SELL) {
+                val safeCollarPct = rule.slippageCollarPct.takeIf { it.isFinite() && it >= 0.0 } ?: 0.35
+                val collarFraction = safeCollarPct / 100.0
+                val rawLimit = (if (exitSide == OrderSide.SELL) {
                     refPrice * (1.0 - collarFraction)
                 } else {
                     refPrice * (1.0 + collarFraction)
-                }.coerceAtLeast(0.01)
+                }).takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
                 val limitPrice = BigDecimal.valueOf(rawLimit).setScale(2, RoundingMode.HALF_UP)
 
                 // Safeguard #3: Always use SEAMLESS + LIMIT + DAY across 07:00-19:59:59 ET
@@ -636,14 +643,45 @@ class SentinelExecutionStateMachine(
                     )
                 }
 
-                // Unfilled or partially filled after timeout -> UNFILLED_ESCALATED with cancel-before-replace draft
-                val remainingWhole = if (monitorOutcome.filledQuantity > 0.0 && monitorOutcome.remainingQuantity > 0.0) {
-                    floor(monitorOutcome.remainingQuantity).toInt().coerceAtLeast(1)
+                // Unfilled or partially filled after timeout/abort -> check remaining vs full fill race
+                val filledWhole = floor(monitorOutcome.filledQuantity).toInt().coerceAtLeast(0)
+                val unfilledFromSubmitted = (exitQty - filledWhole).coerceAtLeast(0)
+                val remainingWhole = if (filledWhole > 0) {
+                    val reportedRemaining = monitorOutcome.remainingQuantity
+                        .takeIf { it.isFinite() && it > 0.0 }
+                        ?.let { floor(it).toInt().coerceAtMost(unfilledFromSubmitted) }
+                    (reportedRemaining ?: unfilledFromSubmitted).coerceAtLeast(0)
                 } else {
                     exitQty
                 }
-                val partialTag = if (monitorOutcome.filledQuantity > 0.0) {
-                    " (partial fill: ${monitorOutcome.filledQuantity.toInt()} filled, $remainingWhole remaining)"
+                if (filledWhole > 0 && remainingWhole == 0) {
+                    if (!isLiveBeforeSubmit) {
+                        portfolioRepository.refreshShadowPortfolio()
+                    }
+                    val msg = "${modeBeforeSubmit.name} exit FILLED (${submitResult.orderId}): ${exitSide.name} ${exitQty}x $displaySym @ $${limitPrice.toPlainString()}."
+                    sentinelRepository.updateRuleStatusWithNote(
+                        ruleId = rule.id,
+                        status = SentinelRuleStatus.TRIGGERED_FILLED,
+                        note = msg,
+                        lastSubmittedOrderId = submitResult.orderId
+                    )
+                    sentinelRepository.recordAuditEvent(
+                        category = "SENTINEL_EXIT_FILLED",
+                        severity = "INFO",
+                        symbol = displaySym,
+                        executionMode = modeBeforeSubmit.name,
+                        message = msg
+                    )
+                    return@withLock SentinelExecutionOutcome.Filled(
+                        ruleId = rule.id,
+                        orderId = submitResult.orderId,
+                        fillPrice = limitPrice,
+                        executionMode = modeBeforeSubmit,
+                        message = msg
+                    )
+                }
+                val partialTag = if (filledWhole > 0) {
+                    " (partial fill: $filledWhole filled, $remainingWhole remaining)"
                 } else {
                     ""
                 }
@@ -929,8 +967,9 @@ class SentinelExecutionStateMachine(
         snap: OrderStatusSnapshot
     ) {
         ref.updateAndGet { prev ->
+            val snapFilled = snap.filledQuantity.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
             FillProgressSnapshot(
-                filledQuantity = if (snap.filledQuantity > 0.0) snap.filledQuantity else prev.filledQuantity,
+                filledQuantity = maxOf(prev.filledQuantity, snapFilled),
                 remainingQuantity = snap.remainingQuantity
                     ?: if (snap.normalizedStatus == "FILLED") 0.0 else prev.remainingQuantity,
                 status = snap.normalizedStatus

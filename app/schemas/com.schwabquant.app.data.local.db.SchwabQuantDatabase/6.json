@@ -1,0 +1,1100 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 6,
+    "identityHash": "6af06d02c8a4628f7384365caeacdf6f",
+    "entities": [
+      {
+        "tableName": "watchlists",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `name` TEXT NOT NULL, `tickersCsv` TEXT NOT NULL, `isDefault` INTEGER NOT NULL, `createdAtEpochMs` INTEGER NOT NULL, `updatedAtEpochMs` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tickersCsv",
+            "columnName": "tickersCsv",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isDefault",
+            "columnName": "isDefault",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtEpochMs",
+            "columnName": "createdAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtEpochMs",
+            "columnName": "updatedAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "wash_sale_trades",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `underlyingSymbol` TEXT NOT NULL, `symbol` TEXT NOT NULL, `assetType` TEXT NOT NULL, `instruction` TEXT NOT NULL, `quantity` INTEGER NOT NULL, `price` REAL NOT NULL, `realizedPnl` REAL, `tradeTimestampEpochMs` INTEGER NOT NULL, `source` TEXT NOT NULL, `externalOrderId` TEXT)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "underlyingSymbol",
+            "columnName": "underlyingSymbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "symbol",
+            "columnName": "symbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "assetType",
+            "columnName": "assetType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "instruction",
+            "columnName": "instruction",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "quantity",
+            "columnName": "quantity",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "price",
+            "columnName": "price",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "realizedPnl",
+            "columnName": "realizedPnl",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "tradeTimestampEpochMs",
+            "columnName": "tradeTimestampEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "source",
+            "columnName": "source",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "externalOrderId",
+            "columnName": "externalOrderId",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_wash_sale_trades_underlyingSymbol",
+            "unique": false,
+            "columnNames": [
+              "underlyingSymbol"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_wash_sale_trades_underlyingSymbol` ON `${TABLE_NAME}` (`underlyingSymbol`)"
+          },
+          {
+            "name": "index_wash_sale_trades_symbol",
+            "unique": false,
+            "columnNames": [
+              "symbol"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_wash_sale_trades_symbol` ON `${TABLE_NAME}` (`symbol`)"
+          },
+          {
+            "name": "index_wash_sale_trades_tradeTimestampEpochMs",
+            "unique": false,
+            "columnNames": [
+              "tradeTimestampEpochMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_wash_sale_trades_tradeTimestampEpochMs` ON `${TABLE_NAME}` (`tradeTimestampEpochMs`)"
+          },
+          {
+            "name": "index_wash_sale_trades_externalOrderId",
+            "unique": false,
+            "columnNames": [
+              "externalOrderId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_wash_sale_trades_externalOrderId` ON `${TABLE_NAME}` (`externalOrderId`)"
+          }
+        ]
+      },
+      {
+        "tableName": "sentinel_rules",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `symbol` TEXT NOT NULL, `assetType` TEXT NOT NULL, `ruleType` TEXT NOT NULL, `triggerPrice` TEXT NOT NULL, `limitOffsetCents` INTEGER NOT NULL, `quantity` INTEGER NOT NULL, `session` TEXT NOT NULL, `antiStopHuntSeconds` INTEGER NOT NULL, `status` TEXT NOT NULL, `isShadowMode` INTEGER NOT NULL, `createdAtEpochMs` INTEGER NOT NULL, `updatedAtEpochMs` INTEGER NOT NULL, `slippageCollarPct` REAL NOT NULL DEFAULT 0.35, `minConsecutiveTicks` INTEGER NOT NULL DEFAULT 3, `maxSpreadPct` REAL NOT NULL DEFAULT 1.5, `sweepBufferPct` REAL NOT NULL DEFAULT 0.0, `antiKnifeLookbackMinutes` INTEGER NOT NULL DEFAULT 10, `antiKnifeBouncePct` REAL NOT NULL DEFAULT 0.25, `isShortPosition` INTEGER NOT NULL DEFAULT 0, `lastTriggerNote` TEXT, `lastSubmittedOrderId` TEXT)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "symbol",
+            "columnName": "symbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "assetType",
+            "columnName": "assetType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "ruleType",
+            "columnName": "ruleType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "triggerPrice",
+            "columnName": "triggerPrice",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "limitOffsetCents",
+            "columnName": "limitOffsetCents",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "quantity",
+            "columnName": "quantity",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "session",
+            "columnName": "session",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "holdSeconds",
+            "columnName": "antiStopHuntSeconds",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isShadowMode",
+            "columnName": "isShadowMode",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtEpochMs",
+            "columnName": "createdAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtEpochMs",
+            "columnName": "updatedAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "slippageCollarPct",
+            "columnName": "slippageCollarPct",
+            "affinity": "REAL",
+            "notNull": true,
+            "defaultValue": "0.35"
+          },
+          {
+            "fieldPath": "minConsecutiveTicks",
+            "columnName": "minConsecutiveTicks",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "3"
+          },
+          {
+            "fieldPath": "maxSpreadPct",
+            "columnName": "maxSpreadPct",
+            "affinity": "REAL",
+            "notNull": true,
+            "defaultValue": "1.5"
+          },
+          {
+            "fieldPath": "sweepBufferPct",
+            "columnName": "sweepBufferPct",
+            "affinity": "REAL",
+            "notNull": true,
+            "defaultValue": "0.0"
+          },
+          {
+            "fieldPath": "antiKnifeLookbackMinutes",
+            "columnName": "antiKnifeLookbackMinutes",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "10"
+          },
+          {
+            "fieldPath": "antiKnifeBouncePct",
+            "columnName": "antiKnifeBouncePct",
+            "affinity": "REAL",
+            "notNull": true,
+            "defaultValue": "0.25"
+          },
+          {
+            "fieldPath": "isShortPosition",
+            "columnName": "isShortPosition",
+            "affinity": "INTEGER",
+            "notNull": true,
+            "defaultValue": "0"
+          },
+          {
+            "fieldPath": "lastTriggerNote",
+            "columnName": "lastTriggerNote",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "lastSubmittedOrderId",
+            "columnName": "lastSubmittedOrderId",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_sentinel_rules_symbol",
+            "unique": false,
+            "columnNames": [
+              "symbol"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_sentinel_rules_symbol` ON `${TABLE_NAME}` (`symbol`)"
+          },
+          {
+            "name": "index_sentinel_rules_status",
+            "unique": false,
+            "columnNames": [
+              "status"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_sentinel_rules_status` ON `${TABLE_NAME}` (`status`)"
+          }
+        ]
+      },
+      {
+        "tableName": "shadow_positions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`symbol` TEXT NOT NULL, `assetType` TEXT NOT NULL, `underlyingSymbol` TEXT NOT NULL, `quantity` TEXT NOT NULL, `averageCost` TEXT NOT NULL, `markPrice` TEXT NOT NULL, `openedAtEpochMs` INTEGER NOT NULL, `updatedAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`symbol`))",
+        "fields": [
+          {
+            "fieldPath": "symbol",
+            "columnName": "symbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "assetType",
+            "columnName": "assetType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "underlyingSymbol",
+            "columnName": "underlyingSymbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "quantity",
+            "columnName": "quantity",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "averageCost",
+            "columnName": "averageCost",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "markPrice",
+            "columnName": "markPrice",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "openedAtEpochMs",
+            "columnName": "openedAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtEpochMs",
+            "columnName": "updatedAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "symbol"
+          ]
+        }
+      },
+      {
+        "tableName": "shadow_orders",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`orderId` TEXT NOT NULL, `symbol` TEXT NOT NULL, `orderType` TEXT NOT NULL, `session` TEXT NOT NULL, `duration` TEXT NOT NULL, `strategyType` TEXT NOT NULL, `limitPrice` TEXT, `stopPrice` TEXT, `quantity` INTEGER NOT NULL, `status` TEXT NOT NULL, `legsJson` TEXT NOT NULL, `submittedAtEpochMs` INTEGER NOT NULL, `filledAtEpochMs` INTEGER, `fillPrice` TEXT, PRIMARY KEY(`orderId`))",
+        "fields": [
+          {
+            "fieldPath": "orderId",
+            "columnName": "orderId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "symbol",
+            "columnName": "symbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "orderType",
+            "columnName": "orderType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "session",
+            "columnName": "session",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "duration",
+            "columnName": "duration",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "strategyType",
+            "columnName": "strategyType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "limitPrice",
+            "columnName": "limitPrice",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "stopPrice",
+            "columnName": "stopPrice",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "quantity",
+            "columnName": "quantity",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "legsJson",
+            "columnName": "legsJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "submittedAtEpochMs",
+            "columnName": "submittedAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "filledAtEpochMs",
+            "columnName": "filledAtEpochMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "fillPrice",
+            "columnName": "fillPrice",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "orderId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_shadow_orders_symbol",
+            "unique": false,
+            "columnNames": [
+              "symbol"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_shadow_orders_symbol` ON `${TABLE_NAME}` (`symbol`)"
+          },
+          {
+            "name": "index_shadow_orders_status",
+            "unique": false,
+            "columnNames": [
+              "status"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_shadow_orders_status` ON `${TABLE_NAME}` (`status`)"
+          }
+        ]
+      },
+      {
+        "tableName": "audit_logs",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `timestampEpochMs` INTEGER NOT NULL, `category` TEXT NOT NULL, `severity` TEXT NOT NULL, `symbol` TEXT, `executionMode` TEXT NOT NULL, `message` TEXT NOT NULL, `metadataJson` TEXT)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "timestampEpochMs",
+            "columnName": "timestampEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "category",
+            "columnName": "category",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "severity",
+            "columnName": "severity",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "symbol",
+            "columnName": "symbol",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "executionMode",
+            "columnName": "executionMode",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "message",
+            "columnName": "message",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "metadataJson",
+            "columnName": "metadataJson",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_audit_logs_timestampEpochMs",
+            "unique": false,
+            "columnNames": [
+              "timestampEpochMs"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_audit_logs_timestampEpochMs` ON `${TABLE_NAME}` (`timestampEpochMs`)"
+          },
+          {
+            "name": "index_audit_logs_category",
+            "unique": false,
+            "columnNames": [
+              "category"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_audit_logs_category` ON `${TABLE_NAME}` (`category`)"
+          }
+        ]
+      },
+      {
+        "tableName": "pmcc_broker_executions",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `accountHash` TEXT NOT NULL, `activityId` INTEGER NOT NULL, `itemIdx` INTEGER NOT NULL, `tradeTimeMs` INTEGER NOT NULL, `txType` TEXT NOT NULL, `classification` TEXT NOT NULL, `orderId` INTEGER, `underlyingSymbol` TEXT NOT NULL, `symbol` TEXT NOT NULL, `assetType` TEXT NOT NULL, `putCall` TEXT, `strike` REAL, `expirationIsoDate` TEXT, `quantity` REAL NOT NULL, `price` REAL NOT NULL, `allocatedFeeDollars` REAL NOT NULL, `allocatedFeePerShare` REAL NOT NULL, `positionEffect` TEXT)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountHash",
+            "columnName": "accountHash",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "activityId",
+            "columnName": "activityId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "itemIdx",
+            "columnName": "itemIdx",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tradeTimeMs",
+            "columnName": "tradeTimeMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "txType",
+            "columnName": "txType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "classification",
+            "columnName": "classification",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "orderId",
+            "columnName": "orderId",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "underlyingSymbol",
+            "columnName": "underlyingSymbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "symbol",
+            "columnName": "symbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "assetType",
+            "columnName": "assetType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "putCall",
+            "columnName": "putCall",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "strike",
+            "columnName": "strike",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "expirationIsoDate",
+            "columnName": "expirationIsoDate",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "quantity",
+            "columnName": "quantity",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "price",
+            "columnName": "price",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "allocatedFeeDollars",
+            "columnName": "allocatedFeeDollars",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "allocatedFeePerShare",
+            "columnName": "allocatedFeePerShare",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "positionEffect",
+            "columnName": "positionEffect",
+            "affinity": "TEXT"
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_pmcc_broker_executions_accountHash_activityId_itemIdx",
+            "unique": true,
+            "columnNames": [
+              "accountHash",
+              "activityId",
+              "itemIdx"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_pmcc_broker_executions_accountHash_activityId_itemIdx` ON `${TABLE_NAME}` (`accountHash`, `activityId`, `itemIdx`)"
+          },
+          {
+            "name": "index_pmcc_broker_executions_accountHash",
+            "unique": false,
+            "columnNames": [
+              "accountHash"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_pmcc_broker_executions_accountHash` ON `${TABLE_NAME}` (`accountHash`)"
+          }
+        ]
+      },
+      {
+        "tableName": "pmcc_leaps_lots",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`lotId` TEXT NOT NULL, `accountHash` TEXT NOT NULL, `underlyingSymbol` TEXT NOT NULL, `optionSymbol` TEXT NOT NULL, `strike` REAL NOT NULL, `expirationIsoDate` TEXT NOT NULL, `openTimeMs` INTEGER NOT NULL, `openPrice` REAL NOT NULL, `openFeePerShare` REAL NOT NULL, `effectiveEntryDebit` REAL NOT NULL, `isOpen` INTEGER NOT NULL, `closeTimeMs` INTEGER, `closePrice` REAL, `isPositionSeed` INTEGER NOT NULL, PRIMARY KEY(`lotId`))",
+        "fields": [
+          {
+            "fieldPath": "lotId",
+            "columnName": "lotId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountHash",
+            "columnName": "accountHash",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "underlyingSymbol",
+            "columnName": "underlyingSymbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "optionSymbol",
+            "columnName": "optionSymbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "strike",
+            "columnName": "strike",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "expirationIsoDate",
+            "columnName": "expirationIsoDate",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "openTimeMs",
+            "columnName": "openTimeMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "openPrice",
+            "columnName": "openPrice",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "openFeePerShare",
+            "columnName": "openFeePerShare",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "effectiveEntryDebit",
+            "columnName": "effectiveEntryDebit",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isOpen",
+            "columnName": "isOpen",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "closeTimeMs",
+            "columnName": "closeTimeMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "closePrice",
+            "columnName": "closePrice",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "isPositionSeed",
+            "columnName": "isPositionSeed",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "lotId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_pmcc_leaps_lots_accountHash",
+            "unique": false,
+            "columnNames": [
+              "accountHash"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_pmcc_leaps_lots_accountHash` ON `${TABLE_NAME}` (`accountHash`)"
+          },
+          {
+            "name": "index_pmcc_leaps_lots_optionSymbol",
+            "unique": false,
+            "columnNames": [
+              "optionSymbol"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_pmcc_leaps_lots_optionSymbol` ON `${TABLE_NAME}` (`optionSymbol`)"
+          }
+        ]
+      },
+      {
+        "tableName": "pmcc_short_cycles",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`cycleId` TEXT NOT NULL, `accountHash` TEXT NOT NULL, `underlyingSymbol` TEXT NOT NULL, `optionSymbol` TEXT NOT NULL, `strike` REAL NOT NULL, `expirationIsoDate` TEXT NOT NULL, `openTimeMs` INTEGER NOT NULL, `openOrderId` INTEGER, `openActivityId` INTEGER NOT NULL, `openPrice` REAL NOT NULL, `openFeePerShare` REAL NOT NULL, `openNetCredit` REAL NOT NULL, `status` TEXT NOT NULL, `closeTimeMs` INTEGER, `closeOrderId` INTEGER, `closeActivityId` INTEGER, `closePrice` REAL, `closeFeePerShare` REAL NOT NULL, `realizedCyclePnl` REAL NOT NULL, PRIMARY KEY(`cycleId`))",
+        "fields": [
+          {
+            "fieldPath": "cycleId",
+            "columnName": "cycleId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountHash",
+            "columnName": "accountHash",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "underlyingSymbol",
+            "columnName": "underlyingSymbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "optionSymbol",
+            "columnName": "optionSymbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "strike",
+            "columnName": "strike",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "expirationIsoDate",
+            "columnName": "expirationIsoDate",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "openTimeMs",
+            "columnName": "openTimeMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "openOrderId",
+            "columnName": "openOrderId",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "openActivityId",
+            "columnName": "openActivityId",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "openPrice",
+            "columnName": "openPrice",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "openFeePerShare",
+            "columnName": "openFeePerShare",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "openNetCredit",
+            "columnName": "openNetCredit",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "closeTimeMs",
+            "columnName": "closeTimeMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "closeOrderId",
+            "columnName": "closeOrderId",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "closeActivityId",
+            "columnName": "closeActivityId",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "closePrice",
+            "columnName": "closePrice",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "closeFeePerShare",
+            "columnName": "closeFeePerShare",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "realizedCyclePnl",
+            "columnName": "realizedCyclePnl",
+            "affinity": "REAL",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "cycleId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_pmcc_short_cycles_accountHash",
+            "unique": false,
+            "columnNames": [
+              "accountHash"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_pmcc_short_cycles_accountHash` ON `${TABLE_NAME}` (`accountHash`)"
+          },
+          {
+            "name": "index_pmcc_short_cycles_underlyingSymbol",
+            "unique": false,
+            "columnNames": [
+              "underlyingSymbol"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_pmcc_short_cycles_underlyingSymbol` ON `${TABLE_NAME}` (`underlyingSymbol`)"
+          }
+        ]
+      },
+      {
+        "tableName": "pmcc_roll_links",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`shortCycleId` TEXT NOT NULL, `accountHash` TEXT NOT NULL, `leapsLotId` TEXT NOT NULL, `method` TEXT NOT NULL, `updatedAtEpochMs` INTEGER NOT NULL, PRIMARY KEY(`shortCycleId`))",
+        "fields": [
+          {
+            "fieldPath": "shortCycleId",
+            "columnName": "shortCycleId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "accountHash",
+            "columnName": "accountHash",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "leapsLotId",
+            "columnName": "leapsLotId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "method",
+            "columnName": "method",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtEpochMs",
+            "columnName": "updatedAtEpochMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "shortCycleId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_pmcc_roll_links_accountHash_shortCycleId",
+            "unique": true,
+            "columnNames": [
+              "accountHash",
+              "shortCycleId"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_pmcc_roll_links_accountHash_shortCycleId` ON `${TABLE_NAME}` (`accountHash`, `shortCycleId`)"
+          },
+          {
+            "name": "index_pmcc_roll_links_leapsLotId",
+            "unique": false,
+            "columnNames": [
+              "leapsLotId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_pmcc_roll_links_leapsLotId` ON `${TABLE_NAME}` (`leapsLotId`)"
+          }
+        ]
+      },
+      {
+        "tableName": "pmcc_ledger_sync_state",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`accountHash` TEXT NOT NULL, `lastSyncEpochMs` INTEGER, `lastSuccessEpochMs` INTEGER, `lastStatus` TEXT NOT NULL, `lastError` TEXT, `seededPreHistorySymbolsCsv` TEXT NOT NULL, PRIMARY KEY(`accountHash`))",
+        "fields": [
+          {
+            "fieldPath": "accountHash",
+            "columnName": "accountHash",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastSyncEpochMs",
+            "columnName": "lastSyncEpochMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastSuccessEpochMs",
+            "columnName": "lastSuccessEpochMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "lastStatus",
+            "columnName": "lastStatus",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastError",
+            "columnName": "lastError",
+            "affinity": "TEXT"
+          },
+          {
+            "fieldPath": "seededPreHistorySymbolsCsv",
+            "columnName": "seededPreHistorySymbolsCsv",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "accountHash"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6af06d02c8a4628f7384365caeacdf6f')"
+    ]
+  }
+}

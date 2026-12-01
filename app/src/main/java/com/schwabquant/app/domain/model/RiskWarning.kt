@@ -11,6 +11,7 @@ enum class RiskRuleCode(val title: String) {
     PMCP_WEAK_STRUCTURE("PMCP Debit > 85% of Strike Width"),
     INVERTED_DIAGONAL("Inverted Diagonal Strikes"),
     PMCC_ROLL_STRUCTURE_RISK("PMCC Roll / Diagonal Structure Risk"),
+    NAKED_SHORT_CALL("Uncovered Naked Short Call Hazard"),
     MARGIN_BORROW_WARNING("Reg-T Margin Borrow Warning"),
     CONCENTRATION_BREACH("Ticker / Sector Concentration Breach"),
     LOW_CASH_RESERVE("Settled Cash Reserve < 12%"),

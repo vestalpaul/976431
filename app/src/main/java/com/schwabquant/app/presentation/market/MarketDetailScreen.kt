@@ -57,6 +57,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.schwabquant.app.domain.model.SentinelRuleType
+import com.schwabquant.app.presentation.dashboard.OptimalShortCallModalSheet
 import com.schwabquant.app.presentation.market.chain.OptionsChainTabContent
 import com.schwabquant.app.presentation.market.chart.ChartTabContent
 import com.schwabquant.app.presentation.market.optimizer.StrategyOptimizerTabContent
@@ -171,6 +172,7 @@ fun MarketDetailScreen(
                     onPreviewOnChart = viewModel::previewOptimizerCandidateOnChart,
                     onDeepAnalysisSingle = viewModel::handoffSingleStrategyToGemini,
                     onDeepAnalysisAllSeven = viewModel::handoffAllSevenToGemini,
+                    onOpenHeldLeapsFinder = viewModel::openHeldLeapsShortCallFinder,
                     modifier = Modifier.weight(1f)
                 )
             }
@@ -193,6 +195,17 @@ fun MarketDetailScreen(
                 viewModel.addQuickSentinelRule(type, price, qty, context)
                 showAddSentinelDialog = false
             }
+        )
+    }
+
+    state.shortCallFinderState?.let { finderState ->
+        OptimalShortCallModalSheet(
+            state = finderState,
+            onUpdateFilter = viewModel::updateShortCallFilter,
+            onRetry = viewModel::openHeldLeapsShortCallFinder,
+            onStageCandidate = viewModel::stageOptimalShortCall,
+            onCopyAiPacket = viewModel::copyShortCallAiPacket,
+            onDismiss = viewModel::dismissOptimalShortCallFinder
         )
     }
 }

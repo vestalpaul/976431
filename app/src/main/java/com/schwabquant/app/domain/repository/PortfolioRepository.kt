@@ -16,5 +16,6 @@ interface PortfolioRepository {
     suspend fun refreshLivePositionsOnly(accountHash: String? = null): Result<PortfolioSnapshot> =
         refreshLivePortfolio(accountHash)
     suspend fun refreshShadowPortfolio(): Result<PortfolioSnapshot>
+    suspend fun refreshPmccLedgerOverlay(accountHash: String? = null) = Unit
     suspend fun seedDemoPortfolio(): Result<Unit>
 }

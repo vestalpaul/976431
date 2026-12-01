@@ -13,6 +13,7 @@ import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
 import com.schwabquant.app.domain.model.BearChecklistEvaluation
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.OrderDraft
+import com.schwabquant.app.domain.model.PmccLedgerSummary
 import com.schwabquant.app.domain.model.PmccValidationReport
 import com.schwabquant.app.domain.model.PortfolioDataSource
 import com.schwabquant.app.domain.model.PortfolioSnapshot
@@ -20,6 +21,7 @@ import com.schwabquant.app.domain.model.RegimeStateHolder
 import com.schwabquant.app.domain.model.StagedOrderHolder
 import com.schwabquant.app.domain.model.WorkingOrder
 import com.schwabquant.app.domain.repository.OrderRepository
+import com.schwabquant.app.domain.repository.PmccLedgerRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
 import com.schwabquant.app.domain.usecase.EvaluateExDivRadarUseCase
 import com.schwabquant.app.domain.usecase.ExDivRadarAlert
@@ -30,11 +32,14 @@ import com.schwabquant.app.domain.usecase.ValidatePmccStructureUseCase
 import com.schwabquant.app.domain.usecase.WashSaleFlag
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -47,6 +52,7 @@ data class DashboardUiState(
     val stressSummary: StressMatrixSummary? = null,
     val stressIvMode: StressIvMode = StressIvMode.TERM_STRUCTURE_SQRT,
     val pmccReport: PmccValidationReport? = null,
+    val pmccLedgerSummary: PmccLedgerSummary? = null,
     val includeVolSkewShock: Boolean = true,
     val washSaleFlags: List<WashSaleFlag> = emptyList(),
     val exDivAlerts: List<ExDivRadarAlert> = emptyList(),
@@ -55,6 +61,7 @@ data class DashboardUiState(
     val auditLogs: List<AuditLogEntity> = emptyList(),
     val expandedGroups: Set<String> = emptySet(),
     val isRefreshing: Boolean = false,
+    val isSyncingRolls: Boolean = false,
     val snackbarMessage: String? = null,
     val errorMessage: String? = null
 )
@@ -65,6 +72,7 @@ class DashboardViewModel @Inject constructor(
     private val preferences: AppPreferencesDataStore,
     private val portfolioRepository: PortfolioRepository,
     private val orderRepository: OrderRepository,
+    private val pmccLedgerRepository: PmccLedgerRepository,
     private val betaWeightingCalculator: BetaWeightingCalculator,
     private val portfolioStressCalculator: PortfolioStressCalculator,
     private val validatePmccStructureUseCase: ValidatePmccStructureUseCase,
@@ -80,12 +88,33 @@ class DashboardViewModel @Inject constructor(
     private val stressIvModeState = MutableStateFlow(StressIvMode.TERM_STRUCTURE_SQRT)
     private val expandedGroupsState = MutableStateFlow<Set<String>>(emptySet())
     private val isRefreshingState = MutableStateFlow(false)
+    private val isSyncingRollsState = MutableStateFlow(false)
     private val snackbarState = MutableStateFlow<String?>(null)
     private val errorState = MutableStateFlow<String?>(null)
 
     private val snapshotFlow = preferences.selectedPortfolioSource.flatMapLatest { source ->
         portfolioRepository.observePortfolioSnapshot(source)
     }
+
+    private val ledgerSummaryFlow: Flow<PmccLedgerSummary?> = combine(
+        preferences.executionMode,
+        snapshotFlow
+    ) { mode, snapshot ->
+        val hash = snapshot?.accountSummary?.accountHash?.trim().orEmpty()
+        if (mode != ExecutionMode.LIVE ||
+            hash.isEmpty() ||
+            hash.equals("SHADOW_PAPER", ignoreCase = true) ||
+            hash.equals("SHADOW", ignoreCase = true)
+        ) {
+            ""
+        } else {
+            hash
+        }
+    }
+        .distinctUntilChanged()
+        .flatMapLatest { hash ->
+            if (hash.isEmpty()) flowOf(null) else pmccLedgerRepository.observeLedgerSummary(hash)
+        }
 
     private data class CoreTelemetryTuple(
         val mode: ExecutionMode,
@@ -105,8 +134,11 @@ class DashboardViewModel @Inject constructor(
 
     private data class ChromeTuple(
         val refreshing: Boolean,
+        val syncingRolls: Boolean,
         val snackbar: String?,
         val error: String?
+        val error: String?,
+        val ledgerSummary: PmccLedgerSummary?
     )
 
     private val coreFlow = combine(
@@ -131,10 +163,15 @@ class DashboardViewModel @Inject constructor(
 
     private val chromeFlow = combine(
         isRefreshingState,
+        isSyncingRollsState,
         snackbarState,
         errorState
     ) { refreshing, snackbar, err ->
         ChromeTuple(refreshing, snackbar, err)
+        errorState,
+        ledgerSummaryFlow
+    ) { refreshing, syncingRolls, snackbar, err, ledgerSummary ->
+        ChromeTuple(refreshing, syncingRolls, snackbar, err, ledgerSummary)
     }
 
     val uiState: StateFlow<DashboardUiState> = combine(
@@ -156,8 +193,13 @@ class DashboardViewModel @Inject constructor(
             null
         }
         val stressMatrix = stressSummary?.scenarios.orEmpty()
+        val rollCreditsMap = chrome.ledgerSummary?.closedRollCreditsByLongSymbol?.takeIf { it.isNotEmpty() }
         val pmccReport = if (snapshot != null && snapshot.positions.isNotEmpty()) {
             validatePmccStructureUseCase.validatePortfolio(snapshot.positions)
+            validatePmccStructureUseCase.validatePortfolio(
+                positions = snapshot.positions,
+                rollCreditsByLongSymbol = rollCreditsMap
+            )
         } else {
             null
         }
@@ -182,6 +224,7 @@ class DashboardViewModel @Inject constructor(
             stressSummary = stressSummary,
             stressIvMode = orderUi.stressIvMode,
             pmccReport = pmccReport,
+            pmccLedgerSummary = chrome.ledgerSummary,
             includeVolSkewShock = orderUi.includeVolSkew,
             washSaleFlags = core.washFlags,
             exDivAlerts = exDivAlerts,
@@ -190,6 +233,7 @@ class DashboardViewModel @Inject constructor(
             auditLogs = orderUi.logs,
             expandedGroups = orderUi.expanded,
             isRefreshing = chrome.refreshing,
+            isSyncingRolls = chrome.syncingRolls,
             snackbarMessage = chrome.snackbar,
             errorMessage = chrome.error
         )
@@ -345,6 +389,64 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
+    fun syncPmccRolls() {
+        viewModelScope.launch {
+            val state = uiState.value
+            val hash = state.snapshot?.accountSummary?.accountHash?.trim().orEmpty()
+            if (state.executionMode != ExecutionMode.LIVE ||
+                hash.isEmpty() ||
+                hash.equals("SHADOW_PAPER", ignoreCase = true) ||
+                hash.equals("SHADOW", ignoreCase = true)
+            ) {
+                snackbarState.value = "Switch to LIVE Mode with a connected Schwab account to sync PMCC rolls."
+                return@launch
+            }
+            isSyncingRollsState.value = true
+            errorState.value = null
+            pmccLedgerRepository.syncFromSchwab(
+                accountHash = hash,
+                livePositions = state.snapshot?.positions.orEmpty()
+            )
+                .onSuccess { summary ->
+                    snackbarState.value = if (summary.lastStatus == "EMPTY_ANOMALY") {
+                        "TX_SYNC_EMPTY_ANOMALY: Schwab returned 0 transactions; preserved existing ledger."
+                    } else {
+                        "Synced ${summary.shortCycles.size} short cycle(s) across ${summary.leapsLots.size} LEAPS lot(s)."
+                    }
+                }
+                .onFailure { err ->
+                    errorState.value = err.message ?: "PMCC roll ledger sync failed."
+                }
+            isSyncingRollsState.value = false
+        }
+    }
+
+    fun assignManualRollLink(shortCycleId: String, leapsLotId: String) {
+        viewModelScope.launch {
+            val state = uiState.value
+            val hash = state.snapshot?.accountSummary?.accountHash?.trim().orEmpty()
+            if (hash.isEmpty() ||
+                hash.equals("SHADOW_PAPER", ignoreCase = true) ||
+                hash.equals("SHADOW", ignoreCase = true)
+            ) {
+                snackbarState.value = "Manual roll attribution requires an active LIVE account ledger."
+                return@launch
+            }
+            pmccLedgerRepository.assignManualRollLink(
+                accountHash = hash,
+                shortCycleId = shortCycleId,
+                leapsLotId = leapsLotId,
+                livePositions = state.snapshot?.positions.orEmpty()
+            )
+                .onSuccess {
+                    snackbarState.value = "Assigned manual roll attribution override."
+                }
+                .onFailure { err ->
+                    errorState.value = err.message ?: "Failed to update manual roll link."
+                }
+        }
+    }
+
     fun handoffPortfolioToGemini() {
         val state = uiState.value
         val prompt = generatePortfolioAdviceUseCase(
@@ -356,8 +458,17 @@ class DashboardViewModel @Inject constructor(
             regime = regimeStateHolder.currentEvaluation.value,
             stressSummary = state.stressSummary,
             pmccReport = state.pmccReport
+            pmccReport = state.pmccReport,
+            pmccLedgerSummary = state.pmccLedgerSummary
         )
         val result = geminiHandoffManager.handoffPrompt(prompt)
+        val result = geminiHandoffManager.handoffPrompt(
+            prompt = prompt,
+            sensitiveValuesToRedact = listOfNotNull(
+                state.snapshot?.accountSummary?.accountHash,
+                state.pmccLedgerSummary?.accountHash
+            )
+        )
         snackbarState.value = result.message
     }
 

@@ -272,6 +272,165 @@ class MarketDetailViewModelTest {
         assertTrue(blockedMsg.contains("Open the Sentinel tab", ignoreCase = true))
     }
 
+    @Test
+    fun `V2-1-1 HIGH-2 covered LEAPS opens finder in roll mode and stages 2-leg roll draft`() = runTest {
+        val leapsPos = nvdaOptionPos(
+            symbol = "NVDA  280121C00085000",
+            qty = "1",
+            strike = 85.0,
+            dte = 422,
+            avgCost = "71.91",
+            mark = "73.00",
+            delta = 0.88,
+            exp = "2028-01-21"
+        )
+        val shortPos = nvdaOptionPos(
+            symbol = "NVDA  261211C00150000",
+            qty = "-1",
+            strike = 150.0,
+            dte = 16,
+            avgCost = "4.00",
+            mark = "3.20",
+            delta = -0.48,
+            exp = "2026-12-11"
+        )
+        val harness = createHarness(
+            symbol = "NVDA",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            positions = listOf(leapsPos, shortPos),
+            chainResult = Result.success(nvdaChainDto())
+        )
+        awaitInitialLoad(harness.viewModel)
+
+        assertEquals(false, harness.viewModel.uiState.value.hasUnhedgedLeapsForSymbol)
+        harness.viewModel.openHeldLeapsShortCallFinder()
+        testScheduler.runCurrent()
+
+        val sheet = harness.viewModel.uiState.value.shortCallFinderState
+        assertTrue(sheet != null)
+        assertEquals("NVDA  261211C00150000", sheet?.currentShortLeg?.symbol)
+        assertEquals(1, sheet?.availableUncoveredLots)
+        val candidate = sheet?.result?.candidates?.firstOrNull()
+        assertTrue(candidate != null)
+
+        harness.viewModel.stageOptimalShortCall(candidate!!)
+        testScheduler.runCurrent()
+
+        val draft = harness.stagedOrderHolder.activeOrderDraft.value
+        assertTrue(draft != null)
+        assertEquals(2, draft?.legs?.size)
+        assertEquals(com.schwabquant.app.domain.model.OrderSide.BUY_TO_CLOSE, draft?.legs?.get(0)?.side)
+        assertEquals(com.schwabquant.app.domain.model.OrderSide.SELL_TO_OPEN, draft?.legs?.get(1)?.side)
+    }
+
+    @Test
+    fun `V2-1-1 HIGH-2 partially covered LEAPS caps establish-mode uncoveredLots to 1`() = runTest {
+        val leaps2Pos = nvdaOptionPos(
+            symbol = "NVDA  280121C00085000",
+            qty = "2",
+            strike = 85.0,
+            dte = 422,
+            avgCost = "71.91",
+            mark = "73.00",
+            delta = 0.88,
+            exp = "2028-01-21"
+        )
+        val short1Pos = nvdaOptionPos(
+            symbol = "NVDA  261211C00150000",
+            qty = "-1",
+            strike = 150.0,
+            dte = 16,
+            avgCost = "4.00",
+            mark = "3.20",
+            delta = -0.48,
+            exp = "2026-12-11"
+        )
+        val harness = createHarness(
+            symbol = "NVDA",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            positions = listOf(leaps2Pos, short1Pos),
+            chainResult = Result.success(nvdaChainDto())
+        )
+        awaitInitialLoad(harness.viewModel)
+
+        assertTrue(harness.viewModel.uiState.value.hasUnhedgedLeapsForSymbol)
+        harness.viewModel.openHeldLeapsShortCallFinder()
+        testScheduler.runCurrent()
+
+        val sheet = harness.viewModel.uiState.value.shortCallFinderState
+        assertTrue(sheet != null)
+        assertNull(sheet?.currentShortLeg)
+        assertEquals(1, sheet?.availableUncoveredLots)
+        val candidate = sheet?.result?.candidates?.firstOrNull()
+        assertTrue(candidate != null)
+
+        harness.viewModel.stageOptimalShortCall(candidate!!)
+        testScheduler.runCurrent()
+
+        val draft = harness.stagedOrderHolder.activeOrderDraft.value
+        assertTrue(draft != null)
+        assertEquals(1, draft?.legs?.size)
+        assertEquals(com.schwabquant.app.domain.model.OrderSide.SELL_TO_OPEN, draft?.legs?.single()?.side)
+        assertEquals(1, draft?.legs?.single()?.quantity)
+    }
+
+    private fun nvdaOptionPos(
+        symbol: String,
+        qty: String,
+        strike: Double,
+        dte: Int,
+        avgCost: String,
+        mark: String,
+        delta: Double,
+        exp: String
+    ) = com.schwabquant.app.domain.model.Position(
+        symbol = symbol,
+        underlyingSymbol = "NVDA",
+        category = com.schwabquant.app.domain.model.AssetCategory.OPTION,
+        quantity = java.math.BigDecimal(qty),
+        averageCost = java.math.BigDecimal(avgCost),
+        markPrice = java.math.BigDecimal(mark),
+        marketValue = java.math.BigDecimal(mark).multiply(java.math.BigDecimal(qty)).multiply(java.math.BigDecimal(100)),
+        unrealizedPnl = java.math.BigDecimal.ZERO,
+        unrealizedPnlPercent = 0.0,
+        delta = delta,
+        isCall = true,
+        strike = strike,
+        expirationDate = exp,
+        daysToExpiration = dte,
+        underlyingSpot = 150.0
+    )
+
+    private fun nvdaChainDto() = com.schwabquant.app.data.remote.dto.OptionChainResponseDto(
+        symbol = "NVDA",
+        status = "SUCCESS",
+        underlyingPrice = 150.0,
+        volatility = 42.0,
+        interestRate = 4.5,
+        callExpDateMap = mapOf(
+            "2026-12-25:30" to mapOf(
+                "160.0" to listOf(
+                    com.schwabquant.app.data.remote.dto.OptionContractDto(
+                        putCall = "CALL",
+                        symbol = "NVDA  261225C00160000",
+                        bid = 5.40,
+                        ask = 5.60,
+                        mark = 5.50,
+                        openInterest = 1400.0,
+                        totalVolume = 350.0,
+                        volatility = 42.0,
+                        delta = 0.27,
+                        gamma = 0.018,
+                        theta = -0.14,
+                        vega = 0.22,
+                        strikePrice = 160.0,
+                        daysToExpiration = 30.0
+                    )
+                )
+            )
+        )
+    )
+
     private suspend fun awaitInitialLoad(viewModel: MarketDetailViewModel) {
         withContext(Dispatchers.Default) {
             withTimeout(5_000) {
@@ -285,20 +444,23 @@ class MarketDetailViewModelTest {
     private data class Harness(
         val viewModel: MarketDetailViewModel,
         val equityQuotesFlow: MutableSharedFlow<LiveEquityQuote>,
-        val sentinelRepository: SentinelRepository
+        val sentinelRepository: SentinelRepository,
+        val stagedOrderHolder: StagedOrderHolder
     )
 
     private fun createHarness(
         symbol: String = "SPY",
         authStatus: OAuthStatus,
         liveCandles: List<ChartCandle> = emptyList(),
-        liveQuotes: Map<String, QuoteEntryDto> = emptyMap()
+        liveQuotes: Map<String, QuoteEntryDto> = emptyMap(),
+        positions: List<com.schwabquant.app.domain.model.Position> = emptyList(),
+        chainResult: Result<com.schwabquant.app.data.remote.dto.OptionChainResponseDto> = Result.failure(RuntimeException("skip"))
     ): Harness {
         val equityQuotesFlow = MutableSharedFlow<LiveEquityQuote>(extraBufferCapacity = 16)
         val marketDataRepository = mockk<MarketDataRepository>(relaxed = true) {
             coEvery { getChartCandles(any(), any(), any()) } returns Result.success(liveCandles)
             coEvery { getQuotes(any(), any()) } returns Result.success(liveQuotes)
-            coEvery { getSingleTickerOptionChain(any(), any()) } returns Result.failure(RuntimeException("skip"))
+            coEvery { getSingleTickerOptionChain(any(), any()) } returns chainResult
         }
         val streamerClient = mockk<SchwabStreamerClient>(relaxed = true) {
             every { equityQuotes } returns equityQuotesFlow
@@ -306,7 +468,7 @@ class MarketDetailViewModelTest {
         }
         val portfolioRepository = mockk<PortfolioRepository>(relaxed = true) {
             every { observeAccountSummary(any()) } returns MutableStateFlow(null)
-            every { observePositions(any()) } returns MutableStateFlow(emptyList())
+            every { observePositions(any()) } returns MutableStateFlow(positions)
         }
         val orderRepository = mockk<OrderRepository>(relaxed = true) {
             every { observeWorkingOrders() } returns MutableStateFlow(emptyList())
@@ -321,6 +483,7 @@ class MarketDetailViewModelTest {
         val preferences = mockk<AppPreferencesDataStore>(relaxed = true) {
             every { executionMode } returns MutableStateFlow(ExecutionMode.SHADOW)
         }
+        val stagedOrderHolder = StagedOrderHolder()
 
         val viewModel = MarketDetailViewModel(
             savedStateHandle = SavedStateHandle(mapOf(NavRoutes.MARKET_DETAIL_ARG_SYMBOL to symbol)),
@@ -341,14 +504,15 @@ class MarketDetailViewModelTest {
             sentinelRepository = sentinelRepository,
             authRepository = authRepository,
             regimeStateHolder = RegimeStateHolder(),
-            stagedOrderHolder = StagedOrderHolder(),
+            stagedOrderHolder = stagedOrderHolder,
             preferences = preferences
         )
         createdViewModels += viewModel
         return Harness(
             viewModel = viewModel,
             equityQuotesFlow = equityQuotesFlow,
-            sentinelRepository = sentinelRepository
+            sentinelRepository = sentinelRepository,
+            stagedOrderHolder = stagedOrderHolder
         )
     }
 }

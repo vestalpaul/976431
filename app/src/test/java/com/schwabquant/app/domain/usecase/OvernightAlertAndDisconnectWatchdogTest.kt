@@ -217,4 +217,37 @@ class OvernightAlertAndDisconnectWatchdogTest {
         assertEquals(OrderSide.BUY_TO_COVER, reprice.legs.single().side)
         assertEquals(6, reprice.legs.single().quantity)
     }
+
+    @Test
+    fun `MEDIUM-1 NaN slippageCollarPct produces finite limit price drafts without NumberFormatException`() {
+        val nanRule = SentinelRule(
+            id = 99L,
+            symbol = "GOOG",
+            ruleType = SentinelRuleType.LONG_STOP_LOSS,
+            triggerPrice = BigDecimal("270.00"),
+            quantity = 10,
+            slippageCollarPct = Double.NaN,
+            sweepBufferPct = Double.NaN
+        )
+        val quote = LiveEquityQuote("GOOG", bidPrice = 266.00, askPrice = 266.40, securityStatus = "Closed")
+
+        val overnight = alertBuilder.buildOvernightAlert(nanRule, quote)
+        // Fallback collar 0.35%: 266.00 * (1 - 0.0035) = 265.07
+        assertEquals(BigDecimal("265.07"), overnight.stagedOrderDraft.limitPrice)
+
+        val dipBuy = alertBuilder.buildDipBuyStagingPayload(
+            nanRule.copy(ruleType = SentinelRuleType.DIP_BUY_ANTI_KNIFE),
+            quote
+        )
+        // Fallback collar 0.35%: 266.40 * (1 + 0.0035) = 267.33
+        assertEquals(BigDecimal("267.33"), dipBuy.stagedOrderDraft.limitPrice)
+
+        val reprice = alertBuilder.buildUnfilledRepriceDraft(
+            rule = nanRule,
+            quote = quote,
+            priorOrderId = "123456"
+        )
+        // Fallback widerCollar 2 * 0.35% = 0.70%: 266.00 * (1 - 0.007) = 264.14
+        assertEquals(BigDecimal("264.14"), reprice.limitPrice)
+    }
 }

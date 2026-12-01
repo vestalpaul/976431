@@ -15,6 +15,7 @@ import com.schwabquant.app.domain.repository.SentinelRepository
 import com.schwabquant.app.domain.usecase.MarketSessionResolver
 import com.schwabquant.app.domain.usecase.OvernightAlertBuilder
 import com.schwabquant.app.service.SentinelRuntimeCoordinator
+import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
@@ -28,6 +29,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -194,6 +196,95 @@ class SentinelViewModelTest {
         coVerify(exactly = 0) { coordinator.clearTracker(any()) }
         coVerify(exactly = 0) { sentinelRepo.updateRuleStatusWithNote(any(), any(), any()) }
         assertTrue(liveEscalatedRule.lastSubmittedOrderId == "LIVE-ORD-991")
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `LOW-1 MEDIUM-1 addRule sanitizes NaN and Infinity tolerances to finite defaults without throwing`() = runTest(mainDispatcher) {
+        val capturedRules = mutableListOf<SentinelRule>()
+        val sentinelRepo = mockk<SentinelRepository>(relaxed = true) {
+            every { observeRules() } returns MutableStateFlow(emptyList())
+            coEvery { upsertRule(capture(capturedRules)) } returns 101L
+        }
+        val prefs = mockk<AppPreferencesDataStore>(relaxed = true) {
+            every { executionMode } returns MutableStateFlow(ExecutionMode.SHADOW)
+        }
+        val streamer = mockk<SchwabStreamerClient>(relaxed = true) {
+            every { connectionState } returns MutableStateFlow(com.schwabquant.app.data.remote.streamer.StreamerConnectionState.DISCONNECTED)
+            every { lastHeartbeatEpochMs } returns MutableStateFlow(0L)
+            every { liveQuotesSnapshot } returns MutableStateFlow(emptyMap())
+        }
+        val coordinator = mockk<SentinelRuntimeCoordinator>(relaxed = true) {
+            every { serviceStatus } returns MutableStateFlow(
+                com.schwabquant.app.domain.model.SentinelServiceStatus(isServiceRunning = true)
+            )
+            every { ruleTelemetry } returns MutableStateFlow(emptyMap())
+        }
+        val orderRepo = mockk<OrderRepository>(relaxed = true) {
+            every { observeWorkingOrders() } returns MutableStateFlow(emptyList())
+            every { observeRecentAuditLogs(any()) } returns MutableStateFlow(emptyList())
+        }
+        val portfolioRepo = mockk<PortfolioRepository>(relaxed = true) {
+            every { observePositions(any()) } returns MutableStateFlow(emptyList())
+        }
+
+        val viewModel = SentinelViewModel(
+            preferences = prefs,
+            sentinelRepository = sentinelRepo,
+            streamerClient = streamer,
+            runtimeCoordinator = coordinator,
+            marketSessionResolver = MarketSessionResolver(),
+            alertBuilder = OvernightAlertBuilder(),
+            orderRepository = orderRepo,
+            portfolioRepository = portfolioRepo,
+            stagedOrderHolder = StagedOrderHolder()
+        )
+        val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
+        val ctx = mockk<Context>(relaxed = true)
+
+        assertTrue(
+            viewModel.addRule(
+                NewSentinelRuleInput(
+                    symbol = "GOOG",
+                    ruleType = SentinelRuleType.DIP_BUY_ANTI_KNIFE,
+                    triggerPrice = "250.00",
+                    quantity = "5",
+                    slippageCollarPct = "NaN",
+                    maxSpreadPct = "NaN",
+                    sweepBufferPct = "NaN",
+                    antiKnifeBouncePct = "NaN"
+                ),
+                ctx
+            )
+        )
+        assertTrue(
+            viewModel.addRule(
+                NewSentinelRuleInput(
+                    symbol = "AAPL",
+                    ruleType = SentinelRuleType.DIP_BUY_ANTI_KNIFE,
+                    triggerPrice = "220.00",
+                    quantity = "3",
+                    slippageCollarPct = "Infinity",
+                    maxSpreadPct = "-Infinity",
+                    sweepBufferPct = "Infinity",
+                    antiKnifeBouncePct = "Infinity"
+                ),
+                ctx
+            )
+        )
+        testScheduler.runCurrent()
+
+        assertEquals(2, capturedRules.size)
+        capturedRules.forEach { saved ->
+            assertEquals(0.35, saved.slippageCollarPct)
+            assertEquals(1.5, saved.maxSpreadPct)
+            assertEquals(0.0, saved.sweepBufferPct)
+            assertEquals(0.25, saved.antiKnifeBouncePct)
+            assertTrue(saved.slippageCollarPct.isFinite())
+            assertTrue(saved.maxSpreadPct.isFinite())
+            assertTrue(saved.sweepBufferPct.isFinite())
+            assertTrue(saved.antiKnifeBouncePct.isFinite())
+        }
         collectJob.cancel()
     }
 }

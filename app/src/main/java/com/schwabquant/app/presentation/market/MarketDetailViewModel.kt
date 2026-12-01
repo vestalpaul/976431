@@ -6,19 +6,20 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.schwabquant.app.core.handoff.GeminiHandoffManager
 import com.schwabquant.app.core.handoff.OptimizerDeepAnalysisFormatter
+import com.schwabquant.app.core.handoff.PmccShortCallHandoffFormatter
 import com.schwabquant.app.core.quant.AssembledSpreadResult
 import com.schwabquant.app.core.quant.ChainColumnPreset
 import com.schwabquant.app.core.quant.ChartCandle
 import com.schwabquant.app.core.quant.ChartIndicatorBundle
 import com.schwabquant.app.core.quant.ChartIndicatorCalculator
 import com.schwabquant.app.core.quant.ChartTimeframe
+import com.schwabquant.app.core.quant.ChartTimeframeMapper
 import com.schwabquant.app.core.quant.OptionChainParser
 import com.schwabquant.app.core.quant.OptionsChainBoard
 import com.schwabquant.app.core.quant.OptionsChainBoardBuilder
 import com.schwabquant.app.core.quant.ParsedOptionChain
 import com.schwabquant.app.core.quant.ParsedOptionContract
 import com.schwabquant.app.core.quant.SelectedChainLeg
-import com.schwabquant.app.core.quant.ChartTimeframeMapper
 import com.schwabquant.app.core.quant.SpreadDraftAssembler
 import com.schwabquant.app.core.quant.StrikeWindowFilter
 import com.schwabquant.app.core.quant.VolRankCalculator
@@ -35,27 +36,35 @@ import com.schwabquant.app.domain.model.AssetCategory
 import com.schwabquant.app.domain.model.ChartStrategyOverlayLine
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.MarketRegime
+import com.schwabquant.app.domain.model.OptimalShortCallCandidate
 import com.schwabquant.app.domain.model.OptimizedStrategyCandidate
 import com.schwabquant.app.domain.model.OptimizerCapitalPreset
 import com.schwabquant.app.domain.model.OptimizerRiskProfile
 import com.schwabquant.app.domain.model.OrderSide
+import com.schwabquant.app.domain.model.PmccOptionLeg
 import com.schwabquant.app.domain.model.Position
+import com.schwabquant.app.domain.model.RegimeStateHolder
 import com.schwabquant.app.domain.model.SentinelRule
 import com.schwabquant.app.domain.model.SentinelRuleStatus
 import com.schwabquant.app.domain.model.SentinelRuleType
+import com.schwabquant.app.domain.model.ShortCallEvaluationResult
+import com.schwabquant.app.domain.model.ShortCallFilterConfig
 import com.schwabquant.app.domain.model.SingleTickerOptimizationReport
 import com.schwabquant.app.domain.model.StagedOrderHolder
 import com.schwabquant.app.domain.model.StrategyOptimizationResult
-import com.schwabquant.app.domain.model.RegimeStateHolder
 import com.schwabquant.app.domain.model.TradingSession
 import com.schwabquant.app.domain.model.WorkingOrder
 import com.schwabquant.app.domain.repository.AuthRepository
 import com.schwabquant.app.domain.repository.MarketDataRepository
 import com.schwabquant.app.domain.repository.OAuthStatus
 import com.schwabquant.app.domain.repository.OrderRepository
+import com.schwabquant.app.domain.repository.PmccLedgerRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
 import com.schwabquant.app.domain.repository.SentinelRepository
 import com.schwabquant.app.domain.usecase.AnalyzeSingleTickerStrategiesUseCase
+import com.schwabquant.app.domain.usecase.EvaluateOptimalShortCallsUseCase
+import com.schwabquant.app.domain.usecase.ValidatePmccStructureUseCase
+import com.schwabquant.app.presentation.dashboard.OptimalShortCallSheetState
 import com.schwabquant.app.presentation.market.chart.ChartOverlayToggles
 import com.schwabquant.app.presentation.market.chart.CrosshairTelemetry
 import com.schwabquant.app.presentation.market.chart.JsPriceLine
@@ -125,12 +134,15 @@ data class MarketDetailUiState(
     val resolvedCapitalBudget: Double? = null,
     val optimizationReport: SingleTickerOptimizationReport? = null,
     val suggestedStopQty: Int = 10,
+    val heldLeapsForSymbol: List<PmccOptionLeg> = emptyList(),
+    val hasUnhedgedLeapsForSymbol: Boolean = false,
+    val shortCallFinderState: OptimalShortCallSheetState? = null,
     val snackbarMessage: String? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class MarketDetailViewModel @Inject constructor(
+class MarketDetailViewModel(
     savedStateHandle: SavedStateHandle,
     private val marketDataRepository: MarketDataRepository,
     private val optionChainParser: OptionChainParser,
@@ -150,8 +162,67 @@ class MarketDetailViewModel @Inject constructor(
     private val authRepository: AuthRepository,
     private val regimeStateHolder: RegimeStateHolder,
     private val stagedOrderHolder: StagedOrderHolder,
-    private val preferences: AppPreferencesDataStore
+    private val preferences: AppPreferencesDataStore,
+    private val validatePmccStructureUseCase: ValidatePmccStructureUseCase = ValidatePmccStructureUseCase(),
+    private val evaluateOptimalShortCallsUseCase: EvaluateOptimalShortCallsUseCase = EvaluateOptimalShortCallsUseCase(),
+    private val pmccShortCallHandoffFormatter: PmccShortCallHandoffFormatter = PmccShortCallHandoffFormatter(),
+    private val pmccLedgerRepository: PmccLedgerRepository? = null,
+    internal var nowEpochMsProvider: () -> Long = System::currentTimeMillis
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        savedStateHandle: SavedStateHandle,
+        marketDataRepository: MarketDataRepository,
+        optionChainParser: OptionChainParser,
+        volRankCalculator: VolRankCalculator,
+        indicatorCalculator: ChartIndicatorCalculator,
+        demoChartCandleProvider: DemoChartCandleProvider,
+        demoOptionChainProvider: DemoOptionChainProvider,
+        chainBoardBuilder: OptionsChainBoardBuilder,
+        spreadDraftAssembler: SpreadDraftAssembler,
+        analyzeStrategiesUseCase: AnalyzeSingleTickerStrategiesUseCase,
+        deepAnalysisFormatter: OptimizerDeepAnalysisFormatter,
+        geminiHandoffManager: GeminiHandoffManager,
+        streamerClient: SchwabStreamerClient,
+        portfolioRepository: PortfolioRepository,
+        orderRepository: OrderRepository,
+        sentinelRepository: SentinelRepository,
+        authRepository: AuthRepository,
+        regimeStateHolder: RegimeStateHolder,
+        stagedOrderHolder: StagedOrderHolder,
+        preferences: AppPreferencesDataStore,
+        validatePmccStructureUseCase: ValidatePmccStructureUseCase,
+        evaluateOptimalShortCallsUseCase: EvaluateOptimalShortCallsUseCase,
+        pmccShortCallHandoffFormatter: PmccShortCallHandoffFormatter,
+        pmccLedgerRepository: PmccLedgerRepository
+    ) : this(
+        savedStateHandle = savedStateHandle,
+        marketDataRepository = marketDataRepository,
+        optionChainParser = optionChainParser,
+        volRankCalculator = volRankCalculator,
+        indicatorCalculator = indicatorCalculator,
+        demoChartCandleProvider = demoChartCandleProvider,
+        demoOptionChainProvider = demoOptionChainProvider,
+        chainBoardBuilder = chainBoardBuilder,
+        spreadDraftAssembler = spreadDraftAssembler,
+        analyzeStrategiesUseCase = analyzeStrategiesUseCase,
+        deepAnalysisFormatter = deepAnalysisFormatter,
+        geminiHandoffManager = geminiHandoffManager,
+        streamerClient = streamerClient,
+        portfolioRepository = portfolioRepository,
+        orderRepository = orderRepository,
+        sentinelRepository = sentinelRepository,
+        authRepository = authRepository,
+        regimeStateHolder = regimeStateHolder,
+        stagedOrderHolder = stagedOrderHolder,
+        preferences = preferences,
+        validatePmccStructureUseCase = validatePmccStructureUseCase,
+        evaluateOptimalShortCallsUseCase = evaluateOptimalShortCallsUseCase,
+        pmccShortCallHandoffFormatter = pmccShortCallHandoffFormatter,
+        pmccLedgerRepository = pmccLedgerRepository as PmccLedgerRepository?,
+        nowEpochMsProvider = System::currentTimeMillis
+    )
 
     private val initialSymbol = sanitizeTicker(
         savedStateHandle.get<String>(NavRoutes.MARKET_DETAIL_ARG_SYMBOL).orEmpty()
@@ -179,12 +250,14 @@ class MarketDetailViewModel @Inject constructor(
     private var latestParsedChain: ParsedOptionChain? = null
     private var latestDailyCloses: List<Double> = emptyList()
     private var latestAccountSummary: AccountSummary? = null
+    private var latestClosedRollCredits: Map<String, Double> = emptyMap()
+    private var latestUnderlyingPositions: List<Position> = emptyList()
+    private var latestPmccReport: com.schwabquant.app.domain.model.PmccValidationReport? = null
     private var chartLoadJob: Job? = null
     private var chainLoadJob: Job? = null
     private var optimizerJob: Job? = null
     private var quotePollJob: Job? = null
     private var isScreenVisible = false
-    internal var nowEpochMsProvider: () -> Long = System::currentTimeMillis
 
     init {
         observeRuntimeOverlays()
@@ -210,8 +283,12 @@ class MarketDetailViewModel @Inject constructor(
             selectedSpreadLegs = emptyList(),
             assembledSpreadPreview = null,
             expandedExpirations = emptySet(),
-            crosshair = CrosshairTelemetry()
+            crosshair = CrosshairTelemetry(),
+            heldLeapsForSymbol = emptyList(),
+            hasUnhedgedLeapsForSymbol = false,
+            shortCallFinderState = null
         )
+        latestPmccReport = null
         activeSymbolFlow.value = clean
         updateOverlaySubscriptionState()
         loadTicker(clean, forceRefresh = false)
@@ -501,6 +578,236 @@ class MarketDetailViewModel @Inject constructor(
         quotePollJob = null
     }
 
+    fun openHeldLeapsShortCallFinder() {
+        val leaps = _state.value.heldLeapsForSymbol.firstOrNull() ?: return
+        openHeldLeapsShortCallFinderFor(leaps)
+    }
+
+    internal fun openHeldLeapsShortCallFinderFor(leaps: PmccOptionLeg) {
+        val filterConfig = _state.value.shortCallFinderState
+            ?.takeIf { it.leapsLeg.symbol == leaps.symbol }
+            ?.filterConfig
+            ?: ShortCallFilterConfig()
+        val (resolvedShortLeg, uncoveredLots) = resolveLeapsRollContext(leaps)
+        val blockedReason = computeStagingBlockedReason(
+            mode = _state.value.executionMode,
+            accountHash = latestAccountSummary?.accountHash
+        )
+        val cachedChain = latestParsedChain?.takeIf {
+            it.symbol.equals(_state.value.symbol, ignoreCase = true) && it.calls.isNotEmpty()
+        }
+        if (cachedChain != null) {
+            val evaluated = evaluateHeldLeapsWithChain(
+                leaps = leaps,
+                currentShortLeg = resolvedShortLeg,
+                chain = cachedChain,
+                config = filterConfig
+            )
+            _state.value = _state.value.copy(
+                shortCallFinderState = OptimalShortCallSheetState(
+                    leapsLeg = leaps,
+                    currentShortLeg = resolvedShortLeg,
+                    filterConfig = filterConfig,
+                    isLoading = false,
+                    errorMessage = null,
+                    result = evaluated,
+                    availableUncoveredLots = uncoveredLots,
+                    stagingBlockedReason = blockedReason
+                )
+            )
+            return
+        }
+
+        _state.value = _state.value.copy(
+            shortCallFinderState = OptimalShortCallSheetState(
+                leapsLeg = leaps,
+                currentShortLeg = resolvedShortLeg,
+                filterConfig = filterConfig,
+                isLoading = true,
+                errorMessage = null,
+                result = null,
+                availableUncoveredLots = uncoveredLots,
+                stagingBlockedReason = blockedReason
+            )
+        )
+        viewModelScope.launch {
+            val cleanUnderlying = SchwabSymbolNormalizer.toDisplaySymbol(leaps.underlying)
+            val divYield = latestUnderlyingPositions
+                .firstOrNull { (it.divYield ?: 0.0) > 0.0 }
+                ?.divYield ?: 0.0
+            val chainResult = marketDataRepository.getSingleTickerOptionChain(
+                symbol = cleanUnderlying,
+                forceRefresh = false
+            )
+            val parsedChain = chainResult.getOrNull()?.let { dto ->
+                optionChainParser.parse(dto, divYield = divYield, fetchedAtEpochMs = nowEpochMsProvider())
+            }?.takeIf { it.calls.isNotEmpty() }
+            val currentSheet = _state.value.shortCallFinderState
+            if (currentSheet == null || currentSheet.leapsLeg.symbol != leaps.symbol) return@launch
+            if (parsedChain == null) {
+                val errMsg = chainResult.exceptionOrNull()?.message
+                    ?: "Unable to load $cleanUnderlying option chain."
+                _state.value = _state.value.copy(
+                    shortCallFinderState = currentSheet.copy(
+                        isLoading = false,
+                        errorMessage = errMsg
+                    )
+                )
+                return@launch
+            }
+            latestParsedChain = parsedChain
+            val evaluated = evaluateHeldLeapsWithChain(
+                leaps = leaps,
+                currentShortLeg = currentSheet.currentShortLeg,
+                chain = parsedChain,
+                config = currentSheet.filterConfig
+            )
+            _state.value = _state.value.copy(
+                shortCallFinderState = currentSheet.copy(
+                    isLoading = false,
+                    errorMessage = null,
+                    result = evaluated
+                )
+            )
+        }
+    }
+
+    fun updateShortCallFilter(config: ShortCallFilterConfig) {
+        val current = _state.value.shortCallFinderState ?: return
+        val cachedChain = latestParsedChain?.takeIf { it.calls.isNotEmpty() }
+        if (cachedChain != null) {
+            val evaluated = evaluateHeldLeapsWithChain(
+                leaps = current.leapsLeg,
+                currentShortLeg = current.currentShortLeg,
+                chain = cachedChain,
+                config = config
+            )
+            _state.value = _state.value.copy(
+                shortCallFinderState = current.copy(
+                    filterConfig = config,
+                    isLoading = false,
+                    errorMessage = null,
+                    result = evaluated
+                )
+            )
+        } else {
+            _state.value = _state.value.copy(
+                shortCallFinderState = current.copy(filterConfig = config)
+            )
+            openHeldLeapsShortCallFinderFor(current.leapsLeg)
+        }
+    }
+
+    fun stageOptimalShortCall(candidate: OptimalShortCallCandidate) {
+        val sheet = _state.value.shortCallFinderState ?: return
+        viewModelScope.launch {
+            val activeMode = preferences.executionMode.first()
+            val acctHash = latestAccountSummary?.accountHash
+            val blocked = computeStagingBlockedReason(activeMode, acctHash)
+            if (blocked != null) {
+                _state.value = _state.value.copy(
+                    shortCallFinderState = sheet.copy(stagingBlockedReason = blocked),
+                    snackbarMessage = blocked
+                )
+                return@launch
+            }
+            val safeAcctHash = if (activeMode == ExecutionMode.LIVE) {
+                acctHash
+            } else {
+                "SHADOW_PAPER"
+            }
+            val draft = evaluateOptimalShortCallsUseCase.buildOrderDraft(
+                candidate = candidate,
+                leapsLeg = sheet.leapsLeg,
+                currentShortLeg = sheet.currentShortLeg,
+                executionMode = activeMode,
+                accountHash = safeAcctHash,
+                availableUncoveredLots = sheet.availableUncoveredLots
+            )
+            stagedOrderHolder.stageDraft(draft)
+            _state.value = _state.value.copy(
+                shortCallFinderState = null,
+                snackbarMessage = "Staged ${candidate.occSymbol} (${activeMode.name}) in Order Ticket."
+            )
+        }
+    }
+
+    fun copyShortCallAiPacket() {
+        val result = _state.value.shortCallFinderState?.result ?: return
+        val spot = _state.value.spotPrice.takeIf { it > 0.0 }
+        val prompt = pmccShortCallHandoffFormatter.format(result, spotPrice = spot)
+        val handoff = geminiHandoffManager.handoffPrompt(
+            prompt = prompt,
+            subject = "SchwabQuant ${result.leapsLeg.underlying} Optimal Short Call",
+            sensitiveValuesToRedact = listOfNotNull(latestAccountSummary?.accountHash)
+        )
+        _state.value = _state.value.copy(snackbarMessage = handoff.message)
+    }
+
+    fun dismissOptimalShortCallFinder() {
+        _state.value = _state.value.copy(shortCallFinderState = null)
+    }
+
+    private fun resolveLeapsRollContext(leaps: PmccOptionLeg): Pair<PmccOptionLeg?, Int> {
+        val report = latestPmccReport
+        val unhedgedMatch = report?.unhedgedLeaps?.firstOrNull {
+            it.symbol.equals(leaps.symbol, ignoreCase = true)
+        }
+        if (unhedgedMatch != null && unhedgedMatch.quantity > 0.0) {
+            val lots = kotlin.math.abs(unhedgedMatch.quantity).let { kotlin.math.round(it).toInt() }.coerceAtLeast(1)
+            return null to lots
+        }
+        val matchingPair = report?.pairs?.firstOrNull {
+            it.longLeg.symbol.equals(leaps.symbol, ignoreCase = true)
+        }
+        if (matchingPair != null) {
+            return matchingPair.shortLeg to matchingPair.contracts.coerceAtLeast(1)
+        }
+        val fallbackLots = kotlin.math.abs(leaps.quantity).let { kotlin.math.round(it).toInt() }.coerceAtLeast(1)
+        return null to fallbackLots
+    }
+
+    private fun computeStagingBlockedReason(
+        mode: ExecutionMode,
+        accountHash: String?
+    ): String? {
+        val normalizedHash = accountHash?.trim().orEmpty()
+        val isShadowAccount = normalizedHash.equals("SHADOW_PAPER", ignoreCase = true) ||
+            normalizedHash.equals("SHADOW", ignoreCase = true)
+        return if (mode == ExecutionMode.LIVE && isShadowAccount) {
+            "Live staging blocked while viewing Shadow Paper Ledger. Switch to Live Account or Shadow Mode."
+        } else {
+            null
+        }
+    }
+
+    private fun evaluateHeldLeapsWithChain(
+        leaps: PmccOptionLeg,
+        currentShortLeg: PmccOptionLeg?,
+        chain: ParsedOptionChain,
+        config: ShortCallFilterConfig
+    ): ShortCallEvaluationResult {
+        val closedCredits = latestClosedRollCredits[leaps.symbol]
+        val exDivDate = latestUnderlyingPositions
+            .firstNotNullOfOrNull { pos ->
+                pos.divDate?.trim()?.takeIf { it.length >= 10 }?.let { raw ->
+                    runCatching { LocalDate.parse(raw.substring(0, 10)) }.getOrNull()
+                }
+            }
+        val upcomingDiv = latestUnderlyingPositions.firstNotNullOfOrNull {
+            it.divAmount?.takeIf { amt -> amt > 0.0 }
+        }
+        return evaluateOptimalShortCallsUseCase.evaluate(
+            leapsLeg = leaps,
+            chainCalls = chain.calls,
+            currentShortLeg = currentShortLeg,
+            closedRollCreditsPerShare = closedCredits,
+            config = config,
+            exDivDate = exDivDate,
+            upcomingDividendAmount = upcomingDiv
+        )
+    }
+
     fun consumeSnackbar() {
         _state.value = _state.value.copy(snackbarMessage = null)
     }
@@ -623,10 +930,43 @@ class MarketDetailViewModel @Inject constructor(
                 val qtySuggestion = equityPos?.quantity?.toDouble()?.let { kotlin.math.abs(it).toInt() }
                     ?.takeIf { it > 0 } ?: 10
                 val lines = buildBasePriceLines(snap.symbol, snap.mode, snap.positions, snap.rules, snap.workingOrders)
+                val symPositions = snap.positions.filter {
+                    SchwabSymbolNormalizer.toDisplaySymbol(it.underlyingSymbol) == normalizedSymbol
+                }
+                val (heldLeaps, hasUnhedgedLeaps, reportForSymbol) = if (symPositions.isNotEmpty()) {
+                    val acctHash = snap.accountSummary?.accountHash?.trim().orEmpty()
+                    val rollCredits = if (snap.mode == ExecutionMode.LIVE &&
+                        acctHash.isNotEmpty() &&
+                        !acctHash.equals("SHADOW_PAPER", ignoreCase = true)
+                    ) {
+                        pmccLedgerRepository?.getClosedRollCreditsByLongSymbol(acctHash)
+                            ?.takeIf { it.isNotEmpty() }
+                    } else {
+                        null
+                    }
+                    latestClosedRollCredits = rollCredits.orEmpty()
+                    latestUnderlyingPositions = symPositions
+                    val pmccRep = validatePmccStructureUseCase.validatePortfolio(
+                        positions = symPositions,
+                        rollCreditsByLongSymbol = rollCredits
+                    )
+                    Triple(
+                        (pmccRep.unhedgedLeaps + pmccRep.pairs.map { it.longLeg }).distinctBy { it.symbol },
+                        pmccRep.unhedgedLeaps.isNotEmpty(),
+                        pmccRep
+                    )
+                } else {
+                    latestClosedRollCredits = emptyMap()
+                    latestUnderlyingPositions = emptyList()
+                    Triple(emptyList(), false, null)
+                }
+                latestPmccReport = reportForSymbol
                 _state.value = _state.value.copy(
                     executionMode = snap.mode,
                     baseOverlayPriceLines = lines,
-                    suggestedStopQty = qtySuggestion
+                    suggestedStopQty = qtySuggestion,
+                    heldLeapsForSymbol = heldLeaps,
+                    hasUnhedgedLeapsForSymbol = hasUnhedgedLeaps
                 )
                 if (_state.value.capitalPreset == OptimizerCapitalPreset.SAFE_CAP && latestParsedChain != null) {
                     recomputeOptimizer()

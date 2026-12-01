@@ -839,7 +839,7 @@ private fun AddSentinelRuleBottomSheet(
                 )
                 OutlinedTextField(
                     value = slippageCollarPct,
-                    onValueChange = { slippageCollarPct = it },
+                    onValueChange = { slippageCollarPct = sanitizeDecimalInput(it) },
                     label = { Text("Collar (%)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -899,7 +899,7 @@ private fun AddSentinelRuleBottomSheet(
             ) {
                 OutlinedTextField(
                     value = maxSpreadPct,
-                    onValueChange = { maxSpreadPct = it },
+                    onValueChange = { maxSpreadPct = sanitizeDecimalInput(it) },
                     label = { Text("Max Spread (%)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -907,7 +907,7 @@ private fun AddSentinelRuleBottomSheet(
                 )
                 OutlinedTextField(
                     value = sweepBufferPct,
-                    onValueChange = { sweepBufferPct = it },
+                    onValueChange = { sweepBufferPct = sanitizeDecimalInput(it) },
                     label = { Text("Sweep Hard Floor (%)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -930,7 +930,7 @@ private fun AddSentinelRuleBottomSheet(
                     )
                     OutlinedTextField(
                         value = antiKnifeBounce,
-                        onValueChange = { antiKnifeBounce = it },
+                        onValueChange = { antiKnifeBounce = sanitizeDecimalInput(it) },
                         label = { Text("Bounce (%)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -1031,6 +1031,20 @@ private fun MetricCol(
             fontWeight = FontWeight.SemiBold
         )
     }
+}
+
+private fun sanitizeDecimalInput(raw: String): String {
+    var seenDot = false
+    val sb = StringBuilder(raw.length)
+    for (ch in raw) {
+        if (ch.isDigit()) {
+            sb.append(ch)
+        } else if (ch == '.' && !seenDot) {
+            seenDot = true
+            sb.append(ch)
+        }
+    }
+    return sb.toString()
 }
 
 private fun fmt2(v: Double): String = String.format(Locale.US, "%.2f", v)

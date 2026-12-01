@@ -35,18 +35,28 @@ class GeminiHandoffManager @Inject constructor(
 
     fun handoffPrompt(
         prompt: String,
-        subject: String = "Schwab Quant Portfolio Analysis"
+        subject: String = "Schwab Quant Portfolio Analysis",
+        sensitiveValuesToRedact: Collection<String> = emptyList()
     ): HandoffResult {
+        var sanitizedPrompt = prompt
+        sensitiveValuesToRedact
+            .map { it.trim() }
+            .filter { it.length >= 6 && !it.equals("SHADOW_PAPER", ignoreCase = true) }
+            .distinct()
+            .forEach { secret ->
+                sanitizedPrompt = sanitizedPrompt.replace(secret, "[REDACTED]")
+            }
+
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val copied = runCatching {
-            clipboard?.setPrimaryClip(ClipData.newPlainText(subject, prompt))
+            clipboard?.setPrimaryClip(ClipData.newPlainText(subject, sanitizedPrompt))
             clipboard != null
         }.getOrDefault(false)
 
         val targetedIntent = Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"
             putExtra(Intent.EXTRA_SUBJECT, subject)
-            putExtra(Intent.EXTRA_TEXT, prompt)
+            putExtra(Intent.EXTRA_TEXT, sanitizedPrompt)
             setPackage(GEMINI_PACKAGE_NAME)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -63,7 +73,7 @@ class GeminiHandoffManager @Inject constructor(
                 val genericShare = Intent(Intent.ACTION_SEND).apply {
                     type = "text/plain"
                     putExtra(Intent.EXTRA_SUBJECT, subject)
-                    putExtra(Intent.EXTRA_TEXT, prompt)
+                    putExtra(Intent.EXTRA_TEXT, sanitizedPrompt)
                 }
                 val chooser = Intent.createChooser(genericShare, "Send quant context to AI").apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

@@ -11,6 +11,8 @@ import com.schwabquant.app.domain.model.OrderLeg
 import com.schwabquant.app.domain.model.OrderSide
 import com.schwabquant.app.domain.model.OrderStrategyCategory
 import com.schwabquant.app.domain.model.OrderType
+import com.schwabquant.app.domain.model.PmccBasisMode
+import com.schwabquant.app.domain.model.PmccLedgerSummary
 import com.schwabquant.app.domain.model.PmccValidationReport
 import com.schwabquant.app.domain.model.PortfolioAnomalyType
 import com.schwabquant.app.domain.model.PortfolioSnapshot
@@ -347,7 +349,8 @@ class GeneratePortfolioAdviceUseCase @Inject constructor() {
         exDivAlerts: List<ExDivRadarAlert> = emptyList(),
         regime: BearChecklistEvaluation? = null,
         stressSummary: StressMatrixSummary? = snapshot?.stressSummary,
-        pmccReport: PmccValidationReport? = null
+        pmccReport: PmccValidationReport? = null,
+        pmccLedgerSummary: PmccLedgerSummary? = null
     ): String {
         if (snapshot == null) {
             return """
@@ -423,11 +426,29 @@ class GeneratePortfolioAdviceUseCase @Inject constructor() {
             if (pmccReport != null && (pmccReport.pairs.isNotEmpty() || pmccReport.findings.isNotEmpty())) {
                 appendLine()
                 appendLine("## PMCC Structure Health (${if (pmccReport.passed) "PASSED" else "WARNINGS/VIOLATIONS"})")
+                if (pmccLedgerSummary?.lastStatus == "EMPTY_ANOMALY" ||
+                    snapshot.portfolioAnomalies.any { it.type == PortfolioAnomalyType.TX_SYNC_EMPTY_ANOMALY }
+                ) {
+                    appendLine("- **⚠️ TX_SYNC_EMPTY_ANOMALY:** Schwab `/transactions` returned 0 items while options are held; open leg cost retained safely.")
+                }
+                if (pmccLedgerSummary != null && pmccLedgerSummary.seededPreHistorySymbols.isNotEmpty()) {
+                    appendLine(
+                        "- **⚠️ LEAPS_OPEN_PREDATES_API_HISTORY:** Pre-history LEAPS seeded from live avgCost for: ${
+                            pmccLedgerSummary.seededPreHistorySymbols.sorted().joinToString(", ")
+                        }."
+                    )
+                }
                 pmccReport.pairs.forEach { pair ->
                     val statusTag = if (pair.passed) "OK" else "FLAG"
+                    val rollTag = if (pair.basisMode == PmccBasisMode.LEDGER_ADJUSTED || kotlin.math.abs(pair.closedRollCredits) > 1e-6) {
+                        val sign = if (pair.closedRollCredits >= 0.0) "+" else "-"
+                        " | Closed Rolls ${sign}$${fmt2(abs(pair.closedRollCredits))}/sh"
+                    } else {
+                        ""
+                    }
                     appendLine(
                         "- **$statusTag ${pair.underlying} ${pair.contracts}x** (+K$${fmt2(pair.longLeg.strike)}/-K$${fmt2(pair.shortLeg.strike)}): " +
-                            "Width $${fmt2(pair.strikeWidth)} | Basis $${fmt2(pair.netDebitBasis)} [${pair.basisMode.name}] | " +
+                            "Width $${fmt2(pair.strikeWidth)} | Basis $${fmt2(pair.netDebitBasis)} [${pair.basisMode.name}]$rollTag | " +
                             "Buf(Basis) $${fmt2(pair.widthBufferBasis)} | Buf(Mark) $${fmt2(pair.widthBufferMark)} | Net Δ ${fmt2(pair.netDelta)}"
                     )
                 }

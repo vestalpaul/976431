@@ -26,6 +26,7 @@ import com.schwabquant.app.domain.model.AccountSummary
 import com.schwabquant.app.domain.model.AggregatedGreeks
 import com.schwabquant.app.domain.model.AssetCategory
 import com.schwabquant.app.domain.model.ExecutionMode
+import com.schwabquant.app.domain.model.PmccLedgerSummary
 import com.schwabquant.app.domain.model.PortfolioAnomaly
 import com.schwabquant.app.domain.model.PortfolioAnomalyType
 import com.schwabquant.app.domain.model.PortfolioDataSource
@@ -33,7 +34,9 @@ import com.schwabquant.app.domain.model.PortfolioSnapshot
 import com.schwabquant.app.domain.model.Position
 import com.schwabquant.app.domain.model.UnderlyingPositionGroup
 import com.schwabquant.app.domain.repository.MarketDataRepository
+import com.schwabquant.app.domain.repository.PmccLedgerRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
+import com.schwabquant.app.domain.usecase.ValidatePmccStructureUseCase
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -61,6 +64,8 @@ class PortfolioRepositoryImpl(
     private val blackScholesEngine: BlackScholesEngine,
     private val betaWeightingCalculator: BetaWeightingCalculator,
     private val occSymbolFormatter: OccSymbolFormatter,
+    private val pmccLedgerRepository: PmccLedgerRepository? = null,
+    private val validatePmccStructureUseCase: ValidatePmccStructureUseCase? = null,
     private val nowProvider: () -> Long = System::currentTimeMillis
 ) : PortfolioRepository {
 
@@ -75,6 +80,9 @@ class PortfolioRepositoryImpl(
         blackScholesEngine: BlackScholesEngine,
         betaWeightingCalculator: BetaWeightingCalculator,
         occSymbolFormatter: OccSymbolFormatter
+        occSymbolFormatter: OccSymbolFormatter,
+        pmccLedgerRepository: PmccLedgerRepository,
+        validatePmccStructureUseCase: ValidatePmccStructureUseCase
     ) : this(
         traderApi = traderApi,
         marketDataRepository = marketDataRepository,
@@ -85,6 +93,8 @@ class PortfolioRepositoryImpl(
         blackScholesEngine = blackScholesEngine,
         betaWeightingCalculator = betaWeightingCalculator,
         occSymbolFormatter = occSymbolFormatter,
+        pmccLedgerRepository = pmccLedgerRepository,
+        validatePmccStructureUseCase = validatePmccStructureUseCase,
         nowProvider = System::currentTimeMillis
     )
 
@@ -152,8 +162,12 @@ class PortfolioRepositoryImpl(
 
             val today = Instant.ofEpochMilli(nowProvider()).atZone(NY_ZONE).toLocalDate()
             val olsBetas = resolveOlsBetas(collectBetaEligibleUnderlyings(account), today)
+            val ledgerSummary = runCatching {
+                pmccLedgerRepository?.getLedgerSummarySnapshot(resolvedHash)
+            }.getOrNull()
 
             val snapshot = buildLiveSnapshot(resolvedHash, account, quotes, olsBetas)
+            val snapshot = buildLiveSnapshot(resolvedHash, account, quotes, olsBetas, ledgerSummary)
             liveSnapshotState.value = snapshot
             snapshot
         }
@@ -414,6 +428,8 @@ class PortfolioRepositoryImpl(
         account: SecuritiesAccountDto,
         quotes: Map<String, QuoteEntryDto>,
         olsBetas: Map<String, BetaEstimate> = emptyMap()
+        olsBetas: Map<String, BetaEstimate> = emptyMap(),
+        ledgerSummary: PmccLedgerSummary? = null
     ): PortfolioSnapshot {
         val nowMs = nowProvider()
         val today = Instant.ofEpochMilli(nowMs).atZone(NY_ZONE).toLocalDate()
@@ -479,6 +495,8 @@ class PortfolioRepositoryImpl(
             spySpot = spySpot,
             nowMs = nowMs,
             isDemoSeeded = false
+            isDemoSeeded = false,
+            ledgerSummary = ledgerSummary
         )
     }
 
@@ -887,6 +905,8 @@ class PortfolioRepositoryImpl(
         spySpot: Double,
         nowMs: Long,
         isDemoSeeded: Boolean
+        isDemoSeeded: Boolean,
+        ledgerSummary: PmccLedgerSummary? = null
     ): PortfolioSnapshot {
         val spyBetaDelta = betaWeightingCalculator.calculateSpyBetaWeightedDelta(positions, spySpot)
         val netDailyTheta = positions.sumOf { pos ->
@@ -909,6 +929,22 @@ class PortfolioRepositoryImpl(
                 symbol = null,
                 message = "Cash buffer ${String.format(java.util.Locale.US, "%.1f", cashBufferPct)}% < 12% target reserve"
             )
+        }
+        if (ledgerSummary != null) {
+            if (ledgerSummary.lastStatus == PmccLedgerRepositoryImpl.STATUS_EMPTY_ANOMALY) {
+                portfolioAnomalies += PortfolioAnomaly(
+                    type = PortfolioAnomalyType.TX_SYNC_EMPTY_ANOMALY,
+                    symbol = null,
+                    message = "Transaction sync returned 0 fills while options are held; open leg cost preserved."
+                )
+            }
+            ledgerSummary.seededPreHistorySymbols.sorted().forEach { sym ->
+                portfolioAnomalies += PortfolioAnomaly(
+                    type = PortfolioAnomalyType.LEAPS_OPEN_PREDATES_API_HISTORY,
+                    symbol = sym,
+                    message = "$sym LEAPS open predates Schwab transaction history (POSITION_SEED)."
+                )
+            }
         }
 
         val groups = positions
@@ -1028,6 +1064,15 @@ class PortfolioRepositoryImpl(
             }
         }
 
+        val pmccReport = if (positions.isNotEmpty()) {
+            validatePmccStructureUseCase?.validatePortfolio(
+                positions = positions,
+                rollCreditsByLongSymbol = ledgerSummary?.closedRollCreditsByLongSymbol?.takeIf { it.isNotEmpty() }
+            )
+        } else {
+            null
+        }
+
         val summary = AccountSummary(
             accountHash = accountHash,
             maskedAccountNumber = maskedAccount,
@@ -1060,6 +1105,7 @@ class PortfolioRepositoryImpl(
             spySpot = spySpot,
             portfolioAnomalies = portfolioAnomalies,
             stressSummary = stressSummary,
+            pmccReport = pmccReport,
             isDemoSeeded = isDemoSeeded
         )
     }
