@@ -20,10 +20,10 @@ description: Always-on lean brain rule, safety gates, and writeback protocol for
 - **>90% confidence:** Freeze design and verify syntax, types, and edge cases only.
 
 ## Skill Delegation
-- Invoke the global `quant-safety-auditor` skill BEFORE finalizing changes to trading calculations, risk sizing, options/PMCC math, or order payload construction.
+- Invoke the local read-only **`schwab-safety-auditor`** subagent (`.agents/agents/schwab-safety-auditor.md` / `/schwab-safety-auditor`) BEFORE finalizing changes to trading calculations, risk sizing, options/PMCC math, or order payload construction.
 
 ## Cross-Repository Execution Sequence
-- `C:\Users\vesta\schwab_autotrader` is the backend source of truth. Verify finalized API contracts and payloads in `schwab_autotrader` BEFORE updating Android DTOs or endpoints.
+- `SchwabQuantAndroid` communicates directly with Schwab REST/WSS APIs (`https://api.schwabapi.com/`, `wss://streamer-api.schwab.com/ws`). Verify all contracts, endpoints, and payloads against `SCHWAB_API_REFERENCE.md` (`schwab_autotrader` is deprioritized).
 
 ## Explicit Chat Confirmation Gate
 - NEVER run `git commit`, `git push`, branch switches, `bumpVersion`/release signing mutations, or fresh Schwab OAuth flows without explicit `"yes"` confirmation in chat.

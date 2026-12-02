@@ -617,11 +617,10 @@ class SentinelForegroundService : Service() {
                 startForeground(NOTIFICATION_ID_ONGOING, notification)
             }
             true
-        } catch (_: ForegroundServiceStartNotAllowedException) {
-            false
         } catch (_: SecurityException) {
             false
         } catch (_: IllegalStateException) {
+            // Includes ForegroundServiceStartNotAllowedException on API 31+ without NewApi reference on API 28-30.
             false
         }
     }

@@ -191,9 +191,19 @@ fun StrategyOptimizerTabContent(
 
                 if (report == null) {
                     item(key = "loading_chain_hint") {
+                        val errMsg = state.chainErrorMessage
                         Text(
-                            text = "Option chain loading...",
+                            text = when {
+                                errMsg != null -> errMsg
+                                state.isLoadingChain || state.isComputingOptimizer -> "Option chain loading..."
+                                else -> "No optimizer strategies available for ${state.symbol}."
+                            },
                             style = MaterialTheme.typography.bodyMedium,
+                            color = if (errMsg != null) {
+                                SchwabQuantTheme.colors.warning
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                             modifier = Modifier.padding(16.dp)
                         )
                     }

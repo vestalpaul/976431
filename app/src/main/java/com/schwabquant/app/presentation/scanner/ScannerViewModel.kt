@@ -5,8 +5,10 @@ import androidx.lifecycle.viewModelScope
 import com.schwabquant.app.core.handoff.GeminiHandoffManager
 import com.schwabquant.app.core.security.CredentialVault
 import com.schwabquant.app.core.security.StoredAuthSnapshot
+import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
 import com.schwabquant.app.domain.model.BearChecklistEvaluation
 import com.schwabquant.app.domain.model.CapitalFilterTier
+import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.RegimeStateHolder
 import com.schwabquant.app.domain.model.ScanProgress
 import com.schwabquant.app.domain.model.StagedOrderHolder
@@ -23,6 +25,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -36,8 +39,9 @@ data class ScannerUiState(
     val totalUnfilteredCount: Int = 0,
     val selectedCandidate: StrategyCandidate? = null,
     val activeRegime: BearChecklistEvaluation? = null,
+    val executionMode: ExecutionMode = ExecutionMode.SHADOW,
     val hasLiveAuth: Boolean = false,
-    val useDemoChains: Boolean = true,
+    val useDemoChains: Boolean = false,
     val isScanning: Boolean = false,
     val scanProgress: ScanProgress? = null,
     val snackbarMessage: String? = null,
@@ -52,7 +56,8 @@ class ScannerViewModel @Inject constructor(
     private val regimeStateHolder: RegimeStateHolder,
     private val stagedOrderHolder: StagedOrderHolder,
     private val credentialVault: CredentialVault,
-    private val geminiHandoffManager: GeminiHandoffManager
+    private val geminiHandoffManager: GeminiHandoffManager,
+    private val preferences: AppPreferencesDataStore
 ) : ViewModel() {
 
     private val selectedWatchlistIdState = MutableStateFlow<Long?>(null)
@@ -67,6 +72,8 @@ class ScannerViewModel @Inject constructor(
     private val errorState = MutableStateFlow<String?>(null)
 
     private var scanJob: Job? = null
+    private var lastScanUsedDemo: Boolean? = null
+    private var activeScanUsedDemo: Boolean? = null
 
     val uiState: StateFlow<ScannerUiState> = combine(
         marketDataRepository.observeWatchlists(),
@@ -81,7 +88,8 @@ class ScannerViewModel @Inject constructor(
         isScanningState,
         scanProgressState,
         snackbarState,
-        errorState
+        errorState,
+        preferences.executionMode
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         val watchlists = values[0] as List<Watchlist>
@@ -99,12 +107,17 @@ class ScannerViewModel @Inject constructor(
         val progress = values[10] as ScanProgress?
         val snackbar = values[11] as String?
         val err = values[12] as String?
+        val mode = values[13] as ExecutionMode
 
         val selectedWatchlist = watchlists.firstOrNull { it.id == selectedId }
             ?: watchlists.firstOrNull { it.isDefault }
             ?: watchlists.firstOrNull()
 
-        val useDemo = demoOverride ?: !auth.hasAccessToken
+        val useDemo = if (mode == ExecutionMode.LIVE) {
+            false
+        } else {
+            demoOverride ?: !auth.hasAccessToken
+        }
 
         val maxCapital = capitalTier.maxCapitalDollars
         val filtered = rawCandidates.filter { candidate ->
@@ -123,6 +136,7 @@ class ScannerViewModel @Inject constructor(
             totalUnfilteredCount = rawCandidates.size,
             selectedCandidate = selectedCandidate,
             activeRegime = activeRegime,
+            executionMode = mode,
             hasLiveAuth = auth.hasAccessToken,
             useDemoChains = useDemo,
             isScanning = scanning,
@@ -139,8 +153,39 @@ class ScannerViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             marketDataRepository.ensureDefaultWatchlistsSeeded()
-            if (regimeStateHolder.currentEvaluation.value == null && !evaluateBearChecklistUseCase.hasLiveAuth()) {
+            val initialMode = preferences.executionMode.first()
+            if (initialMode != ExecutionMode.LIVE &&
+                regimeStateHolder.currentEvaluation.value == null &&
+                !evaluateBearChecklistUseCase.hasLiveAuth()
+            ) {
                 evaluateBearChecklistUseCase.evaluateDemo()
+            }
+        }
+        viewModelScope.launch {
+            var prevMode: ExecutionMode? = null
+            preferences.executionMode.collect { mode ->
+                val wasShadow = prevMode == ExecutionMode.SHADOW
+                prevMode = mode
+                if (mode == ExecutionMode.LIVE) {
+                    val hadDemoState = explicitDemoOverrideState.value == true ||
+                        lastScanUsedDemo == true ||
+                        activeScanUsedDemo == true ||
+                        rawCandidatesState.value.any { it.isDemoData } ||
+                        selectedCandidateState.value?.isDemoData == true
+                    if (activeScanUsedDemo == true) {
+                        scanJob?.cancel()
+                        scanJob = null
+                        isScanningState.value = false
+                        scanProgressState.value = null
+                        activeScanUsedDemo = null
+                    }
+                    explicitDemoOverrideState.value = null
+                    if (wasShadow || hadDemoState) {
+                        rawCandidatesState.value = emptyList()
+                        selectedCandidateState.value = null
+                        lastScanUsedDemo = null
+                    }
+                }
             }
         }
     }
@@ -171,7 +216,24 @@ class ScannerViewModel @Inject constructor(
     }
 
     fun setUseDemoChains(useDemo: Boolean) {
-        explicitDemoOverrideState.value = useDemo
+        viewModelScope.launch {
+            val activeMode = preferences.executionMode.first()
+            if (useDemo && activeMode == ExecutionMode.LIVE) {
+                explicitDemoOverrideState.value = null
+                errorState.value = LIVE_DEMO_CHAINS_BLOCKED_MSG
+                snackbarState.value = LIVE_DEMO_CHAINS_BLOCKED_MSG
+                return@launch
+            }
+            if (explicitDemoOverrideState.value != useDemo) {
+                cancelScan()
+                activeScanUsedDemo = null
+                rawCandidatesState.value = emptyList()
+                selectedCandidateState.value = null
+                lastScanUsedDemo = null
+                errorState.value = null
+            }
+            explicitDemoOverrideState.value = useDemo
+        }
     }
 
     fun runScan(forceRefresh: Boolean = false) {
@@ -187,11 +249,34 @@ class ScannerViewModel @Inject constructor(
             isScanningState.value = true
             errorState.value = null
             scanProgressState.value = ScanProgress(completed = 0, total = tickers.size, currentTicker = tickers.first())
-
-            val regimeEval = regimeStateHolder.currentEvaluation.value
-                ?: evaluateBearChecklistUseCase.evaluateDemo()
+            var useDemoForScan: Boolean? = null
 
             try {
+                val activeMode = preferences.executionMode.first()
+                val hasLiveAuth = credentialVault.authSnapshotFlow.value.hasAccessToken
+                if (activeMode == ExecutionMode.LIVE && !hasLiveAuth) {
+                    errorState.value = LIVE_AUTH_REQUIRED_MSG
+                    snackbarState.value = LIVE_AUTH_REQUIRED_MSG
+                    return@launch
+                }
+                val resolvedUseDemo = activeMode != ExecutionMode.LIVE &&
+                    (explicitDemoOverrideState.value ?: !hasLiveAuth)
+                useDemoForScan = resolvedUseDemo
+                activeScanUsedDemo = resolvedUseDemo
+
+                val regimeEval = if (activeMode == ExecutionMode.LIVE) {
+                    regimeStateHolder.currentEvaluation.value?.takeIf { !it.isDemoData }
+                        ?: evaluateBearChecklistUseCase.evaluateLive(forceRefresh = false).getOrNull()
+                        ?: run {
+                            errorState.value = LIVE_REGIME_UNAVAILABLE_MSG
+                            snackbarState.value = LIVE_REGIME_UNAVAILABLE_MSG
+                            return@launch
+                        }
+                } else {
+                    regimeStateHolder.currentEvaluation.value
+                        ?: evaluateBearChecklistUseCase.evaluateDemo()
+                }
+
                 // Scan all 6 strategies + unlimited capital on cached chains so UI filter chips
                 // re-slice candidates instantaneously without re-hitting Schwab.
                 val scanned = scanOptionsStrategiesUseCase.scanWatchlist(
@@ -199,12 +284,24 @@ class ScannerViewModel @Inject constructor(
                     regimeEvaluation = regimeEval,
                     maxCapitalDollars = null,
                     selectedFilters = setOf(StrategyFilterChip.ALL),
-                    useDemoData = currentState.useDemoChains,
+                    useDemoData = resolvedUseDemo,
                     forceRefresh = forceRefresh,
                     onProgress = { progress ->
                         scanProgressState.value = progress
                     }
                 )
+                val postScanMode = preferences.executionMode.first()
+                if (postScanMode == ExecutionMode.LIVE &&
+                    (resolvedUseDemo || scanned.any { it.isDemoData })
+                ) {
+                    rawCandidatesState.value = emptyList()
+                    selectedCandidateState.value = null
+                    lastScanUsedDemo = null
+                    errorState.value = LIVE_DEMO_CHAINS_BLOCKED_MSG
+                    snackbarState.value = LIVE_DEMO_CHAINS_BLOCKED_MSG
+                    return@launch
+                }
+                lastScanUsedDemo = resolvedUseDemo
                 rawCandidatesState.value = scanned
                 if (scanned.isEmpty()) {
                     snackbarState.value = "Scan completed: no liquid strategy candidates found."
@@ -216,6 +313,9 @@ class ScannerViewModel @Inject constructor(
             } finally {
                 isScanningState.value = false
                 scanProgressState.value = null
+                if (useDemoForScan != null && activeScanUsedDemo == useDemoForScan) {
+                    activeScanUsedDemo = null
+                }
             }
         }
     }
@@ -293,11 +393,46 @@ class ScannerViewModel @Inject constructor(
     }
 
     fun stageOrder(candidate: StrategyCandidate) {
-        stagedOrderHolder.stage(candidate)
-        selectedCandidateState.value = null
+        viewModelScope.launch {
+            val activeMode = preferences.executionMode.first()
+            val hasLiveAuth = credentialVault.authSnapshotFlow.value.hasAccessToken
+            val demoActive = uiState.value.useDemoChains ||
+                explicitDemoOverrideState.value == true ||
+                lastScanUsedDemo == true ||
+                candidate.isDemoData
+            if (activeMode == ExecutionMode.LIVE && (demoActive || !hasLiveAuth)) {
+                selectedCandidateState.value = null
+                errorState.value = LIVE_DEMO_STAGING_BLOCKED_MSG
+                snackbarState.value = LIVE_DEMO_STAGING_BLOCKED_MSG
+                return@launch
+            }
+            if (activeMode == ExecutionMode.LIVE &&
+                rawCandidatesState.value.none { it.id == candidate.id }
+            ) {
+                selectedCandidateState.value = null
+                errorState.value = LIVE_STALE_CANDIDATE_BLOCKED_MSG
+                snackbarState.value = LIVE_STALE_CANDIDATE_BLOCKED_MSG
+                return@launch
+            }
+            stagedOrderHolder.stage(candidate)
+            selectedCandidateState.value = null
+        }
     }
 
     fun consumeSnackbar() {
         snackbarState.value = null
+    }
+
+    companion object {
+        const val LIVE_DEMO_STAGING_BLOCKED_MSG =
+            "Live staging blocked: Demo Chains are active. Disable Demo Chains or switch to Shadow Mode."
+        const val LIVE_DEMO_CHAINS_BLOCKED_MSG =
+            "Demo Chains are disabled in LIVE mode. Switch to Shadow Mode to scan synthetic chains."
+        const val LIVE_AUTH_REQUIRED_MSG =
+            "Live Schwab authentication required to scan option chains in LIVE mode."
+        const val LIVE_REGIME_UNAVAILABLE_MSG =
+            "Live market regime unavailable — refresh Bear Checklist or retry in LIVE mode."
+        const val LIVE_STALE_CANDIDATE_BLOCKED_MSG =
+            "Live staging blocked: candidate is stale or no longer in current scan results. Re-run live scan."
     }
 }

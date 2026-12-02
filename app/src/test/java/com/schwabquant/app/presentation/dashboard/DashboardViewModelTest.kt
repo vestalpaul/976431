@@ -16,9 +16,13 @@ import com.schwabquant.app.domain.model.AccountSummary
 import com.schwabquant.app.domain.model.AggregatedGreeks
 import com.schwabquant.app.domain.model.AssetCategory
 import com.schwabquant.app.domain.model.ExecutionMode
+import com.schwabquant.app.domain.model.OrderDraft
+import com.schwabquant.app.domain.model.OrderLeg
 import com.schwabquant.app.domain.model.OrderSide
 import com.schwabquant.app.domain.model.OrderStrategyCategory
+import com.schwabquant.app.domain.model.OrderType
 import com.schwabquant.app.domain.model.PmccBasisMode
+import com.schwabquant.app.domain.model.PmccExitAssumption
 import com.schwabquant.app.domain.model.PmccLedgerSummary
 import com.schwabquant.app.domain.model.PmccOptionLeg
 import com.schwabquant.app.domain.model.PortfolioDataSource
@@ -42,12 +46,17 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.spyk
+import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -70,18 +79,19 @@ class DashboardViewModelTest {
 
     private val executionModeFlow = MutableStateFlow(ExecutionMode.SHADOW)
     private val selectedSourceFlow = MutableStateFlow(PortfolioDataSource.SHADOW_PAPER_LEDGER)
-    private val snapshotFlow = MutableStateFlow<PortfolioSnapshot?>(null)
-    private val ledgerSummaryFlow = MutableStateFlow(
-        PmccLedgerSummary(
-            accountHash = "SHADOW_PAPER",
-            lastSyncEpochMs = null,
-            lastStatus = "IDLE",
-            leapsLots = emptyList(),
-            shortCycles = emptyList(),
-            rollLinks = emptyList(),
-            closedRollCreditsByLongSymbol = emptyMap(),
-            seededPreHistorySymbols = emptySet()
-        )
+    private val shadowSnapshotFlow = MutableStateFlow<PortfolioSnapshot?>(null)
+    private val liveSnapshotFlow = MutableStateFlow<PortfolioSnapshot?>(null)
+    private val ledgerFlowsByHash = mutableMapOf<String, MutableStateFlow<PmccLedgerSummary>>()
+
+    private fun emptyLedgerSummary(hash: String) = PmccLedgerSummary(
+        accountHash = hash,
+        lastSyncEpochMs = null,
+        lastStatus = "IDLE",
+        leapsLots = emptyList(),
+        shortCycles = emptyList(),
+        rollLinks = emptyList(),
+        closedRollCreditsByLongSymbol = emptyMap(),
+        seededPreHistorySymbols = emptySet()
     )
 
     private lateinit var preferences: AppPreferencesDataStore
@@ -134,12 +144,17 @@ class DashboardViewModelTest {
         trackWashSalesUseCase = mockk(relaxed = true)
         stagedOrderHolder = StagedOrderHolder()
 
+        ledgerFlowsByHash.clear()
         every { preferences.executionMode } returns executionModeFlow
         every { preferences.selectedPortfolioSource } returns selectedSourceFlow
-        every { portfolioRepository.observePortfolioSnapshot(any()) } returns snapshotFlow
+        every { portfolioRepository.observePortfolioSnapshot(PortfolioDataSource.SHADOW_PAPER_LEDGER) } returns shadowSnapshotFlow
+        every { portfolioRepository.observePortfolioSnapshot(PortfolioDataSource.LIVE_SCHWAB_READ_ONLY) } returns liveSnapshotFlow
         every { orderRepository.observeWorkingOrders() } returns flowOf(emptyList())
         every { orderRepository.observeRecentAuditLogs(any()) } returns flowOf(emptyList())
-        every { pmccLedgerRepository.observeLedgerSummary(any()) } returns ledgerSummaryFlow
+        every { pmccLedgerRepository.observeLedgerSummary(any()) } answers {
+            val hash = firstArg<String>()
+            ledgerFlowsByHash.getOrPut(hash) { MutableStateFlow(emptyLedgerSummary(hash)) }
+        }
         every { trackWashSalesUseCase.observeWashSaleFlags() } returns flowOf(emptyList())
         every { geminiHandoffManager.handoffPrompt(any(), any(), any()) } returns HandoffResult(
             copiedToClipboard = true,
@@ -147,7 +162,8 @@ class DashboardViewModelTest {
             message = "Copied prompt"
         )
 
-        snapshotFlow.value = buildNvdaSnapshot(ExecutionMode.SHADOW, "SHADOW_PAPER")
+        shadowSnapshotFlow.value = buildNvdaSnapshot(ExecutionMode.SHADOW, "SHADOW_PAPER")
+        liveSnapshotFlow.value = null
         coEvery { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) } returns Result.success(
             buildNvdaChainDto()
         )
@@ -214,16 +230,19 @@ class DashboardViewModelTest {
     @Test
     fun `active PmccLedgerSummary closed roll credits produce LEDGER_ADJUSTED basis`() = runTest {
         executionModeFlow.value = ExecutionMode.LIVE
-        snapshotFlow.value = buildNvdaSnapshot(ExecutionMode.LIVE, "LIVE_HASH_999")
-        ledgerSummaryFlow.value = PmccLedgerSummary(
-            accountHash = "LIVE_HASH_999",
-            lastSyncEpochMs = 1_500_000L,
-            lastStatus = "SYNCED",
-            leapsLots = emptyList(),
-            shortCycles = emptyList(),
-            rollLinks = emptyList(),
-            closedRollCreditsByLongSymbol = mapOf(leaps165.symbol to 6.50),
-            seededPreHistorySymbols = emptySet()
+        selectedSourceFlow.value = PortfolioDataSource.LIVE_SCHWAB_READ_ONLY
+        liveSnapshotFlow.value = buildNvdaSnapshot(ExecutionMode.LIVE, "LIVE_HASH_999")
+        ledgerFlowsByHash["LIVE_HASH_999"] = MutableStateFlow(
+            PmccLedgerSummary(
+                accountHash = "LIVE_HASH_999",
+                lastSyncEpochMs = 1_500_000L,
+                lastStatus = "SYNCED",
+                leapsLots = emptyList(),
+                shortCycles = emptyList(),
+                rollLinks = emptyList(),
+                closedRollCreditsByLongSymbol = mapOf(leaps165.symbol to 6.50),
+                seededPreHistorySymbols = emptySet()
+            )
         )
 
         val vm = createViewModel().apply {
@@ -286,7 +305,7 @@ class DashboardViewModelTest {
     fun `V2-1-1 HIGH-3 LIVE mode viewing SHADOW_PAPER_LEDGER sets stagingBlockedReason and blocks stageOptimalShortCall`() = runTest {
         executionModeFlow.value = ExecutionMode.LIVE
         selectedSourceFlow.value = PortfolioDataSource.SHADOW_PAPER_LEDGER
-        snapshotFlow.value = buildNvdaSnapshot(ExecutionMode.SHADOW, "SHADOW_PAPER")
+        shadowSnapshotFlow.value = buildNvdaSnapshot(ExecutionMode.SHADOW, "SHADOW_PAPER")
 
         val vm = createViewModel().apply {
             nowProvider = { 5_000_000L }
@@ -338,7 +357,7 @@ class DashboardViewModelTest {
         // 2. Flip to LIVE within 10s (< 60s TTL) -> must NOT serve Shadow demo cache, must attempt live fetch & fail closed
         executionModeFlow.value = ExecutionMode.LIVE
         selectedSourceFlow.value = PortfolioDataSource.LIVE_SCHWAB_READ_ONLY
-        snapshotFlow.value = buildNvdaSnapshot(ExecutionMode.LIVE, "LIVE_HASH_999")
+        liveSnapshotFlow.value = buildNvdaSnapshot(ExecutionMode.LIVE, "LIVE_HASH_999")
         vm.nowProvider = { 20_000L }
         advanceUntilIdle()
 
@@ -350,6 +369,545 @@ class DashboardViewModelTest {
         assertNull(liveSheet!!.result)
         assertEquals("live fetch error", liveSheet.errorMessage)
         coVerify(exactly = 2) { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) }
+    }
+
+    @Test
+    fun `V2-2 toggling STC_UNWIND and EXERCISE_AT_PARITY reranks from cache with zero extra API calls`() = runTest {
+        val vm = createViewModel().apply {
+            nowProvider = { 6_000_000L }
+        }
+        backgroundScope.launch(mainDispatcher) { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        vm.openOptimalShortCallFinder(leaps165)
+        advanceUntilIdle()
+
+        val initialResult = vm.uiState.value.shortCallFinderState?.result
+        assertNotNull(initialResult)
+        assertEquals(PmccExitAssumption.STC_UNWIND, initialResult!!.exitAssumption)
+        assertTrue(
+            initialResult.minSafeUnwindStrikeAtZeroCredit < initialResult.minSafeParityStrikeAtZeroCredit,
+            "STC Unwind safe strike should be lower than parity floor for 422DTE LEAPS"
+        )
+
+        vm.updateShortCallFilter(
+            ShortCallFilterConfig(
+                deltaPreset = ShortCallDeltaPreset.WIDE,
+                exitAssumption = PmccExitAssumption.EXERCISE_AT_PARITY
+            )
+        )
+        advanceUntilIdle()
+
+        val parityResult = vm.uiState.value.shortCallFinderState?.result
+        assertNotNull(parityResult)
+        assertEquals(PmccExitAssumption.EXERCISE_AT_PARITY, parityResult!!.exitAssumption)
+        assertEquals(parityResult.minSafeParityStrikeAtZeroCredit, parityResult.minSafeStrikeAtZeroCredit, 1e-6)
+
+        vm.updateShortCallFilter(
+            ShortCallFilterConfig(
+                deltaPreset = ShortCallDeltaPreset.WIDE,
+                exitAssumption = PmccExitAssumption.STC_UNWIND
+            )
+        )
+        advanceUntilIdle()
+
+        val backToUnwind = vm.uiState.value.shortCallFinderState?.result
+        assertNotNull(backToUnwind)
+        assertEquals(PmccExitAssumption.STC_UNWIND, backToUnwind!!.exitAssumption)
+        assertEquals(backToUnwind.minSafeUnwindStrikeAtZeroCredit, backToUnwind.minSafeStrikeAtZeroCredit, 1e-6)
+
+        coVerify(exactly = 1) { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) }
+    }
+
+    @Test
+    fun `HIGH SHADOW to LIVE flip mid-fetch never commits demo chain into LIVE sheet`() = runTest {
+        val standardDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(standardDispatcher)
+        try {
+            val chainGate = CompletableDeferred<Result<OptionChainResponseDto>>()
+            coEvery { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) } coAnswers { chainGate.await() }
+            val demoChain = OptionChainParser(BlackScholesEngine()).parse(buildNvdaChainDto(), fetchedAtEpochMs = 1_000L)
+            every { demoOptionChainProvider.buildDemoData("NVDA", any(), any()) } returns com.schwabquant.app.data.repository.DemoSymbolData(
+                chain = demoChain,
+                volRank = mockk(relaxed = true),
+                sma50 = 140.0
+            )
+
+            val vm = createViewModel().apply {
+                nowProvider = { 7_000_000L }
+            }
+            val collectJob = backgroundScope.launch(standardDispatcher) { vm.uiState.collect {} }
+            testScheduler.runCurrent()
+
+            vm.openOptimalShortCallFinder(leaps85)
+            testScheduler.runCurrent()
+            assertTrue(vm.uiState.value.shortCallFinderState?.isLoading == true)
+
+            // Flip SHADOW -> LIVE while chain fetch is still suspended
+            executionModeFlow.value = ExecutionMode.LIVE
+            selectedSourceFlow.value = PortfolioDataSource.LIVE_SCHWAB_READ_ONLY
+            liveSnapshotFlow.value = buildNvdaSnapshot(ExecutionMode.LIVE, "LIVE_HASH_999")
+            testScheduler.runCurrent()
+
+            // Resume failing network fetch; demo provider must NOT run and sheet must not contain demo contracts
+            chainGate.complete(Result.failure(RuntimeException("network timeout")))
+            testScheduler.runCurrent()
+
+            verify(exactly = 0) { demoOptionChainProvider.buildDemoData(any(), any(), any()) }
+            assertNull(vm.uiState.value.shortCallFinderState)
+            collectJob.cancel()
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `MEDIUM same-symbol race preserves newer updateShortCallFilter when older fetch resumes`() = runTest {
+        val standardDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(standardDispatcher)
+        try {
+            val firstGate = CompletableDeferred<Result<OptionChainResponseDto>>()
+            val secondGate = CompletableDeferred<Result<OptionChainResponseDto>>()
+            var callCount = 0
+            coEvery { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) } coAnswers {
+                callCount++
+                if (callCount == 1) firstGate.await() else secondGate.await()
+            }
+
+            val vm = createViewModel().apply {
+                nowProvider = { 8_000_000L }
+            }
+            val collectJob = backgroundScope.launch(standardDispatcher) { vm.uiState.collect {} }
+            testScheduler.runCurrent()
+
+            // Start fetch #1 (DEFAULT delta preset)
+            vm.openOptimalShortCallFinder(leaps85)
+            testScheduler.runCurrent()
+
+            // User updates filter to WIDE on same LEAPS while fetch #1 is suspended -> launches fetch #2
+            val wideConfig = ShortCallFilterConfig(
+                deltaPreset = ShortCallDeltaPreset.WIDE,
+                strictBasisSafeOnly = false
+            )
+            vm.updateShortCallFilter(wideConfig)
+            testScheduler.runCurrent()
+
+            // Complete fetch #2 first, then resume stale fetch #1
+            secondGate.complete(Result.success(buildNvdaChainDto()))
+            testScheduler.runCurrent()
+            firstGate.complete(Result.success(buildNvdaChainDto()))
+            testScheduler.runCurrent()
+
+            val finalSheet = vm.uiState.value.shortCallFinderState
+            assertNotNull(finalSheet)
+            assertEquals(ShortCallDeltaPreset.WIDE, finalSheet!!.filterConfig.deltaPreset)
+            assertFalse(finalSheet.filterConfig.strictBasisSafeOnly)
+            assertNotNull(finalSheet.result)
+            assertTrue(finalSheet.result!!.candidates.any { it.strike == 170.0 })
+            collectJob.cancel()
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `MEDIUM concurrent refresh never leaks isRefreshing or lets older cancelled job clear newer flag`() = runTest {
+        val standardDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(standardDispatcher)
+        try {
+            val firstRefresh = CompletableDeferred<Result<PortfolioSnapshot>>()
+            val secondRefresh = CompletableDeferred<Result<PortfolioSnapshot>>()
+            var callCount = 0
+            coEvery { portfolioRepository.refreshShadowPortfolio() } coAnswers {
+                callCount++
+                if (callCount == 1) firstRefresh.await() else secondRefresh.await()
+            }
+
+            val vm = createViewModel()
+            val collectJob = backgroundScope.launch(standardDispatcher) { vm.uiState.collect {} }
+            testScheduler.runCurrent()
+
+            vm.refresh(PortfolioDataSource.SHADOW_PAPER_LEDGER)
+            testScheduler.runCurrent()
+            assertTrue(vm.uiState.value.isRefreshing)
+
+            // Second refresh cancels first; flag must stay true while second is still suspended
+            vm.refresh(PortfolioDataSource.SHADOW_PAPER_LEDGER)
+            testScheduler.runCurrent()
+            assertTrue(vm.uiState.value.isRefreshing)
+
+            // Failure in second refresh must still reset isRefreshing = false via finally
+            secondRefresh.complete(Result.failure(RuntimeException("refresh boom")))
+            testScheduler.runCurrent()
+            assertFalse(vm.uiState.value.isRefreshing)
+            assertEquals("refresh boom", vm.uiState.value.errorMessage)
+            collectJob.cancel()
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `MEDIUM syncPmccRolls uses fresh LIVE positions, clears flag on failure, and isolates cancelled sync`() = runTest {
+        val standardDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(standardDispatcher)
+        try {
+            executionModeFlow.value = ExecutionMode.LIVE
+            selectedSourceFlow.value = PortfolioDataSource.LIVE_SCHWAB_READ_ONLY
+            val initialLive = buildNvdaSnapshot(ExecutionMode.LIVE, "LIVE_HASH_999")
+            val updatedLive = initialLive.copy(
+                positions = listOf(initialLive.positions.first())
+            )
+            liveSnapshotFlow.value = initialLive
+
+            val firstSync = CompletableDeferred<Result<PmccLedgerSummary>>()
+            val secondSync = CompletableDeferred<Result<PmccLedgerSummary>>()
+            var syncCount = 0
+            val capturedPositions = mutableListOf<List<Position>>()
+            coEvery {
+                pmccLedgerRepository.syncFromSchwab(
+                    accountHash = "LIVE_HASH_999",
+                    livePositions = capture(capturedPositions)
+                )
+            } coAnswers {
+                syncCount++
+                if (syncCount == 1) firstSync.await() else secondSync.await()
+            }
+
+            val vm = createViewModel()
+            val collectJob = backgroundScope.launch(standardDispatcher) { vm.uiState.collect {} }
+            testScheduler.runCurrent()
+
+            vm.syncPmccRolls()
+            testScheduler.runCurrent()
+            assertTrue(vm.uiState.value.isSyncingRolls)
+
+            // Update LIVE positions before launching second sync
+            liveSnapshotFlow.value = updatedLive
+            vm.syncPmccRolls()
+            testScheduler.runCurrent()
+            assertTrue(vm.uiState.value.isSyncingRolls)
+            assertEquals(1, capturedPositions.last().size)
+
+            secondSync.complete(Result.failure(RuntimeException("sync failed")))
+            testScheduler.runCurrent()
+            assertFalse(vm.uiState.value.isSyncingRolls)
+            assertEquals("sync failed", vm.uiState.value.errorMessage)
+            collectJob.cancel()
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `ledgerSummaryFlow suppresses ledger summary to null in SHADOW mode even when hash exists`() = runTest {
+        executionModeFlow.value = ExecutionMode.SHADOW
+        selectedSourceFlow.value = PortfolioDataSource.SHADOW_PAPER_LEDGER
+        shadowSnapshotFlow.value = buildNvdaSnapshot(ExecutionMode.SHADOW, "LIVE_HASH_999")
+        ledgerFlowsByHash["LIVE_HASH_999"] = MutableStateFlow(
+            emptyLedgerSummary("LIVE_HASH_999").copy(
+                lastStatus = "SYNCED",
+                closedRollCreditsByLongSymbol = mapOf(leaps165.symbol to 5.0)
+            )
+        )
+
+        val vm = createViewModel()
+        backgroundScope.launch(mainDispatcher) { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        assertNull(vm.uiState.value.pmccLedgerSummary)
+    }
+
+    @Test
+    fun `HIGH-1 WhileSubscribed timeout leaves stale uiState but SHADOW demo chain is never served after LIVE switch`() = runTest {
+        val standardDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(standardDispatcher)
+        try {
+            coEvery { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) } returnsMany listOf(
+                Result.failure(RuntimeException("offline in shadow")),
+                Result.failure(RuntimeException("live fetch error"))
+            )
+            val demoChain = OptionChainParser(BlackScholesEngine()).parse(buildNvdaChainDto(), fetchedAtEpochMs = 1_000L)
+            every { demoOptionChainProvider.buildDemoData("NVDA", any(), any()) } returns com.schwabquant.app.data.repository.DemoSymbolData(
+                chain = demoChain,
+                volRank = mockk(relaxed = true),
+                sma50 = 140.0
+            )
+
+            val vm = createViewModel().apply {
+                nowProvider = { 10_000L }
+            }
+            val collector1 = backgroundScope.launch(standardDispatcher) { vm.uiState.collect {} }
+            testScheduler.runCurrent()
+
+            vm.openOptimalShortCallFinder(leaps85)
+            testScheduler.runCurrent()
+            val shadowSheet = vm.uiState.value.shortCallFinderState
+            assertNotNull(shadowSheet)
+            assertTrue(shadowSheet!!.isDemoChain)
+            assertTrue(shadowSheet.result?.candidates?.isNotEmpty() == true)
+
+            // Stop collecting past SharingStarted.WhileSubscribed(5_000) so uiState.value freezes on SHADOW
+            collector1.cancel()
+            testScheduler.advanceTimeBy(6_000L)
+            testScheduler.runCurrent()
+
+            executionModeFlow.value = ExecutionMode.LIVE
+            selectedSourceFlow.value = PortfolioDataSource.LIVE_SCHWAB_READ_ONLY
+            liveSnapshotFlow.value = buildNvdaSnapshot(ExecutionMode.LIVE, "LIVE_HASH_999")
+            vm.nowProvider = { 20_000L }
+            testScheduler.runCurrent()
+            assertEquals(ExecutionMode.SHADOW, vm.uiState.value.executionMode)
+
+            // Open finder within 60s TTL while uiState is unsubscribed/stale
+            vm.openOptimalShortCallFinder(leaps85)
+            testScheduler.runCurrent()
+
+            val collector2 = backgroundScope.launch(standardDispatcher) { vm.uiState.collect {} }
+            testScheduler.runCurrent()
+
+            val liveSheet = vm.uiState.value.shortCallFinderState
+            assertNotNull(liveSheet)
+            assertFalse(liveSheet!!.isDemoChain)
+            assertNull(liveSheet.result)
+            assertEquals("live fetch error", liveSheet.errorMessage)
+            coVerify(exactly = 2) { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) }
+            collector2.cancel()
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `HIGH-1 stageOptimalShortCall blocks staging when sheet isDemoChain is true in LIVE mode`() = runTest {
+        stagedOrderHolder = spyk(StagedOrderHolder())
+        coEvery { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) } returns
+            Result.failure(RuntimeException("offline in shadow"))
+        val demoChain = OptionChainParser(BlackScholesEngine()).parse(buildNvdaChainDto(), fetchedAtEpochMs = 1_000L)
+        every { demoOptionChainProvider.buildDemoData("NVDA", any(), any()) } returns com.schwabquant.app.data.repository.DemoSymbolData(
+            chain = demoChain,
+            volRank = mockk(relaxed = true),
+            sma50 = 140.0
+        )
+
+        val vm = createViewModel().apply {
+            nowProvider = { 10_000L }
+        }
+        backgroundScope.launch(mainDispatcher) { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        vm.openOptimalShortCallFinder(leaps85)
+        advanceUntilIdle()
+
+        val demoSheet = vm.uiState.value.shortCallFinderState
+        assertNotNull(demoSheet)
+        assertTrue(demoSheet!!.isDemoChain)
+        val candidate = demoSheet.result?.candidates?.firstOrNull()
+        assertNotNull(candidate)
+
+        // Simulate LIVE execution mode when stageOptimalShortCall suspends on preferences.executionMode.first()
+        every { preferences.executionMode } returns flowOf(ExecutionMode.LIVE)
+        vm.stageOptimalShortCall(candidate!!)
+        advanceUntilIdle()
+
+        verify(exactly = 0) { stagedOrderHolder.stageDraft(any()) }
+        assertNull(stagedOrderHolder.activeOrderDraft.value)
+        assertTrue(vm.uiState.value.snackbarMessage?.contains("demo", ignoreCase = true) == true)
+    }
+
+    @Test
+    fun `HIGH-1 stageOptimalShortCall rejects if sheet dismissed or replaced during executionMode suspension`() = runTest {
+        val standardDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(standardDispatcher)
+        try {
+            stagedOrderHolder = spyk(StagedOrderHolder())
+            val vm = createViewModel().apply {
+                nowProvider = { 10_000L }
+            }
+            val collector = backgroundScope.launch(standardDispatcher) { vm.uiState.collect {} }
+            testScheduler.runCurrent()
+
+            // Case 1: Dismissed while stageOptimalShortCall suspends
+            vm.openOptimalShortCallFinder(leaps85)
+            testScheduler.runCurrent()
+            val candidate1 = vm.uiState.value.shortCallFinderState?.result?.candidates?.firstOrNull()
+            assertNotNull(candidate1)
+
+            val dismissGate = CompletableDeferred<ExecutionMode>()
+            every { preferences.executionMode } returns flow { emit(dismissGate.await()) }
+            vm.stageOptimalShortCall(candidate1!!)
+            testScheduler.runCurrent()
+
+            vm.dismissOptimalShortCallFinder()
+            dismissGate.complete(ExecutionMode.SHADOW)
+            testScheduler.runCurrent()
+
+            verify(exactly = 0) { stagedOrderHolder.stageDraft(any()) }
+            assertNull(stagedOrderHolder.activeOrderDraft.value)
+
+            // Case 2: Replaced by a different LEAPS sheet while stageOptimalShortCall suspends
+            every { preferences.executionMode } returns executionModeFlow
+            vm.openOptimalShortCallFinder(leaps85)
+            testScheduler.runCurrent()
+            val candidate2 = vm.uiState.value.shortCallFinderState?.result?.candidates?.firstOrNull()
+            assertNotNull(candidate2)
+
+            val replaceGate = CompletableDeferred<ExecutionMode>()
+            every { preferences.executionMode } returns flow { emit(replaceGate.await()) }
+            vm.stageOptimalShortCall(candidate2!!)
+            testScheduler.runCurrent()
+
+            every { preferences.executionMode } returns executionModeFlow
+            vm.openOptimalShortCallFinder(leaps165)
+            testScheduler.runCurrent()
+
+            replaceGate.complete(ExecutionMode.SHADOW)
+            testScheduler.runCurrent()
+
+            verify(exactly = 0) { stagedOrderHolder.stageDraft(any()) }
+            assertNull(stagedOrderHolder.activeOrderDraft.value)
+            collector.cancel()
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `HIGH-2 stageAdviceOrder blocks SHADOW_PAPER_LEDGER advice drafts in LIVE mode`() = runTest {
+        stagedOrderHolder = spyk(StagedOrderHolder())
+        executionModeFlow.value = ExecutionMode.LIVE
+        selectedSourceFlow.value = PortfolioDataSource.SHADOW_PAPER_LEDGER
+        shadowSnapshotFlow.value = null
+
+        val vm = createViewModel()
+        backgroundScope.launch(mainDispatcher) { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        val adviceDraft = OrderDraft(
+            strategyCategory = OrderStrategyCategory.SINGLE_OPTION,
+            underlyingSymbol = "NVDA",
+            orderType = OrderType.LIMIT,
+            limitPrice = BigDecimal("2.00"),
+            legs = listOf(
+                OrderLeg(
+                    symbol = "NVDA  261225C00180000",
+                    category = AssetCategory.OPTION,
+                    side = OrderSide.BUY_TO_CLOSE,
+                    quantity = 1,
+                    underlyingSymbol = "NVDA",
+                    estimatedUnitPrice = BigDecimal("2.00")
+                )
+            ),
+            sourceLabel = "Advisor: BTC 50%"
+        )
+
+        vm.stageAdviceOrder(adviceDraft)
+        advanceUntilIdle()
+
+        verify(exactly = 0) { stagedOrderHolder.stageDraft(any()) }
+        assertNull(stagedOrderHolder.activeOrderDraft.value)
+        assertTrue(vm.uiState.value.snackbarMessage?.contains("Live staging blocked") == true)
+
+        vm.consumeSnackbar()
+        shadowSnapshotFlow.value = buildNvdaSnapshot(ExecutionMode.SHADOW, "SHADOW_PAPER")
+        advanceUntilIdle()
+
+        vm.stageAdviceOrder(adviceDraft)
+        advanceUntilIdle()
+
+        verify(exactly = 0) { stagedOrderHolder.stageDraft(any()) }
+        assertNull(stagedOrderHolder.activeOrderDraft.value)
+        assertTrue(vm.uiState.value.snackbarMessage?.contains("Live staging blocked") == true)
+    }
+
+    @Test
+    fun `MEDIUM-1 SHADOW mode viewing LIVE_SCHWAB_READ_ONLY aligns Room roll credits between PMCC Health and Short Call Finder`() = runTest {
+        executionModeFlow.value = ExecutionMode.SHADOW
+        selectedSourceFlow.value = PortfolioDataSource.LIVE_SCHWAB_READ_ONLY
+        val shortCall180 = Position(
+            symbol = "NVDA  261225C00180000",
+            underlyingSymbol = "NVDA",
+            category = AssetCategory.OPTION,
+            quantity = BigDecimal("-1"),
+            averageCost = BigDecimal("2.50"),
+            markPrice = BigDecimal("2.00"),
+            marketValue = BigDecimal("-200.00"),
+            unrealizedPnl = BigDecimal("50.00"),
+            unrealizedPnlPercent = 20.0,
+            delta = 0.25,
+            isCall = true,
+            strike = 180.0,
+            expirationDate = "2026-12-25",
+            daysToExpiration = 30,
+            underlyingSpot = 150.0,
+            betaToSpy = 1.65,
+            betaSource = BetaSource.FUNDAMENTAL,
+            isShadowPosition = false
+        )
+        liveSnapshotFlow.value = buildNvdaSnapshot(
+            mode = ExecutionMode.LIVE,
+            accountHash = "LIVE_HASH_999",
+            extraPositions = listOf(shortCall180)
+        )
+        ledgerFlowsByHash["LIVE_HASH_999"] = MutableStateFlow(
+            emptyLedgerSummary("LIVE_HASH_999").copy(
+                lastStatus = "SYNCED",
+                closedRollCreditsByLongSymbol = mapOf(leaps85.symbol to 6.50)
+            )
+        )
+
+        val vm = createViewModel().apply {
+            nowProvider = { 3_000_000L }
+        }
+        backgroundScope.launch(mainDispatcher) { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        assertNotNull(vm.uiState.value.pmccLedgerSummary)
+        val pair = vm.uiState.value.pmccReport?.pairs?.firstOrNull { it.longLeg.symbol == leaps85.symbol }
+        assertNotNull(pair)
+        assertEquals(PmccBasisMode.LEDGER_ADJUSTED, pair!!.basisMode)
+        assertEquals(6.50, pair.closedRollCredits, 1e-6)
+
+        vm.openOptimalShortCallFinder(leaps85)
+        advanceUntilIdle()
+        val finderResult = vm.uiState.value.shortCallFinderState?.result
+        assertNotNull(finderResult)
+        assertEquals(PmccBasisMode.LEDGER_ADJUSTED, finderResult!!.basisMode)
+        assertEquals(6.50, finderResult.closedRollCreditsPerShare, 1e-6)
+
+        // Fallback to snapshot closedRollCreditsByLongSymbol when Room ledger credit map is empty
+        ledgerFlowsByHash["LIVE_HASH_999"]!!.value = emptyLedgerSummary("LIVE_HASH_999")
+        liveSnapshotFlow.value = buildNvdaSnapshot(
+            mode = ExecutionMode.LIVE,
+            accountHash = "LIVE_HASH_999",
+            extraPositions = listOf(shortCall180),
+            closedRollCreditsByLongSymbol = mapOf(leaps85.symbol to 4.25)
+        )
+        advanceUntilIdle()
+
+        val fallbackPair = vm.uiState.value.pmccReport?.pairs?.firstOrNull { it.longLeg.symbol == leaps85.symbol }
+        assertNotNull(fallbackPair)
+        assertEquals(PmccBasisMode.LEDGER_ADJUSTED, fallbackPair!!.basisMode)
+        assertEquals(4.25, fallbackPair.closedRollCredits, 1e-6)
+    }
+
+    @Test
+    fun `LOW-2 openNewOrderTicket uses neutral GOOG default when LIVE mode views SHADOW_PAPER_LEDGER`() = runTest {
+        executionModeFlow.value = ExecutionMode.LIVE
+        selectedSourceFlow.value = PortfolioDataSource.SHADOW_PAPER_LEDGER
+        shadowSnapshotFlow.value = buildNvdaSnapshot(ExecutionMode.SHADOW, "SHADOW_PAPER")
+
+        val vm = createViewModel()
+        backgroundScope.launch(mainDispatcher) { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        vm.openNewOrderTicket()
+        advanceUntilIdle()
+
+        val draft = stagedOrderHolder.activeOrderDraft.value
+        assertNotNull(draft)
+        assertEquals("GOOG", draft!!.underlyingSymbol)
+        assertEquals(BigDecimal("270.00"), draft.limitPrice)
     }
 
     private fun createViewModel(): DashboardViewModel {
@@ -378,7 +936,9 @@ class DashboardViewModelTest {
 
     private fun buildNvdaSnapshot(
         mode: ExecutionMode,
-        accountHash: String
+        accountHash: String,
+        extraPositions: List<Position> = emptyList(),
+        closedRollCreditsByLongSymbol: Map<String, Double> = emptyMap()
     ): PortfolioSnapshot {
         val pos85 = Position(
             symbol = leaps85.symbol,
@@ -430,7 +990,7 @@ class DashboardViewModelTest {
             combinedDayPnl = BigDecimal("0.00"),
             groupNetDelta = 1.53,
             groupNetTheta = -0.05,
-            legs = listOf(pos85, pos165)
+            legs = listOf(pos85, pos165) + extraPositions
         )
         val summary = AccountSummary(
             accountHash = accountHash,
@@ -452,10 +1012,11 @@ class DashboardViewModelTest {
                 PortfolioDataSource.SHADOW_PAPER_LEDGER
             },
             accountSummary = summary,
-            positions = listOf(pos85, pos165),
+            positions = listOf(pos85, pos165) + extraPositions,
             groups = listOf(group),
             aggregatedGreeks = AggregatedGreeks(),
-            spySpot = 590.0
+            spySpot = 590.0,
+            closedRollCreditsByLongSymbol = closedRollCreditsByLongSymbol
         )
     }
 

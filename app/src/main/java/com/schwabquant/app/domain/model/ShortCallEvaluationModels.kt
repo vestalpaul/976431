@@ -35,7 +35,8 @@ data class ShortCallFilterConfig(
     val strictBasisSafeOnly: Boolean = false,
     val maxSpreadPct: Double = 15.0,
     val minOpenInterest: Int = 50,
-    val minLeapsGapDays: Int = 90
+    val minLeapsGapDays: Int = 90,
+    val exitAssumption: PmccExitAssumption = PmccExitAssumption.STC_UNWIND
 )
 
 data class OptimalShortCallCandidate(
@@ -70,7 +71,12 @@ data class OptimalShortCallCandidate(
     val passesAllPmccGates: Boolean,
     val pmccFindings: List<PmccFinding>,
     val exDivAssignmentRisk: Boolean,
-    val rationaleTags: List<String>
+    val rationaleTags: List<String>,
+    val projectedLeapsExitValueAtShortStrike: Double? = null,
+    val projectedLeapsExtrinsicAtShortStrike: Double? = null,
+    val unwindBufferAtShortStrike: Double? = null,
+    val unwindBufferAtOvershoot: Double? = null,
+    val parityWidthBufferBasis: Double = widthBufferBasis
 )
 
 data class ShortCallEvaluationResult(
@@ -83,5 +89,11 @@ data class ShortCallEvaluationResult(
     val minSafeStrikeAtZeroCredit: Double,
     val candidates: List<OptimalShortCallCandidate>,
     val filteredOutCount: Int,
-    val recoveryGuidance: String?
+    val recoveryGuidance: String?,
+    val exitAssumption: PmccExitAssumption = PmccExitAssumption.STC_UNWIND,
+    val minSafeUnwindStrikeAtZeroCredit: Double = minSafeStrikeAtZeroCredit,
+    val minSafeParityStrikeAtZeroCredit: Double = minSafeStrikeAtZeroCredit,
+    val unwindIvUsed: Double? = null,
+    val openShortClosePnlPerShare: Double? = null,
+    val postCloseEffectiveDebit: Double = effectiveLeapsDebit
 )

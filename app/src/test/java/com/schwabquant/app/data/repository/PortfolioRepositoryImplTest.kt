@@ -496,6 +496,11 @@ class PortfolioRepositoryImplTest {
         val updatedPair = afterLedgerMutation.pmccReport!!.pairs.single()
         assertEquals(com.schwabquant.app.domain.model.PmccBasisMode.LEDGER_ADJUSTED, updatedPair.basisMode)
         assertEquals(4.25, updatedPair.closedRollCredits, 1e-6)
+        assertEquals(com.schwabquant.app.domain.model.PmccExitAssumption.STC_UNWIND, updatedPair.exitAssumption)
+        assertNotNull(updatedPair.unwindBufferAtShortStrike)
+        assertNotNull(updatedPair.unwindBufferAtOvershoot)
+        assertNotNull(updatedPair.projectedLeapsExtrinsicAtShortStrike)
+        assertTrue(updatedPair.projectedLeapsExtrinsicAtShortStrike!! > 0.0)
         assertTrue(
             afterLedgerMutation.portfolioAnomalies.any {
                 it.type == com.schwabquant.app.domain.model.PortfolioAnomalyType.LEAPS_OPEN_PREDATES_API_HISTORY &&

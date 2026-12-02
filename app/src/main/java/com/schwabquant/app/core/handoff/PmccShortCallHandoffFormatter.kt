@@ -1,6 +1,7 @@
 package com.schwabquant.app.core.handoff
 
 import com.schwabquant.app.domain.model.OptimalShortCallCandidate
+import com.schwabquant.app.domain.model.PmccExitAssumption
 import com.schwabquant.app.domain.model.ShortCallEvaluationResult
 import com.schwabquant.app.domain.model.ShortCallOperatingMode
 import java.util.Locale
@@ -24,6 +25,7 @@ class PmccShortCallHandoffFormatter @Inject constructor() {
         val leaps = result.leapsLeg
         val top = result.candidates.take(maxCandidates.coerceAtLeast(1))
         val spotLabel = spotPrice?.let { "$${fmt2(it)}" } ?: "N/A"
+        val unwindIvLabel = result.unwindIvUsed?.let { "${fmt1(it * 100.0)}%" } ?: "N/A (Parity Fallback)"
 
         sb.appendLine("# SchwabQuant PMCC Short Call Analysis — ${leaps.underlying} (${result.operatingMode.name})")
         sb.appendLine()
@@ -32,8 +34,13 @@ class PmccShortCallHandoffFormatter @Inject constructor() {
         result.currentShortLeg?.let { cur ->
             sb.appendLine("- **Active Short Leg:** `${cur.symbol}` (K=$${fmt2(cur.strike)}, ${cur.dte} DTE, Δ=${fmt2(abs(cur.delta))}, Mark=$${fmt2(cur.mark)})")
         }
-        sb.appendLine("- **Spot Price:** $spotLabel • **Basis Mode:** ${result.basisMode.name}")
-        sb.appendLine("- **Closed Roll Credits:** $${fmt2(result.closedRollCreditsPerShare)}/sh • **Effective LEAPS Debit:** $${fmt2(result.effectiveLeapsDebit)}/sh • **Min Safe Zero-Credit Strike:** $${fmt2(result.minSafeStrikeAtZeroCredit)}")
+        sb.appendLine("- **Spot Price:** $spotLabel • **Basis Mode:** ${result.basisMode.name} • **Exit Assumption:** ${result.exitAssumption.name}")
+        sb.appendLine("- **Closed Roll Credits:** $${fmt2(result.closedRollCreditsPerShare)}/sh • **Effective LEAPS Debit:** $${fmt2(result.effectiveLeapsDebit)}/sh")
+        if (result.currentShortLeg != null) {
+            val closePnl = result.openShortClosePnlPerShare ?: (result.currentShortLeg.avgCost - result.currentShortLeg.mark)
+            sb.appendLine("- **Post-Close Basis:** $${fmt2(result.postCloseEffectiveDebit)}/sh • **Short Close P&L:** ${signedDollar(closePnl)}/sh")
+        }
+        sb.appendLine("- **STC Unwind Safe Strike:** $${fmt2(result.minSafeUnwindStrikeAtZeroCredit)} • **Parity Floor:** $${fmt2(result.minSafeParityStrikeAtZeroCredit)} • **Unwind Stressed IV:** $unwindIvLabel")
         sb.appendLine("- **Filtered Out:** ${result.filteredOutCount} contracts excluded by safety/liquidity gates")
 
         if (result.operatingMode == ShortCallOperatingMode.RECOVERY_MODE || !result.recoveryGuidance.isNullOrBlank()) {
@@ -47,8 +54,8 @@ class PmccShortCallHandoffFormatter @Inject constructor() {
         if (top.isEmpty()) {
             sb.appendLine("_No eligible short call candidates passed the active DTE, delta, and liquidity filters._")
         } else {
-            sb.appendLine("| Rank | Contract | Exp (DTE) | Strike | Mid | Spread | OI | Δ | Score | Basis Buffer | Ann ROC | Gates / Flags |")
-            sb.appendLine("|---:|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|")
+            sb.appendLine("| Rank | Contract | Exp (DTE) | Strike | Mid | Spread | OI | Δ | Score | STC Unwind P&L (at K / +15% Gap) | Parity Floor | Ann ROC | Gates / Flags |")
+            sb.appendLine("|---:|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---|")
             top.forEachIndexed { idx, cand ->
                 sb.appendLine(formatTableRow(rank = idx + 1, cand = cand))
             }
@@ -62,10 +69,16 @@ class PmccShortCallHandoffFormatter @Inject constructor() {
                     " • Roll: ${signedDollar(it)} $flow"
                 } ?: ""
                 val exDivLabel = if (cand.exDivAssignmentRisk) " • ⚠️ EX_DIV_ASSIGNMENT_RISK" else ""
+                val atKLabel = cand.unwindBufferAtShortStrike?.let { signedDollar(it) } ?: "N/A"
+                val atGapLabel = cand.unwindBufferAtOvershoot?.let { signedDollar(it) } ?: "N/A"
+                val projExitLabel = cand.projectedLeapsExitValueAtShortStrike?.let { "$${fmt2(it)}" } ?: "N/A"
+                val projExtLabel = cand.projectedLeapsExtrinsicAtShortStrike?.let { "$${fmt2(it)}" } ?: "N/A"
+                val assumptionTag = if (result.exitAssumption == PmccExitAssumption.STC_UNWIND) "STC_UNWIND" else "EXERCISE_AT_PARITY"
                 sb.appendLine(
-                    "- **#${idx + 1} `${cand.occSymbol}` (${cand.compositeScore}/100):** " +
+                    "- **#${idx + 1} `${cand.occSymbol}` (${cand.compositeScore}/100, $assumptionTag):** " +
                         "NetDebit=$${fmt2(cand.netDebitBasisAfterCredit)}, Width=$${fmt2(cand.strikeWidth)}, " +
-                        "Buffer=${signedDollar(cand.widthBufferBasis)}, NetΔ=${fmt2(cand.netPairDelta)}, " +
+                        "STC Unwind P&L (at K / +15% Gap)=$atKLabel / $atGapLabel (LEAPS Exit=$projExitLabel, Extrinsic=$projExtLabel), " +
+                        "Parity Floor=${signedDollar(cand.parityWidthBufferBasis)}, NetΔ=${fmt2(cand.netPairDelta)}, " +
                         "CyclesToRecover=${cand.cyclesToRecoverBasis ?: "N/A"}$rollLabel$exDivLabel • Gates: $gatesLabel"
                 )
             }
@@ -83,10 +96,14 @@ class PmccShortCallHandoffFormatter @Inject constructor() {
             add(if (cand.passesAllPmccGates) "PASS" else "FLAG")
             if (cand.exDivAssignmentRisk) add("EX_DIV")
         }.joinToString("/")
+        val unwindAtK = cand.unwindBufferAtShortStrike?.let { signedDollar(it) } ?: "N/A"
+        val unwindAtGap = cand.unwindBufferAtOvershoot?.let { signedDollar(it) } ?: "N/A"
+        val stcUnwindCell = "$unwindAtK / $unwindAtGap"
+        val parityFloorCell = signedDollar(cand.parityWidthBufferBasis)
         return "| #$rank | `${cand.occSymbol}` | ${cand.expirationDate} (${cand.dte}d) | " +
             "$${fmt2(cand.strike)} | $${fmt2(cand.mid)} | ${fmt1(cand.spreadPct)}% | " +
             "${cand.openInterest} | ${fmt2(cand.delta)} | ${cand.compositeScore}/100 | " +
-            "${signedDollar(cand.widthBufferBasis)} | ${fmt1(cand.annualizedRocPct)}% | $flagTokens |"
+            "$stcUnwindCell | $parityFloorCell | ${fmt1(cand.annualizedRocPct)}% | $flagTokens |"
     }
 
     private fun signedDollar(v: Double): String =

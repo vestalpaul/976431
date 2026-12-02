@@ -1,5 +1,6 @@
 package com.schwabquant.app.core.quant
 
+import com.schwabquant.app.data.remote.dto.SchwabSymbolNormalizer
 import com.schwabquant.app.data.remote.dto.TransactionDto
 import com.schwabquant.app.data.remote.dto.TransferItemDto
 import com.schwabquant.app.domain.model.AssetCategory
@@ -66,8 +67,8 @@ class PmccRollAttributionEngine @Inject constructor(
                 if (assetType != ASSET_EQUITY) return@forEach
                 val symbol = inst.symbol?.trim().orEmpty()
                 if (symbol.isEmpty()) return@forEach
-                val underlying = inst.underlyingSymbol?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
-                    ?: symbol.uppercase()
+                val rawUnderlying = inst.underlyingSymbol?.trim()?.takeIf { it.isNotEmpty() } ?: symbol
+                val underlying = SchwabSymbolNormalizer.toDisplaySymbol(rawUnderlying)
                 val qty = item.amount ?: return@forEach
                 if (!qty.isFinite() || abs(qty) <= EPSILON) return@forEach
                 equityRdLegs += EquityRdLeg(
@@ -136,9 +137,10 @@ class PmccRollAttributionEngine @Inject constructor(
                 }
                 val allocatedFeePerShare = allocatedFeeDollars / (absQty * multiplier)
 
-                val underlyingSymbol = inst.underlyingSymbol?.trim()?.takeIf { it.isNotEmpty() }?.uppercase()
+                val rawUnderlying = inst.underlyingSymbol?.trim()?.takeIf { it.isNotEmpty() }
                     ?: parsedOcc?.root
-                    ?: symbol.trim().uppercase()
+                    ?: symbol.trim()
+                val underlyingSymbol = SchwabSymbolNormalizer.toDisplaySymbol(rawUnderlying)
 
                 val putCall = if (isOption) {
                     inst.putCall?.trim()?.uppercase()?.takeIf { it == PUT_CALL_CALL || it == PUT_CALL_PUT }
@@ -243,6 +245,10 @@ class PmccRollAttributionEngine @Inject constructor(
     ): PmccLedgerReplayResult {
         val sortedExecutions = executions
             .filter { it.accountHash == accountHash }
+            .map { exec ->
+                val displayUnderlying = SchwabSymbolNormalizer.toDisplaySymbol(exec.underlyingSymbol)
+                if (displayUnderlying == exec.underlyingSymbol) exec else exec.copy(underlyingSymbol = displayUnderlying)
+            }
             .sortedWith(EXECUTION_COMPARATOR)
 
         val underlyingsWithShortCalls = HashSet<String>()
@@ -260,8 +266,9 @@ class PmccRollAttributionEngine @Inject constructor(
                 isCallOptionPosition(pos)
             ) {
                 val parsedOcc = occSymbolFormatter.parse(pos.symbol)
-                val underlying = pos.underlyingSymbol.trim().takeIf { it.isNotEmpty() }?.uppercase()
+                val rawUnderlying = pos.underlyingSymbol.trim().takeIf { it.isNotEmpty() }
                     ?: parsedOcc?.root
+                val underlying = rawUnderlying?.let { SchwabSymbolNormalizer.toDisplaySymbol(it) }
                 if (underlying != null) {
                     underlyingsWithShortCalls += underlying
                 }
@@ -414,9 +421,10 @@ class PmccRollAttributionEngine @Inject constructor(
             if (liveCount <= 0) return@forEach
 
             val parsedOcc = occSymbolFormatter.parse(pos.symbol)
-            val underlyingSymbol = pos.underlyingSymbol.trim().takeIf { it.isNotEmpty() }?.uppercase()
+            val rawUnderlying = pos.underlyingSymbol.trim().takeIf { it.isNotEmpty() }
                 ?: parsedOcc?.root
-                ?: pos.symbol.trim().uppercase()
+                ?: pos.symbol.trim()
+            val underlyingSymbol = SchwabSymbolNormalizer.toDisplaySymbol(rawUnderlying)
             val strike = pos.strike?.takeIf { it.isFinite() && it > 0.0 }
                 ?: parsedOcc?.strike?.toDouble()
                 ?: 0.0

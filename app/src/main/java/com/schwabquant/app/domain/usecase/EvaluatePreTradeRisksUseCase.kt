@@ -268,10 +268,38 @@ class EvaluatePreTradeRisksUseCase(
 
         val primaryShort = uncoveredDraftShorts.first()
         val cleanUnderlying = primaryShort.underlying
+        val spotByUnderlying = buildMap<String, Double> {
+            snapshot.groups.forEach { g ->
+                if (g.underlyingSpot.isFinite() && g.underlyingSpot > 0.0) {
+                    put(SchwabSymbolNormalizer.toDisplaySymbol(g.underlyingSymbol), g.underlyingSpot)
+                }
+            }
+            snapshot.positions.forEach { pos ->
+                val key = SchwabSymbolNormalizer.toDisplaySymbol(pos.underlyingSymbol)
+                if (!containsKey(key)) {
+                    val spot = pos.underlyingSpot?.takeIf { it.isFinite() && it > 0.0 }
+                        ?: if (pos.category == AssetCategory.EQUITY) {
+                            pos.markPrice.toDouble().takeIf { it.isFinite() && it > 0.0 }
+                        } else {
+                            null
+                        }
+                    if (spot != null) put(key, spot)
+                }
+            }
+        }
+        val dividendYieldByUnderlying = buildMap<String, Double> {
+            snapshot.positions.forEach { pos ->
+                val div = pos.divYield?.takeIf { it.isFinite() && it >= 0.0 } ?: return@forEach
+                val key = SchwabSymbolNormalizer.toDisplaySymbol(pos.underlyingSymbol)
+                if (!containsKey(key)) put(key, div)
+            }
+        }
         val rollCredits = snapshot.closedRollCreditsByLongSymbol.takeIf { it.isNotEmpty() }
         val snapshotReport = snapshot.pmccReport ?: validatePmccStructureUseCase.validatePortfolio(
             positions = snapshot.positions,
-            rollCreditsByLongSymbol = rollCredits
+            rollCreditsByLongSymbol = rollCredits,
+            spotByUnderlying = spotByUnderlying,
+            dividendYieldByUnderlying = dividendYieldByUnderlying
         )
         val matchingPairs = snapshotReport.pairs.filter { it.underlying == cleanUnderlying }
         val matchingUnhedgedLeaps = snapshotReport.unhedgedLeaps.filter { it.underlying == cleanUnderlying }
@@ -398,7 +426,9 @@ class EvaluatePreTradeRisksUseCase(
             validatePmccStructureUseCase.validateCandidateRoll(
                 existingPair = targetPair,
                 newShortLeg = candidateShort,
-                netRollCredit = netRollCredit
+                netRollCredit = netRollCredit,
+                spotByUnderlying = spotByUnderlying,
+                dividendYieldByUnderlying = dividendYieldByUnderlying
             )
         } else if (draftLongCalls.isNotEmpty()) {
             val existingLegs = matchingPairs.flatMap { listOf(it.longLeg, it.shortLeg) }
@@ -409,19 +439,25 @@ class EvaluatePreTradeRisksUseCase(
             }
             validatePmccStructureUseCase.validatePmccBook(
                 optionLegs = baselineLegs + draftLongCalls + candidateShorts,
-                rollCreditsByLongSymbol = rollCredits
+                rollCreditsByLongSymbol = rollCredits,
+                spotByUnderlying = spotByUnderlying,
+                dividendYieldByUnderlying = dividendYieldByUnderlying
             )
         } else if (matchingUnhedgedLeaps.isNotEmpty()) {
             val targetLeaps = matchingUnhedgedLeaps.first()
             validatePmccStructureUseCase.validatePmccBook(
                 optionLegs = listOf(targetLeaps) + candidateShorts,
-                rollCreditsByLongSymbol = rollCredits
+                rollCreditsByLongSymbol = rollCredits,
+                spotByUnderlying = spotByUnderlying,
+                dividendYieldByUnderlying = dividendYieldByUnderlying
             )
         } else {
             val existingLegs = matchingPairs.flatMap { listOf(it.longLeg, it.shortLeg) }
             validatePmccStructureUseCase.validatePmccBook(
                 optionLegs = existingLegs + candidateShorts,
-                rollCreditsByLongSymbol = rollCredits
+                rollCreditsByLongSymbol = rollCredits,
+                spotByUnderlying = spotByUnderlying,
+                dividendYieldByUnderlying = dividendYieldByUnderlying
             )
         }
 
@@ -436,8 +472,11 @@ class EvaluatePreTradeRisksUseCase(
             RiskSeverity.WARNING
         }
         val pair = validationReport.pairs.firstOrNull()
-        val basisDetail = pair?.let {
-            "Basis $${fmt2(it.netDebitBasis)} vs Width $${fmt2(it.strikeWidth)} (Buf ${if (it.widthBufferBasis >= 0) "+" else "-"}$${fmt2(abs(it.widthBufferBasis))})"
+        val basisDetail = pair?.let { p ->
+            val unwindPart = p.unwindBufferAtShortStrike?.let { ub ->
+                "Unwind ${if (ub >= 0) "+" else "-"}$${fmt2(abs(ub))} | "
+            }.orEmpty()
+            "${unwindPart}Parity ${if (p.widthBufferBasis >= 0) "+" else "-"}$${fmt2(abs(p.widthBufferBasis))} (Basis $${fmt2(p.netDebitBasis)} vs W $${fmt2(p.strikeWidth)})"
         } ?: "${blockingFindings.size} PMCC finding(s)"
 
         warnings += RiskWarning(

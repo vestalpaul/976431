@@ -142,9 +142,15 @@ fun OptionsChainTabContent(
             if (state.isLoadingChain && board == null) {
                 CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
             } else if (board == null || board.sections.isEmpty()) {
+                val errMsg = state.chainErrorMessage
                 Text(
-                    text = "No option contracts available for ${state.symbol}.",
+                    text = errMsg ?: "No option contracts available for ${state.symbol}.",
                     style = MaterialTheme.typography.bodyMedium,
+                    color = if (errMsg != null) {
+                        SchwabQuantTheme.colors.warning
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     modifier = Modifier
                         .align(Alignment.Center)
                         .padding(24.dp)

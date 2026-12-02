@@ -66,7 +66,7 @@ class SchwabQuantChartBridge(
  * Security-hardened AndroidView hosting the completely offline TradingView Lightweight Charts
  * v4.2.3 bundle via WebViewAssetLoader (`appassets.androidplatform.net`).
  */
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
 fun LightweightChartWebView(
     themePayload: ChartThemePayload,
@@ -86,7 +86,7 @@ fun LightweightChartWebView(
             .build()
     }
 
-    val bridge = remember {
+    val bridge: SchwabQuantChartBridge = remember {
         SchwabQuantChartBridge(
             onReady = { isChartReady = true },
             onCrosshair = { telemetry -> latestCrosshairCallback(telemetry) }

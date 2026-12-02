@@ -22,7 +22,7 @@ if ([string]::IsNullOrWhiteSpace($localBuildRoot)) {
     }
 }
 
-$localBuildRoot = $localBuildRoot -replace '/', '\'
+$localBuildRoot = $localBuildRoot -replace '\\:', ':' -replace '\\\\', '\' -replace '/', '\'
 $workMirror = "$localBuildRoot-work"
 $projectCacheDir = Join-Path $localBuildRoot ".gradle"
 
@@ -36,6 +36,20 @@ if (-not (Test-Path $projectCacheDir)) {
 & robocopy "$repoRoot" "$workMirror" /MIR /FFT /NFL /NDL /NJH /NJS /NP /XD ".git" ".gradle" ".kotlin" "build" "app\build" "releases" ".idea" | Out-Null
 if ($LASTEXITCODE -ge 8) {
     throw "robocopy mirror to '$workMirror' failed with exit code $LASTEXITCODE"
+}
+
+$isReleaseR8Task = @($args | Where-Object { $_ -match '(^|:)(assembleRelease|bundleRelease|minifyReleaseWithR8)$' }).Count -gt 0
+$missingRulesCandidates = @(
+    (Join-Path $workMirror "app\build\outputs\mapping\release\missing_rules.txt"),
+    (Join-Path $localBuildRoot "app\outputs\mapping\release\missing_rules.txt")
+) | Select-Object -Unique
+
+if ($isReleaseR8Task) {
+    foreach ($candidatePath in $missingRulesCandidates) {
+        if (Test-Path $candidatePath) {
+            Remove-Item -Path $candidatePath -Force -ErrorAction SilentlyContinue
+        }
+    }
 }
 
 $gradleExit = 0
@@ -88,6 +102,26 @@ if ($gradleExit -eq 0) {
             }
         }
     }
+}
+
+if ($gradleExit -eq 0 -and $isReleaseR8Task) {
+    $nonEmptyMissingRules = @()
+    foreach ($candidatePath in $missingRulesCandidates) {
+        if ((Test-Path $candidatePath) -and ((Get-Item $candidatePath).Length -gt 0)) {
+            $nonEmptyMissingRules += $candidatePath
+        }
+    }
+    if ($nonEmptyMissingRules.Count -gt 0) {
+        Write-Host "============================================================" -ForegroundColor Red
+        Write-Host "R8 GATE FAILED: missing_rules.txt generated during release build!" -ForegroundColor Red
+        Write-Host "============================================================" -ForegroundColor Red
+        foreach ($path in $nonEmptyMissingRules) {
+            Write-Host "File: $path" -ForegroundColor Red
+            Get-Content -Path $path -Encoding UTF8 | ForEach-Object { Write-Host $_ -ForegroundColor Red }
+        }
+        exit 1
+    }
+    Write-Host "R8 Gate PASSED: No missing_rules.txt generated." -ForegroundColor Green
 }
 
 exit $gradleExit

@@ -5,6 +5,8 @@ import com.schwabquant.app.core.security.BiometricAuthResult
 import com.schwabquant.app.core.security.BiometricGate
 import com.schwabquant.app.core.security.CredentialVault
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
+import com.schwabquant.app.data.remote.dto.QuoteDetailDto
+import com.schwabquant.app.data.remote.dto.QuoteEntryDto
 import com.schwabquant.app.domain.model.AccountSummary
 import com.schwabquant.app.domain.model.AggregatedGreeks
 import com.schwabquant.app.domain.model.AssetCategory
@@ -33,6 +35,8 @@ import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
+import io.mockk.verify
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -175,7 +179,9 @@ class OrderTicketViewModelTest {
         val activity = mockk<FragmentActivity>(relaxed = true)
         harness.viewModel.reviewAndSubmit()
         advanceUntilIdle()
-        harness.viewModel.acknowledgeRisksAndContinue()
+        if (harness.viewModel.uiState.value.pendingRiskAssessment != null) {
+            harness.viewModel.acknowledgeRisksAndContinue()
+        }
         harness.viewModel.onBiometricSwipeCompleted(activity)
         advanceUntilIdle()
 
@@ -777,7 +783,9 @@ class OrderTicketViewModelTest {
         val stagedOrderHolder: StagedOrderHolder,
         val orderRepository: OrderRepository,
         val portfolioRepository: PortfolioRepository,
+        val marketDataRepository: MarketDataRepository,
         val biometricGate: BiometricGate,
+        val walkUpController: MidPriceWalkUpController,
         val livePortfolioFlow: MutableStateFlow<PortfolioSnapshot?>,
         val isLiveFlow: MutableStateFlow<Boolean>,
         val modeFlow: MutableStateFlow<ExecutionMode>
@@ -785,7 +793,9 @@ class OrderTicketViewModelTest {
 
     private fun createHarness(
         isLive: Boolean,
-        vaultAccountHash: String? = "LIVE_HASH_1"
+        vaultAccountHash: String? = "LIVE_HASH_1",
+        accessToken: String? = null,
+        walkUpControllerOverride: MidPriceWalkUpController? = null
     ): Harness {
         val stagedOrderHolder = StagedOrderHolder()
         val isLiveFlow = MutableStateFlow(isLive)
@@ -808,11 +818,11 @@ class OrderTicketViewModelTest {
             every { canAuthenticate() } returns false
         }
         val credentialVault = mockk<CredentialVault>(relaxed = true) {
-            every { getAccessToken() } returns null
+            every { getAccessToken() } returns accessToken
             every { getPrimaryAccountHash() } returns vaultAccountHash
         }
         val evaluatePreTradeRisksUseCase = EvaluatePreTradeRisksUseCase()
-        val walkUpController = MidPriceWalkUpController(orderRepository)
+        val walkUpController = walkUpControllerOverride ?: MidPriceWalkUpController(orderRepository)
 
         val viewModel = OrderTicketViewModel(
             stagedOrderHolder = stagedOrderHolder,
@@ -830,7 +840,9 @@ class OrderTicketViewModelTest {
             stagedOrderHolder = stagedOrderHolder,
             orderRepository = orderRepository,
             portfolioRepository = portfolioRepository,
+            marketDataRepository = marketDataRepository,
             biometricGate = biometricGate,
+            walkUpController = walkUpController,
             livePortfolioFlow = livePortfolioFlow,
             isLiveFlow = isLiveFlow,
             modeFlow = modeFlow
@@ -911,6 +923,202 @@ class OrderTicketViewModelTest {
             assessment.warnings.any { it.code == RiskRuleCode.CONCENTRATION_BREACH },
             "160C x 100 ($16,000) vs $15,000 portfolio must trigger CONCENTRATION_BREACH: ${assessment.warnings}"
         )
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `HIGH refreshQuoteContext discards stale revision and changed symbol quotes while applying matching quotes atomically`() = runTest {
+        val harness = createHarness(isLive = false, accessToken = "ACCESS_TOKEN_OK")
+        val googGate = CompletableDeferred<Result<Map<String, QuoteEntryDto>>>()
+        val aaplQuote = QuoteEntryDto(
+            symbol = "AAPL",
+            quote = QuoteDetailDto(bidPrice = 220.00, askPrice = 220.20, mark = 220.10)
+        )
+        coEvery { harness.marketDataRepository.getQuotes(listOf("GOOG"), any()) } coAnswers { googGate.await() }
+        coEvery { harness.marketDataRepository.getQuotes(listOf("AAPL"), any()) } returns Result.success(mapOf("AAPL" to aaplQuote))
+
+        val collectJob = backgroundScope.launch { harness.viewModel.uiState.collect {} }
+
+        // 1. Stage GOOG (starts suspended quote fetch), then immediately re-stage AAPL
+        harness.stagedOrderHolder.stageBlankOrder(symbol = "GOOG", spotPrice = 270.0)
+        testScheduler.runCurrent()
+        harness.stagedOrderHolder.stageBlankOrder(symbol = "AAPL", spotPrice = 220.0)
+        testScheduler.runCurrent()
+
+        assertEquals(220.10, harness.viewModel.uiState.value.quoteMid)
+
+        // Complete late GOOG response -> must be discarded and never overwrite AAPL quotes
+        googGate.complete(
+            Result.success(
+                mapOf(
+                    "GOOG" to QuoteEntryDto(
+                        symbol = "GOOG",
+                        quote = QuoteDetailDto(bidPrice = 999.00, askPrice = 999.50, mark = 999.25)
+                    )
+                )
+            )
+        )
+        testScheduler.runCurrent()
+        assertEquals("AAPL", harness.viewModel.uiState.value.underlyingSymbol)
+        assertEquals(220.10, harness.viewModel.uiState.value.quoteMid)
+
+        // 2. Edit limit price while a new quote fetch is in flight -> stale revision response must be discarded
+        val spyGate = CompletableDeferred<Result<Map<String, QuoteEntryDto>>>()
+        coEvery { harness.marketDataRepository.getQuotes(listOf("SPY"), any()) } coAnswers { spyGate.await() }
+        harness.stagedOrderHolder.stageBlankOrder(symbol = "SPY", spotPrice = 550.0)
+        testScheduler.runCurrent()
+        harness.viewModel.updateLimitPrice("551.00")
+        spyGate.complete(
+            Result.success(
+                mapOf(
+                    "SPY" to QuoteEntryDto(
+                        symbol = "SPY",
+                        quote = QuoteDetailDto(bidPrice = 555.00, askPrice = 555.20, mark = 555.10)
+                    )
+                )
+            )
+        )
+        testScheduler.runCurrent()
+        assertEquals(550.0, harness.viewModel.uiState.value.quoteMid)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `HIGH refreshQuoteContext changing quoteMid after review invalidates review and blocks swipe`() = runTest {
+        val harness = createHarness(isLive = false, accessToken = "ACCESS_TOKEN_OK")
+        val msftGate = CompletableDeferred<Result<Map<String, QuoteEntryDto>>>()
+        coEvery { harness.marketDataRepository.getQuotes(listOf("MSFT"), any()) } coAnswers { msftGate.await() }
+
+        val collectJob = backgroundScope.launch { harness.viewModel.uiState.collect {} }
+        val activity = mockk<FragmentActivity>(relaxed = true)
+
+        harness.stagedOrderHolder.stageBlankOrder(symbol = "MSFT", spotPrice = 400.0)
+        testScheduler.runCurrent()
+
+        harness.viewModel.reviewAndSubmit()
+        testScheduler.runCurrent()
+        if (harness.viewModel.uiState.value.pendingRiskAssessment != null) {
+            harness.viewModel.acknowledgeRisksAndContinue()
+        }
+        assertTrue(harness.viewModel.uiState.value.readyForBiometricSwipe)
+
+        // Quote fetch arrives later with a changed quoteMid -> must invalidate prior review
+        msftGate.complete(
+            Result.success(
+                mapOf(
+                    "MSFT" to QuoteEntryDto(
+                        symbol = "MSFT",
+                        quote = QuoteDetailDto(bidPrice = 412.00, askPrice = 412.40, mark = 412.20)
+                    )
+                )
+            )
+        )
+        testScheduler.runCurrent()
+
+        assertEquals(412.20, harness.viewModel.uiState.value.quoteMid)
+        assertFalse(harness.viewModel.uiState.value.readyForBiometricSwipe)
+
+        harness.viewModel.onBiometricSwipeCompleted(activity)
+        testScheduler.runCurrent()
+        coVerify(exactly = 0) { harness.orderRepository.submitOrder(any(), any(), any(), any()) }
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `MEDIUM soft-gate blocks swipe while pendingRiskAssessment is active and after dismissRiskDialog`() = runTest {
+        val harness = createHarness(isLive = true)
+        harness.livePortfolioFlow.value = healthyLiveSnapshot()
+        every { harness.biometricGate.canAuthenticate() } returns true
+        coEvery { harness.biometricGate.authenticate(any(), any(), any()) } returns BiometricAuthResult.Succeeded
+
+        val collectJob = backgroundScope.launch { harness.viewModel.uiState.collect {} }
+        val activity = mockk<FragmentActivity>(relaxed = true)
+
+        harness.stagedOrderHolder.stageBlankOrder(symbol = "SPY", spotPrice = 550.0)
+        harness.viewModel.selectSingleLegSide(OrderSide.BUY)
+        harness.viewModel.updateQuantity("100")
+        harness.viewModel.updateLimitPrice("550.00")
+        harness.viewModel.reviewAndSubmit()
+        testScheduler.runCurrent()
+
+        assertTrue(harness.viewModel.uiState.value.pendingRiskAssessment?.hasWarnings == true)
+        assertFalse(harness.viewModel.uiState.value.readyForBiometricSwipe)
+
+        // Swiping while pendingRiskAssessment is open must fail closed
+        harness.viewModel.onBiometricSwipeCompleted(activity)
+        testScheduler.runCurrent()
+        coVerify(exactly = 0) { harness.biometricGate.authenticate(any(), any(), any()) }
+        coVerify(exactly = 0) { harness.orderRepository.submitOrder(any(), any(), any(), any()) }
+
+        // Dismissing risk dialog clears reviewed state; swiping must still fail closed
+        harness.viewModel.dismissRiskDialog()
+        testScheduler.runCurrent()
+        assertEquals(null, harness.viewModel.uiState.value.pendingRiskAssessment)
+        assertFalse(harness.viewModel.uiState.value.readyForBiometricSwipe)
+
+        harness.viewModel.onBiometricSwipeCompleted(activity)
+        testScheduler.runCurrent()
+        coVerify(exactly = 0) { harness.biometricGate.authenticate(any(), any(), any()) }
+        coVerify(exactly = 0) { harness.orderRepository.submitOrder(any(), any(), any(), any()) }
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `MEDIUM Walk-Up start clears review state and mode flip or dismissSheet cancels Walk-Up`() = runTest {
+        val walkUpSpy = mockk<MidPriceWalkUpController>(relaxed = true) {
+            every { state } returns MutableStateFlow(com.schwabquant.app.domain.model.WalkUpState())
+        }
+        val harness = createHarness(isLive = false, walkUpControllerOverride = walkUpSpy)
+        val collectJob = backgroundScope.launch { harness.viewModel.uiState.collect {} }
+        val activity = mockk<FragmentActivity>(relaxed = true)
+
+        harness.stagedOrderHolder.stageBlankOrder(symbol = "GOOG", spotPrice = 270.0)
+        harness.viewModel.updateLimitPrice("269.50")
+        harness.viewModel.setWalkUpEnabled(true)
+        harness.viewModel.updateWalkUpCeiling("271.00")
+        harness.viewModel.reviewAndSubmit()
+        testScheduler.runCurrent()
+        if (harness.viewModel.uiState.value.pendingRiskAssessment != null) {
+            harness.viewModel.acknowledgeRisksAndContinue()
+        }
+        assertTrue(harness.viewModel.uiState.value.readyForBiometricSwipe)
+
+        // Starting Walk-Up clears readyForBiometricSwipe and lastReviewed*
+        harness.viewModel.onBiometricSwipeCompleted(activity)
+        testScheduler.runCurrent()
+        verify(exactly = 1) {
+            walkUpSpy.startWalkUp(
+                scope = any(),
+                initialTicket = any(),
+                hardMaxCeiling = any(),
+                intervalSeconds = any(),
+                stepAmount = any(),
+                autoStep = any(),
+                overriddenRiskCodes = any(),
+                onTerminalEvent = any()
+            )
+        }
+        assertFalse(harness.viewModel.uiState.value.readyForBiometricSwipe)
+
+        // Immediate second swipe cannot re-trigger Walk-Up without re-review
+        harness.viewModel.onBiometricSwipeCompleted(activity)
+        testScheduler.runCurrent()
+        verify(exactly = 1) {
+            walkUpSpy.startWalkUp(any(), any(), any(), any(), any(), any(), any(), any())
+        }
+
+        // Mode flip must cancel Walk-Up
+        harness.isLiveFlow.value = true
+        harness.modeFlow.value = ExecutionMode.LIVE
+        testScheduler.runCurrent()
+        verify(exactly = 1) { walkUpSpy.cancelWalkUp(any()) }
+
+        // dismissSheet must cancel Walk-Up
+        harness.viewModel.dismissSheet()
+        testScheduler.runCurrent()
+        verify(exactly = 2) { walkUpSpy.cancelWalkUp(any()) }
+
         collectJob.cancel()
     }
 }

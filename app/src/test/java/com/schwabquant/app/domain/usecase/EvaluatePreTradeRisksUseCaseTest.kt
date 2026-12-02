@@ -687,9 +687,9 @@ class EvaluatePreTradeRisksUseCaseTest {
         assertTrue(
             negAssessment.warnings.any {
                 it.code == RiskRuleCode.PMCC_ROLL_STRUCTURE_RISK &&
-                    it.plainEnglishImpact.contains("WIDTH_TO_DEBIT_BREACH")
+                    it.plainEnglishImpact.contains("UNWIND_BASIS_BREACH")
             },
-            "Negative closed roll P&L must block phantom buffer and emit WIDTH_TO_DEBIT_BREACH: ${negAssessment.warnings}"
+            "Negative closed roll P&L must block phantom buffer and emit UNWIND_BASIS_BREACH: ${negAssessment.warnings}"
         )
 
         // Also verify when snapshot.pmccReport is null, closedRollCreditsByLongSymbol alone still propagates!
@@ -698,13 +698,13 @@ class EvaluatePreTradeRisksUseCaseTest {
         assertTrue(
             negFallbackAssessment.warnings.any {
                 it.code == RiskRuleCode.PMCC_ROLL_STRUCTURE_RISK &&
-                    it.plainEnglishImpact.contains("WIDTH_TO_DEBIT_BREACH")
+                    it.plainEnglishImpact.contains("UNWIND_BASIS_BREACH")
             },
             "Even with null pmccReport, closedRollCreditsByLongSymbol must preserve LEDGER_ADJUSTED basis"
         )
 
         // Scenario 2: Positive prior closed roll credits (+$6.00/sh) -> LEDGER_ADJUSTED basis = 30 - 3 - 6 = $21.00.
-        // Rolling out to 125C ($25.00 width) for $0.50 credit yields $20.50 basis (well under $25.00 width; buffer +$4.50) -> clears WIDTH_TO_DEBIT_BREACH.
+        // Rolling out to 125C ($25.00 width) for $0.50 credit yields $20.50 basis (well under $25.00 width; buffer +$4.50) -> clears UNWIND_BASIS_BREACH.
         val positiveLedgerCredits = mapOf(leapsSym to 6.00)
         val positiveReport = ValidatePmccStructureUseCase().validatePortfolio(
             positions = listOf(leapsPos, oldShortPos),
@@ -728,9 +728,10 @@ class EvaluatePreTradeRisksUseCaseTest {
         assertFalse(
             posAssessment.warnings.any {
                 it.code == RiskRuleCode.PMCC_ROLL_STRUCTURE_RISK &&
-                    it.plainEnglishImpact.contains("WIDTH_TO_DEBIT_BREACH")
+                    (it.plainEnglishImpact.contains("UNWIND_BASIS_BREACH") ||
+                        it.plainEnglishImpact.contains("WIDTH_TO_DEBIT_BREACH"))
             },
-            "Positive closed roll credits (+$6.00/sh) must prevent false WIDTH_TO_DEBIT_BREACH: ${posAssessment.warnings}"
+            "Positive closed roll credits (+$6.00/sh) must prevent false UNWIND_BASIS_BREACH: ${posAssessment.warnings}"
         )
 
         // Scenario 3: Unhedged LEAPS with +$6.00/sh prior closed roll credits; staging 125C ($25 width) short @ $3.00:
@@ -775,10 +776,93 @@ class EvaluatePreTradeRisksUseCaseTest {
         assertFalse(
             unhedgedAssessment.warnings.any {
                 it.code == RiskRuleCode.PMCC_ROLL_STRUCTURE_RISK &&
-                    it.plainEnglishImpact.contains("WIDTH_TO_DEBIT_BREACH")
+                    (it.plainEnglishImpact.contains("UNWIND_BASIS_BREACH") ||
+                        it.plainEnglishImpact.contains("WIDTH_TO_DEBIT_BREACH"))
             },
             "Unhedged LEAPS write must preserve prior closedRollCreditsByLongSymbol (+$6.00/sh): ${unhedgedAssessment.warnings}"
         )
+    }
+
+    @Test
+    fun `V2-2 STC_UNWIND clears NVDA 165C plus 190C short with spot telemetry while inverted still flags PMCC_ROLL_STRUCTURE_RISK`() {
+        val occ = com.schwabquant.app.core.quant.OccSymbolFormatter()
+        val testToday = LocalDate.of(2026, 11, 25)
+        val leapsSym = occ.format("NVDA", testToday.plusDays(422), true, BigDecimal("165"))
+        val short190Sym = occ.format("NVDA", testToday.plusDays(51), true, BigDecimal("190"))
+        val inverted155Sym = occ.format("NVDA", testToday.plusDays(51), true, BigDecimal("155"))
+
+        val leapsPos = Position(
+            symbol = leapsSym,
+            underlyingSymbol = "NVDA",
+            category = AssetCategory.OPTION,
+            quantity = BigDecimal.ONE,
+            averageCost = BigDecimal("37.63"),
+            markPrice = BigDecimal("24.15"),
+            marketValue = BigDecimal("2415.00"),
+            unrealizedPnl = BigDecimal("-1348.00"),
+            unrealizedPnlPercent = -35.8,
+            delta = 0.78,
+            isCall = true,
+            strike = 165.0,
+            expirationDate = testToday.plusDays(422).toString(),
+            daysToExpiration = 422,
+            underlyingSpot = 144.94
+        )
+        val snapshot = sampleSnapshot(
+            netLiq = 100_000.0,
+            settledCash = 50_000.0,
+            groups = listOf(
+                group("NVDA", 2415.0).copy(underlyingSpot = 144.94, legs = listOf(leapsPos))
+            ),
+            positions = listOf(leapsPos)
+        )
+
+        val valid190Draft = OrderDraft(
+            strategyCategory = OrderStrategyCategory.SINGLE_OPTION,
+            underlyingSymbol = "NVDA",
+            orderType = OrderType.LIMIT,
+            session = TradingSession.NORMAL,
+            duration = OrderDuration.DAY,
+            limitPrice = BigDecimal("2.57"),
+            legs = listOf(
+                OrderLeg(
+                    symbol = short190Sym,
+                    category = AssetCategory.OPTION,
+                    side = OrderSide.SELL_TO_OPEN,
+                    quantity = 1,
+                    underlyingSymbol = "NVDA",
+                    estimatedUnitPrice = BigDecimal("2.57"),
+                    strike = 190.0,
+                    dte = 51,
+                    isCall = true,
+                    expirationIsoDate = testToday.plusDays(51).toString(),
+                    delta = 0.20
+                )
+            ),
+            estimatedMid = 2.57
+        )
+        val validAssessment = useCase.evaluate(valid190Draft, snapshot, emptyList(), today = testToday)
+        assertFalse(
+            validAssessment.warnings.any { it.code == RiskRuleCode.PMCC_ROLL_STRUCTURE_RISK },
+            "NVDA 165C + 190C under STC_UNWIND with spot=144.94 should clear PMCC_ROLL_STRUCTURE_RISK (INFO parity note must not trigger Soft-Gate): ${validAssessment.warnings}"
+        )
+
+        val invertedDraft = valid190Draft.copy(
+            legs = listOf(
+                valid190Draft.legs.single().copy(
+                    symbol = inverted155Sym,
+                    strike = 155.0
+                )
+            )
+        )
+        val invertedAssessment = useCase.evaluate(invertedDraft, snapshot, emptyList(), today = testToday)
+        val riskWarning = invertedAssessment.warnings.firstOrNull { it.code == RiskRuleCode.PMCC_ROLL_STRUCTURE_RISK }
+        assertTrue(riskWarning != null, "Inverted 155C < 165C must still trigger PMCC_ROLL_STRUCTURE_RISK")
+        org.junit.jupiter.api.Assertions.assertEquals(
+            com.schwabquant.app.domain.model.RiskSeverity.CRITICAL,
+            riskWarning!!.severity
+        )
+        assertTrue(riskWarning.plainEnglishImpact.contains("INVERTED_DIAGONAL"))
     }
 
     @Test

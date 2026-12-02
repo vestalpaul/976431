@@ -666,4 +666,113 @@ class PmccRollAttributionEngineTest {
         assertEquals(0.67, exec.allocatedFeeDollars, 1e-9)
         assertEquals(0.0067, exec.allocatedFeePerShare, 1e-9)
     }
+
+    @Test
+    fun `shareClassBrkSlashBTransactionsLinkToSeededBrkDotBPreHistoryLeaps`() {
+        val brkLeapsSymbol = "BRKB  280121C00400000"
+        val brkShortSymbol = "BRKB  260320C00460000"
+
+        val transactions = listOf(
+            TransactionDto(
+                activityId = 7101L,
+                time = "2026-02-01T15:00:00Z",
+                type = "TRADE",
+                status = "VALID",
+                orderId = 9101L,
+                transferItems = listOf(
+                    TransferItemDto(
+                        instrument = TransactionInstrumentDto(
+                            assetType = "OPTION",
+                            symbol = brkShortSymbol,
+                            underlyingSymbol = "BRK/B",
+                            putCall = "CALL",
+                            strikePrice = 460.0,
+                            expirationDate = "2026-03-20T04:00:00+0000",
+                            optionMultiplier = 100.0
+                        ),
+                        amount = -1.0,
+                        cost = 350.0,
+                        price = 3.50,
+                        positionEffect = "OPENING"
+                    ),
+                    TransferItemDto(
+                        instrument = TransactionInstrumentDto(
+                            assetType = "CURRENCY",
+                            symbol = "CURRENCY_USD"
+                        ),
+                        amount = -0.67,
+                        cost = -0.67,
+                        feeType = "COMMISSION"
+                    )
+                )
+            ),
+            TransactionDto(
+                activityId = 7102L,
+                time = "2026-03-01T15:00:00Z",
+                type = "TRADE",
+                status = "VALID",
+                orderId = 9102L,
+                transferItems = listOf(
+                    TransferItemDto(
+                        instrument = TransactionInstrumentDto(
+                            assetType = "OPTION",
+                            symbol = brkShortSymbol,
+                            underlyingSymbol = "BRK/B",
+                            putCall = "CALL",
+                            strikePrice = 460.0,
+                            expirationDate = "2026-03-20T04:00:00+0000",
+                            optionMultiplier = 100.0
+                        ),
+                        amount = 1.0,
+                        cost = -100.0,
+                        price = 1.00,
+                        positionEffect = "CLOSING"
+                    ),
+                    TransferItemDto(
+                        instrument = TransactionInstrumentDto(
+                            assetType = "CURRENCY",
+                            symbol = "CURRENCY_USD"
+                        ),
+                        amount = -0.67,
+                        cost = -0.67,
+                        feeType = "COMMISSION"
+                    )
+                )
+            )
+        )
+
+        val liveBrkLeaps = Position(
+            symbol = brkLeapsSymbol,
+            underlyingSymbol = "BRK.B",
+            category = AssetCategory.OPTION,
+            quantity = BigDecimal.ONE,
+            averageCost = BigDecimal("95.00"),
+            markPrice = BigDecimal("102.00"),
+            marketValue = BigDecimal("10200.00"),
+            unrealizedPnl = BigDecimal("700.00"),
+            unrealizedPnlPercent = 7.37,
+            isCall = true,
+            strike = 400.0,
+            expirationDate = "2028-01-21",
+            daysToExpiration = 720
+        )
+
+        val executions = engine.normalizeTransactions(accountHash, transactions)
+        assertEquals(2, executions.size)
+        assertTrue(executions.all { it.underlyingSymbol == "BRK.B" })
+
+        val result = engine.replay(
+            accountHash = accountHash,
+            executions = executions,
+            livePositions = listOf(liveBrkLeaps)
+        )
+
+        assertEquals(setOf("BRK.B"), result.seededPreHistorySymbols)
+        assertTrue(result.unlinkedShortCycles.isEmpty())
+        assertEquals(1, result.rollLinks.size)
+        assertEquals(AttributionMethod.AUTO_MONOTONIC, result.rollLinks.single().method)
+
+        val expectedClosedCredit = (3.50 - 0.0067) - 1.00 - 0.0067
+        assertEquals(expectedClosedCredit, result.closedRollCreditsByLongSymbol[brkLeapsSymbol]!!, 1e-6)
+    }
 }

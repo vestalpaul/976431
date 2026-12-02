@@ -16,6 +16,6 @@
 - **Maintenance Tax:** Production hotfixes, `bumpVersion` churn, and emergency credential rotation.
 
 ## Build & Critical-Path Serialization
-- **Rule:** Run Gradle/ADB from a single orchestrator only, preserve frozen Room schemas `1.json`–`5.json`, and avoid parallel edits to critical-path files.
+- **Rule:** Run Gradle/ADB from a single orchestrator only, preserve frozen Room schemas `1.json`–`6.json`, and avoid parallel edits to critical-path files.
 - **Break Condition:** Corrupted `.gradle`/KSP caches, Room migration failures, or merge conflicts in `SchwabQuantDatabase.kt` / `OrderRepositoryImpl.kt`.
 - **Maintenance Tax:** Clean cache rebuilds and schema repair.

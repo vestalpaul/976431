@@ -74,6 +74,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -88,6 +89,7 @@ import kotlinx.coroutines.withContext
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import kotlin.math.abs
 
@@ -97,11 +99,19 @@ enum class MarketDetailTab(val label: String) {
     OPTIMIZER("Optimizer (7)")
 }
 
+enum class MarketDataOrigin {
+    NONE,
+    LIVE,
+    DEMO
+}
+
 data class MarketDetailUiState(
     val symbol: String = "SPY",
     val activeTab: MarketDetailTab = MarketDetailTab.CHART,
     val executionMode: ExecutionMode = ExecutionMode.SHADOW,
     val isLiveMarketData: Boolean = false,
+    val chainDataOrigin: MarketDataOrigin = MarketDataOrigin.NONE,
+    val chartDataOrigin: MarketDataOrigin = MarketDataOrigin.NONE,
     val isChartStreamingLive: Boolean = false,
     val isLoadingChart: Boolean = true,
     val isLoadingChain: Boolean = true,
@@ -133,12 +143,16 @@ data class MarketDetailUiState(
     val capitalPreset: OptimizerCapitalPreset = OptimizerCapitalPreset.ALL,
     val resolvedCapitalBudget: Double? = null,
     val optimizationReport: SingleTickerOptimizationReport? = null,
+    val chainErrorMessage: String? = null,
     val suggestedStopQty: Int = 10,
     val heldLeapsForSymbol: List<PmccOptionLeg> = emptyList(),
     val hasUnhedgedLeapsForSymbol: Boolean = false,
     val shortCallFinderState: OptimalShortCallSheetState? = null,
     val snackbarMessage: String? = null
-)
+) {
+    val isShowingDemoData: Boolean
+        get() = chainDataOrigin == MarketDataOrigin.DEMO || chartDataOrigin == MarketDataOrigin.DEMO
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
@@ -228,26 +242,31 @@ class MarketDetailViewModel(
         savedStateHandle.get<String>(NavRoutes.MARKET_DETAIL_ARG_SYMBOL).orEmpty()
     )
 
-    private val initialSeedCandles = demoChartCandleProvider.buildDemoCandles(initialSymbol, ChartTimeframe.D1)
-    private val initialSeedIndicators = indicatorCalculator.computeAll(
-        candles = initialSeedCandles,
-        includeSessionVwap = false
-    )
-
     private val _state = MutableStateFlow(
         MarketDetailUiState(
             symbol = initialSymbol,
-            isLoadingChart = false,
-            spotPrice = initialSeedCandles.lastOrNull()?.close ?: 0.0,
-            candles = initialSeedCandles,
-            chartResetCounter = 1,
-            indicators = initialSeedIndicators
+            isLoadingChart = true,
+            isLoadingChain = true,
+            chainDataOrigin = MarketDataOrigin.NONE,
+            chartDataOrigin = MarketDataOrigin.NONE,
+            spotPrice = 0.0,
+            candles = emptyList(),
+            chartResetCounter = 0,
+            indicators = ChartIndicatorBundle()
         )
     )
     val uiState: StateFlow<MarketDetailUiState> = _state
 
     private val activeSymbolFlow = MutableStateFlow(initialSymbol)
+    private val tickerLoadGeneration = AtomicLong(0L)
     private var latestParsedChain: ParsedOptionChain? = null
+    private var latestChainOrigin: MarketDataOrigin = MarketDataOrigin.NONE
+    private val isLatestChainLive: Boolean
+        get() = latestChainOrigin == MarketDataOrigin.LIVE
+    private var activeChainLoadMode: ExecutionMode? = null
+    private var activeCandleLoadMode: ExecutionMode? = null
+    private var hasLiveSpot: Boolean = false
+    private var lastObservedMode: ExecutionMode? = null
     private var latestDailyCloses: List<Double> = emptyList()
     private var latestAccountSummary: AccountSummary? = null
     private var latestClosedRollCredits: Map<String, Double> = emptyMap()
@@ -273,11 +292,39 @@ class MarketDetailViewModel(
     fun switchTicker(rawSymbol: String) {
         val clean = sanitizeTicker(rawSymbol)
         if (clean == _state.value.symbol) return
+        tickerLoadGeneration.incrementAndGet()
+        chartLoadJob?.cancel()
+        chainLoadJob?.cancel()
+        optimizerJob?.cancel()
+        activeChainLoadMode = null
+        activeCandleLoadMode = null
+        latestParsedChain = null
+        latestChainOrigin = MarketDataOrigin.NONE
+        hasLiveSpot = false
+        latestDailyCloses = emptyList()
+        latestClosedRollCredits = emptyMap()
+        latestUnderlyingPositions = emptyList()
+        latestPmccReport = null
         _state.value = _state.value.copy(
             symbol = clean,
+            isLiveMarketData = false,
+            chainDataOrigin = MarketDataOrigin.NONE,
+            chartDataOrigin = MarketDataOrigin.NONE,
+            isLoadingChart = true,
+            isLoadingChain = true,
+            isComputingOptimizer = true,
             spotPrice = 0.0,
             dayChangeDollar = null,
             dayChangePct = null,
+            volRank52w = null,
+            sma50 = null,
+            candles = emptyList(),
+            indicators = ChartIndicatorBundle(),
+            latestLiveBar = null,
+            chartResetCounter = _state.value.chartResetCounter + 1,
+            chainBoard = null,
+            optimizationReport = null,
+            chainErrorMessage = null,
             previewStrategyLabel = null,
             previewStrategyLines = emptyList(),
             selectedSpreadLegs = emptyList(),
@@ -288,7 +335,6 @@ class MarketDetailViewModel(
             hasUnhedgedLeapsForSymbol = false,
             shortCallFinderState = null
         )
-        latestPmccReport = null
         activeSymbolFlow.value = clean
         updateOverlaySubscriptionState()
         loadTicker(clean, forceRefresh = false)
@@ -332,7 +378,8 @@ class MarketDetailViewModel(
     }
 
     fun selectStrikeWindow(window: StrikeWindowFilter) {
-        val chain = latestParsedChain ?: return
+        val currentSymbol = _state.value.symbol
+        val chain = latestParsedChain?.takeIf { matchesSymbol(it.symbol, currentSymbol) } ?: return
         val board = chainBoardBuilder.buildBoard(chain, window)
         _state.value = _state.value.copy(strikeWindow = window, chainBoard = board)
     }
@@ -363,61 +410,121 @@ class MarketDetailViewModel(
     }
 
     fun onChainQuoteTapped(contract: ParsedOptionContract, side: OrderSide) {
-        val cur = _state.value
-        if (!cur.spreadBuilderEnabled) {
-            val res = spreadDraftAssembler.assemble(
-                underlyingSymbol = cur.symbol,
-                underlyingSpot = cur.spotPrice,
-                selectedLegs = listOf(SelectedChainLeg(contract, side))
-            )
-            res.onSuccess { assembled ->
-                stagedOrderHolder.stageDraft(assembled.draft)
-            }.onFailure { err ->
-                postMessage(err.message ?: "Unable to stage option order.")
+        viewModelScope.launch {
+            val activeMode = preferences.executionMode.first()
+            val cur = _state.value
+            val chain = latestParsedChain?.takeIf { matchesSymbol(it.symbol, cur.symbol) }
+            val canonicalContract = chain?.contracts?.firstOrNull {
+                it.symbol.equals(contract.symbol, ignoreCase = true)
             }
-            return
-        }
+            if (canonicalContract == null) {
+                postMessage("Option chain out of sync for ${cur.symbol}. Reload and try again.")
+                return@launch
+            }
+            val isChainLive = cur.chainDataOrigin == MarketDataOrigin.LIVE &&
+                latestChainOrigin == MarketDataOrigin.LIVE &&
+                cur.isLiveMarketData
+            if (activeMode == ExecutionMode.LIVE && !isChainLive) {
+                postMessage(LIVE_DEMO_STAGING_BLOCKED_MSG)
+                return@launch
+            }
 
-        val updated = cur.selectedSpreadLegs.toMutableList()
-        val existingIdx = updated.indexOfFirst { it.contract.symbol == contract.symbol }
-        if (existingIdx >= 0) {
-            if (updated[existingIdx].side == side) {
-                updated.removeAt(existingIdx)
+            if (!cur.spreadBuilderEnabled) {
+                val blocked = computeStagingBlockedReason(
+                    mode = activeMode,
+                    accountHash = latestAccountSummary?.accountHash,
+                    isLiveData = isChainLive
+                )
+                if (blocked != null) {
+                    postMessage(blocked)
+                    return@launch
+                }
+                val res = spreadDraftAssembler.assemble(
+                    underlyingSymbol = cur.symbol,
+                    underlyingSpot = cur.spotPrice,
+                    selectedLegs = listOf(SelectedChainLeg(canonicalContract, side))
+                )
+                res.onSuccess { assembled ->
+                    stagedOrderHolder.stageDraft(assembled.draft)
+                }.onFailure { err ->
+                    postMessage(err.message ?: "Unable to stage option order.")
+                }
+                return@launch
+            }
+
+            val updated = cur.selectedSpreadLegs.toMutableList()
+            val existingIdx = updated.indexOfFirst {
+                it.contract.symbol.equals(canonicalContract.symbol, ignoreCase = true)
+            }
+            if (existingIdx >= 0) {
+                if (updated[existingIdx].side == side) {
+                    updated.removeAt(existingIdx)
+                } else {
+                    updated[existingIdx] = SelectedChainLeg(canonicalContract, side)
+                }
             } else {
-                updated[existingIdx] = SelectedChainLeg(contract, side)
+                if (updated.size >= SpreadDraftAssembler.MAX_LEGS) {
+                    postMessage("Spread Builder supports up to ${SpreadDraftAssembler.MAX_LEGS} legs.")
+                    return@launch
+                }
+                updated.add(SelectedChainLeg(canonicalContract, side))
             }
-        } else {
-            if (updated.size >= SpreadDraftAssembler.MAX_LEGS) {
-                postMessage("Spread Builder supports up to ${SpreadDraftAssembler.MAX_LEGS} legs.")
-                return
-            }
-            updated.add(SelectedChainLeg(contract, side))
-        }
 
-        val preview = if (updated.isNotEmpty()) {
-            spreadDraftAssembler.assemble(cur.symbol, cur.spotPrice, updated).getOrNull()
-        } else {
-            null
+            val preview = if (updated.isNotEmpty()) {
+                spreadDraftAssembler.assemble(cur.symbol, cur.spotPrice, updated).getOrNull()
+            } else {
+                null
+            }
+            _state.value = cur.copy(
+                selectedSpreadLegs = updated,
+                assembledSpreadPreview = preview
+            )
         }
-        _state.value = cur.copy(
-            selectedSpreadLegs = updated,
-            assembledSpreadPreview = preview
-        )
     }
 
     fun stageAssembledSpread() {
-        val cur = _state.value
-        if (cur.selectedSpreadLegs.isEmpty()) {
-            postMessage("Select 1 to 4 legs on the chain first.")
-            return
+        viewModelScope.launch {
+            val activeMode = preferences.executionMode.first()
+            val cur = _state.value
+            val isChainLive = cur.chainDataOrigin == MarketDataOrigin.LIVE &&
+                latestChainOrigin == MarketDataOrigin.LIVE &&
+                cur.isLiveMarketData
+            val blocked = computeStagingBlockedReason(
+                mode = activeMode,
+                accountHash = latestAccountSummary?.accountHash,
+                isLiveData = isChainLive
+            )
+            if (blocked != null) {
+                postMessage(blocked)
+                return@launch
+            }
+            val chain = latestParsedChain?.takeIf { matchesSymbol(it.symbol, cur.symbol) }
+            if (chain == null) {
+                postMessage("Option chain out of sync for ${cur.symbol}. Reload and try again.")
+                return@launch
+            }
+            if (cur.selectedSpreadLegs.isEmpty()) {
+                postMessage("Select 1 to 4 legs on the chain first.")
+                return@launch
+            }
+            val resolvedLegs = cur.selectedSpreadLegs.mapNotNull { sel ->
+                val canonical = chain.contracts.firstOrNull {
+                    it.symbol.equals(sel.contract.symbol, ignoreCase = true)
+                } ?: return@mapNotNull null
+                SelectedChainLeg(canonical, sel.side)
+            }
+            if (resolvedLegs.size != cur.selectedSpreadLegs.size) {
+                postMessage("Selected spread legs do not match ${cur.symbol} option chain.")
+                return@launch
+            }
+            spreadDraftAssembler.assemble(cur.symbol, cur.spotPrice, resolvedLegs)
+                .onSuccess { assembled ->
+                    stagedOrderHolder.stageDraft(assembled.draft)
+                }
+                .onFailure { err ->
+                    postMessage(err.message ?: "Invalid leg combination for Schwab multi-leg order.")
+                }
         }
-        spreadDraftAssembler.assemble(cur.symbol, cur.spotPrice, cur.selectedSpreadLegs)
-            .onSuccess { assembled ->
-                stagedOrderHolder.stageDraft(assembled.draft)
-            }
-            .onFailure { err ->
-                postMessage(err.message ?: "Invalid leg combination for Schwab multi-leg order.")
-            }
     }
 
     fun selectRiskProfile(profile: OptimizerRiskProfile) {
@@ -432,13 +539,45 @@ class MarketDetailViewModel(
     }
 
     fun stageOptimizerCandidate(candidate: OptimizedStrategyCandidate) {
-        stagedOrderHolder.stageDraft(candidate.toOrderDraft())
+        viewModelScope.launch {
+            val activeMode = preferences.executionMode.first()
+            val cur = _state.value
+            if (!matchesSymbol(candidate.underlyingSymbol, cur.symbol)) {
+                postMessage("Stale optimizer candidate for ${candidate.underlyingSymbol}. Reload ${cur.symbol}.")
+                return@launch
+            }
+            val reportMatches = cur.optimizationReport?.rankedStrategies?.any {
+                it.optimalCandidate == candidate
+            } == true
+            val chain = latestParsedChain?.takeIf { matchesSymbol(it.symbol, cur.symbol) }
+            val legsInActiveChain = chain != null && candidate.legs.isNotEmpty() && candidate.legs.all { leg ->
+                chain.contracts.any { it.symbol.equals(leg.occSymbol, ignoreCase = true) }
+            }
+            if (!reportMatches || !legsInActiveChain) {
+                postMessage("Stale optimizer candidate for ${candidate.underlyingSymbol}. Reload ${cur.symbol}.")
+                return@launch
+            }
+            val isReportLive = cur.chainDataOrigin == MarketDataOrigin.LIVE &&
+                latestChainOrigin == MarketDataOrigin.LIVE &&
+                cur.isLiveMarketData &&
+                cur.optimizationReport?.isDemoData == false
+            val blocked = computeStagingBlockedReason(
+                mode = activeMode,
+                accountHash = latestAccountSummary?.accountHash,
+                isLiveData = isReportLive
+            )
+            if (blocked != null) {
+                postMessage(blocked)
+                return@launch
+            }
+            stagedOrderHolder.stageDraft(candidate.toOrderDraft())
+        }
     }
 
     fun inspectOptimizerCandidateOnChain(candidate: OptimizedStrategyCandidate) {
-        val targetExps = candidate.legs.map { it.expirationDate }.toSet()
-        val chain = latestParsedChain
         val cur = _state.value
+        val targetExps = candidate.legs.map { it.expirationDate }.toSet()
+        val chain = latestParsedChain?.takeIf { matchesSymbol(it.symbol, cur.symbol) }
         val expanded = (cur.expandedExpirations + targetExps).toSet()
 
         // Expand strike window to All if any strategy strike falls outside the current slice
@@ -584,53 +723,77 @@ class MarketDetailViewModel(
     }
 
     internal fun openHeldLeapsShortCallFinderFor(leaps: PmccOptionLeg) {
-        val filterConfig = _state.value.shortCallFinderState
-            ?.takeIf { it.leapsLeg.symbol == leaps.symbol }
-            ?.filterConfig
-            ?: ShortCallFilterConfig()
-        val (resolvedShortLeg, uncoveredLots) = resolveLeapsRollContext(leaps)
-        val blockedReason = computeStagingBlockedReason(
-            mode = _state.value.executionMode,
-            accountHash = latestAccountSummary?.accountHash
-        )
-        val cachedChain = latestParsedChain?.takeIf {
-            it.symbol.equals(_state.value.symbol, ignoreCase = true) && it.calls.isNotEmpty()
-        }
-        if (cachedChain != null) {
-            val evaluated = evaluateHeldLeapsWithChain(
-                leaps = leaps,
-                currentShortLeg = resolvedShortLeg,
-                chain = cachedChain,
-                config = filterConfig
+        viewModelScope.launch {
+            val activeMode = preferences.executionMode.first()
+            val cur = _state.value
+            val loadGen = tickerLoadGeneration.get()
+            val filterConfig = cur.shortCallFinderState
+                ?.takeIf { it.leapsLeg.symbol == leaps.symbol }
+                ?.filterConfig
+                ?: ShortCallFilterConfig()
+            val (resolvedShortLeg, uncoveredLots) = resolveLeapsRollContext(leaps)
+            val isChainLive = latestChainOrigin == MarketDataOrigin.LIVE &&
+                cur.chainDataOrigin == MarketDataOrigin.LIVE &&
+                cur.isLiveMarketData
+            val authState = authRepository.observeAuthState().first()
+            val canAttemptLiveFetch = authState.status == OAuthStatus.AUTHENTICATED ||
+                authState.status == OAuthStatus.REFRESH_EXPIRING_SOON
+            val cachedChain = latestParsedChain?.takeIf {
+                matchesSymbol(it.symbol, cur.symbol) &&
+                    matchesSymbol(it.symbol, leaps.underlying) &&
+                    it.calls.isNotEmpty() &&
+                    (isChainLive || (activeMode != ExecutionMode.LIVE && !canAttemptLiveFetch))
+            }
+            val demoFallbackChain = latestParsedChain?.takeIf {
+                activeMode != ExecutionMode.LIVE &&
+                    matchesSymbol(it.symbol, cur.symbol) &&
+                    matchesSymbol(it.symbol, leaps.underlying) &&
+                    it.calls.isNotEmpty()
+            }
+            if (cachedChain != null) {
+                val blockedReason = computeStagingBlockedReason(
+                    mode = activeMode,
+                    accountHash = latestAccountSummary?.accountHash,
+                    isLiveData = activeMode != ExecutionMode.LIVE || isChainLive
+                )
+                val evaluated = evaluateHeldLeapsWithChain(
+                    leaps = leaps,
+                    currentShortLeg = resolvedShortLeg,
+                    chain = cachedChain,
+                    config = filterConfig
+                )
+                _state.value = _state.value.copy(
+                    shortCallFinderState = OptimalShortCallSheetState(
+                        leapsLeg = leaps,
+                        currentShortLeg = resolvedShortLeg,
+                        filterConfig = filterConfig,
+                        isLoading = false,
+                        errorMessage = null,
+                        result = evaluated,
+                        availableUncoveredLots = uncoveredLots,
+                        stagingBlockedReason = blockedReason
+                    )
+                )
+                return@launch
+            }
+
+            val initialBlockedReason = computeStagingBlockedReason(
+                mode = activeMode,
+                accountHash = latestAccountSummary?.accountHash,
+                isLiveData = activeMode != ExecutionMode.LIVE || isChainLive
             )
             _state.value = _state.value.copy(
                 shortCallFinderState = OptimalShortCallSheetState(
                     leapsLeg = leaps,
                     currentShortLeg = resolvedShortLeg,
                     filterConfig = filterConfig,
-                    isLoading = false,
+                    isLoading = true,
                     errorMessage = null,
-                    result = evaluated,
+                    result = null,
                     availableUncoveredLots = uncoveredLots,
-                    stagingBlockedReason = blockedReason
+                    stagingBlockedReason = initialBlockedReason
                 )
             )
-            return
-        }
-
-        _state.value = _state.value.copy(
-            shortCallFinderState = OptimalShortCallSheetState(
-                leapsLeg = leaps,
-                currentShortLeg = resolvedShortLeg,
-                filterConfig = filterConfig,
-                isLoading = true,
-                errorMessage = null,
-                result = null,
-                availableUncoveredLots = uncoveredLots,
-                stagingBlockedReason = blockedReason
-            )
-        )
-        viewModelScope.launch {
             val cleanUnderlying = SchwabSymbolNormalizer.toDisplaySymbol(leaps.underlying)
             val divYield = latestUnderlyingPositions
                 .firstOrNull { (it.divYield ?: 0.0) > 0.0 }
@@ -641,60 +804,145 @@ class MarketDetailViewModel(
             )
             val parsedChain = chainResult.getOrNull()?.let { dto ->
                 optionChainParser.parse(dto, divYield = divYield, fetchedAtEpochMs = nowEpochMsProvider())
-            }?.takeIf { it.calls.isNotEmpty() }
-            val currentSheet = _state.value.shortCallFinderState
-            if (currentSheet == null || currentSheet.leapsLeg.symbol != leaps.symbol) return@launch
+            }?.takeIf {
+                it.calls.isNotEmpty() &&
+                    it.underlyingPrice > 0.0 &&
+                    matchesSymbol(it.symbol, cleanUnderlying)
+            }
+            if (loadGen != tickerLoadGeneration.get() || !matchesSymbol(_state.value.symbol, cleanUnderlying)) {
+                return@launch
+            }
             if (parsedChain == null) {
-                val errMsg = chainResult.exceptionOrNull()?.message
-                    ?: "Unable to load $cleanUnderlying option chain."
+                val failMode = preferences.executionMode.first()
+                if (loadGen != tickerLoadGeneration.get() || !matchesSymbol(_state.value.symbol, cleanUnderlying)) {
+                    return@launch
+                }
+                val currentSheet = _state.value.shortCallFinderState
+                if (currentSheet == null || currentSheet.leapsLeg.symbol != leaps.symbol) return@launch
+                if (failMode != ExecutionMode.LIVE && demoFallbackChain != null) {
+                    val evaluated = evaluateHeldLeapsWithChain(
+                        leaps = leaps,
+                        currentShortLeg = currentSheet.currentShortLeg,
+                        chain = demoFallbackChain,
+                        config = currentSheet.filterConfig
+                    )
+                    _state.value = _state.value.copy(
+                        shortCallFinderState = currentSheet.copy(
+                            isLoading = false,
+                            errorMessage = null,
+                            result = evaluated
+                        )
+                    )
+                    return@launch
+                }
+                val errMsg = if (failMode == ExecutionMode.LIVE) {
+                    LIVE_CHAIN_UNAVAILABLE_MSG
+                } else {
+                    chainResult.exceptionOrNull()?.message ?: "Unable to load $cleanUnderlying option chain."
+                }
                 _state.value = _state.value.copy(
                     shortCallFinderState = currentSheet.copy(
                         isLoading = false,
-                        errorMessage = errMsg
+                        errorMessage = errMsg,
+                        result = null,
+                        stagingBlockedReason = if (failMode == ExecutionMode.LIVE) {
+                            LIVE_DEMO_STAGING_BLOCKED_MSG
+                        } else {
+                            currentSheet.stagingBlockedReason
+                        }
                     )
                 )
                 return@launch
             }
+            val rebuiltBoard = withContext(Dispatchers.Default) {
+                chainBoardBuilder.buildBoard(parsedChain, _state.value.strikeWindow)
+            }
+            val commitMode = preferences.executionMode.first()
+            if (loadGen != tickerLoadGeneration.get() || !matchesSymbol(_state.value.symbol, cleanUnderlying)) {
+                return@launch
+            }
+            val commitSheet = _state.value.shortCallFinderState
+            if (commitSheet == null || commitSheet.leapsLeg.symbol != leaps.symbol) return@launch
             latestParsedChain = parsedChain
+            latestChainOrigin = MarketDataOrigin.LIVE
+            hasLiveSpot = true
+            val refreshedBlocked = computeStagingBlockedReason(
+                mode = commitMode,
+                accountHash = latestAccountSummary?.accountHash,
+                isLiveData = true
+            )
             val evaluated = evaluateHeldLeapsWithChain(
                 leaps = leaps,
-                currentShortLeg = currentSheet.currentShortLeg,
+                currentShortLeg = commitSheet.currentShortLeg,
                 chain = parsedChain,
-                config = currentSheet.filterConfig
+                config = commitSheet.filterConfig
             )
             _state.value = _state.value.copy(
-                shortCallFinderState = currentSheet.copy(
+                isLiveMarketData = true,
+                chainDataOrigin = MarketDataOrigin.LIVE,
+                isComputingOptimizer = true,
+                spotPrice = parsedChain.underlyingPrice.takeIf { it > 0.0 } ?: _state.value.spotPrice,
+                chainBoard = rebuiltBoard,
+                optimizationReport = null,
+                selectedSpreadLegs = emptyList(),
+                assembledSpreadPreview = null,
+                chainErrorMessage = null,
+                shortCallFinderState = commitSheet.copy(
                     isLoading = false,
                     errorMessage = null,
-                    result = evaluated
+                    result = evaluated,
+                    stagingBlockedReason = refreshedBlocked
                 )
+            )
+            recomputeOptimizer(
+                isDemoData = false,
+                expectedGeneration = loadGen,
+                expectedSymbol = cleanUnderlying
             )
         }
     }
 
     fun updateShortCallFilter(config: ShortCallFilterConfig) {
-        val current = _state.value.shortCallFinderState ?: return
-        val cachedChain = latestParsedChain?.takeIf { it.calls.isNotEmpty() }
-        if (cachedChain != null) {
-            val evaluated = evaluateHeldLeapsWithChain(
-                leaps = current.leapsLeg,
-                currentShortLeg = current.currentShortLeg,
-                chain = cachedChain,
-                config = config
-            )
-            _state.value = _state.value.copy(
-                shortCallFinderState = current.copy(
-                    filterConfig = config,
-                    isLoading = false,
-                    errorMessage = null,
-                    result = evaluated
+        viewModelScope.launch {
+            val activeMode = preferences.executionMode.first()
+            val cur = _state.value
+            val current = cur.shortCallFinderState ?: return@launch
+            val isChainLive = latestChainOrigin == MarketDataOrigin.LIVE &&
+                cur.chainDataOrigin == MarketDataOrigin.LIVE &&
+                cur.isLiveMarketData
+            val cachedChain = latestParsedChain?.takeIf {
+                matchesSymbol(it.symbol, cur.symbol) &&
+                    matchesSymbol(it.symbol, current.leapsLeg.underlying) &&
+                    it.calls.isNotEmpty() &&
+                    (activeMode != ExecutionMode.LIVE || isChainLive)
+            }
+            if (cachedChain != null) {
+                val blockedReason = computeStagingBlockedReason(
+                    mode = activeMode,
+                    accountHash = latestAccountSummary?.accountHash,
+                    isLiveData = activeMode != ExecutionMode.LIVE || isChainLive
                 )
-            )
-        } else {
-            _state.value = _state.value.copy(
-                shortCallFinderState = current.copy(filterConfig = config)
-            )
-            openHeldLeapsShortCallFinderFor(current.leapsLeg)
+                val evaluated = evaluateHeldLeapsWithChain(
+                    leaps = current.leapsLeg,
+                    currentShortLeg = current.currentShortLeg,
+                    chain = cachedChain,
+                    config = config
+                )
+                _state.value = _state.value.copy(
+                    shortCallFinderState = current.copy(
+                        filterConfig = config,
+                        isLoading = false,
+                        errorMessage = null,
+                        result = evaluated,
+                        stagingBlockedReason = blockedReason
+                    )
+                )
+            } else {
+                _state.value = _state.value.copy(
+                    shortCallFinderState = current.copy(filterConfig = config)
+                )
+                openHeldLeapsShortCallFinderFor(current.leapsLeg)
+            }
         }
     }
 
@@ -702,8 +950,31 @@ class MarketDetailViewModel(
         val sheet = _state.value.shortCallFinderState ?: return
         viewModelScope.launch {
             val activeMode = preferences.executionMode.first()
+            val cur = _state.value
+            if (cur.shortCallFinderState !== sheet || !matchesSymbol(sheet.leapsLeg.underlying, cur.symbol)) {
+                postMessage("Stale short call candidate for ${sheet.leapsLeg.underlying}.")
+                return@launch
+            }
+            val candidateInSheet = sheet.result?.candidates?.any {
+                it.occSymbol.equals(candidate.occSymbol, ignoreCase = true)
+            } == true
+            val chain = latestParsedChain?.takeIf { matchesSymbol(it.symbol, cur.symbol) }
+            val contractInActiveChain = chain?.calls?.any {
+                it.symbol.equals(candidate.occSymbol, ignoreCase = true)
+            } == true
+            if (!candidateInSheet || !contractInActiveChain) {
+                postMessage("Stale short call candidate for ${sheet.leapsLeg.underlying}.")
+                return@launch
+            }
             val acctHash = latestAccountSummary?.accountHash
-            val blocked = computeStagingBlockedReason(activeMode, acctHash)
+            val isChainLive = cur.chainDataOrigin == MarketDataOrigin.LIVE &&
+                latestChainOrigin == MarketDataOrigin.LIVE &&
+                cur.isLiveMarketData
+            val blocked = computeStagingBlockedReason(
+                mode = activeMode,
+                accountHash = acctHash,
+                isLiveData = isChainLive
+            )
             if (blocked != null) {
                 _state.value = _state.value.copy(
                     shortCallFinderState = sheet.copy(stagingBlockedReason = blocked),
@@ -769,8 +1040,14 @@ class MarketDetailViewModel(
 
     private fun computeStagingBlockedReason(
         mode: ExecutionMode,
-        accountHash: String?
+        accountHash: String?,
+        isLiveData: Boolean = _state.value.chainDataOrigin == MarketDataOrigin.LIVE &&
+            latestChainOrigin == MarketDataOrigin.LIVE &&
+            _state.value.isLiveMarketData
     ): String? {
+        if (mode == ExecutionMode.LIVE && !isLiveData) {
+            return LIVE_DEMO_STAGING_BLOCKED_MSG
+        }
         val normalizedHash = accountHash?.trim().orEmpty()
         val isShadowAccount = normalizedHash.equals("SHADOW_PAPER", ignoreCase = true) ||
             normalizedHash.equals("SHADOW", ignoreCase = true)
@@ -797,6 +1074,12 @@ class MarketDetailViewModel(
         val upcomingDiv = latestUnderlyingPositions.firstNotNullOfOrNull {
             it.divAmount?.takeIf { amt -> amt > 0.0 }
         }
+        val underlyingSpot = chain.underlyingPrice.takeIf { it.isFinite() && it > 0.0 }
+            ?: _state.value.spotPrice.takeIf { it.isFinite() && it > 0.0 }
+            ?: latestUnderlyingPositions.firstNotNullOfOrNull { it.underlyingSpot?.takeIf { s -> s.isFinite() && s > 0.0 } }
+        val dividendYield = latestUnderlyingPositions.firstNotNullOfOrNull {
+            it.divYield?.takeIf { d -> d.isFinite() && d >= 0.0 }
+        } ?: 0.0
         return evaluateOptimalShortCallsUseCase.evaluate(
             leapsLeg = leaps,
             chainCalls = chain.calls,
@@ -804,7 +1087,9 @@ class MarketDetailViewModel(
             closedRollCreditsPerShare = closedCredits,
             config = config,
             exDivDate = exDivDate,
-            upcomingDividendAmount = upcomingDiv
+            upcomingDividendAmount = upcomingDiv,
+            underlyingSpot = underlyingSpot,
+            dividendYield = dividendYield
         )
     }
 
@@ -821,7 +1106,9 @@ class MarketDetailViewModel(
     private fun updateOverlaySubscriptionState() {
         if (!isScreenVisible) return
         val sym = _state.value.symbol
-        if (_state.value.isLiveMarketData) {
+        if (_state.value.chainDataOrigin == MarketDataOrigin.LIVE ||
+            _state.value.chartDataOrigin == MarketDataOrigin.LIVE
+        ) {
             streamerClient.setChartOverlaySymbol(sym)
         } else {
             streamerClient.setChartOverlaySymbol(null)
@@ -843,6 +1130,9 @@ class MarketDetailViewModel(
                 _state.value = _state.value.copy(isChartStreamingLive = streamerAuthed)
                 if (authed && !streamerAuthed) {
                     val quotes = marketDataRepository.getQuotes(listOf(sym), forceRefresh = true).getOrNull()
+                    if (!matchesSymbol(_state.value.symbol, sym)) {
+                        continue
+                    }
                     val dto = quotes?.get(sym)
                         ?: quotes?.get(SchwabSymbolNormalizer.toApiSymbol(sym))
                         ?: quotes?.values?.firstOrNull()
@@ -946,9 +1236,28 @@ class MarketDetailViewModel(
                     }
                     latestClosedRollCredits = rollCredits.orEmpty()
                     latestUnderlyingPositions = symPositions
+                    val spotFromUi = _state.value.spotPrice.takeIf {
+                        it.isFinite() && it > 0.0 &&
+                            SchwabSymbolNormalizer.toDisplaySymbol(_state.value.symbol) == normalizedSymbol
+                    }
+                    val spotFromPos = symPositions.firstNotNullOfOrNull { pos ->
+                        pos.underlyingSpot?.takeIf { it.isFinite() && it > 0.0 }
+                            ?: if (pos.category == AssetCategory.EQUITY) {
+                                pos.markPrice.toDouble().takeIf { it.isFinite() && it > 0.0 }
+                            } else {
+                                null
+                            }
+                    }
+                    val resolvedSpot = spotFromUi ?: spotFromPos
+                    val spotByUnderlying = resolvedSpot?.let { mapOf(normalizedSymbol to it) }.orEmpty()
+                    val divByUnderlying = symPositions.firstNotNullOfOrNull {
+                        it.divYield?.takeIf { d -> d.isFinite() && d >= 0.0 }
+                    }?.let { mapOf(normalizedSymbol to it) }.orEmpty()
                     val pmccRep = validatePmccStructureUseCase.validatePortfolio(
                         positions = symPositions,
-                        rollCreditsByLongSymbol = rollCredits
+                        rollCreditsByLongSymbol = rollCredits,
+                        spotByUnderlying = spotByUnderlying,
+                        dividendYieldByUnderlying = divByUnderlying
                     )
                     Triple(
                         (pmccRep.unhedgedLeaps + pmccRep.pairs.map { it.longLeg }).distinctBy { it.symbol },
@@ -961,14 +1270,84 @@ class MarketDetailViewModel(
                     Triple(emptyList(), false, null)
                 }
                 latestPmccReport = reportForSymbol
-                _state.value = _state.value.copy(
+                val prevMode = lastObservedMode
+                lastObservedMode = snap.mode
+                val transitionedShadowToLive = prevMode == ExecutionMode.SHADOW && snap.mode == ExecutionMode.LIVE
+                val cur = _state.value
+                val hasDemoChainCommitted = latestChainOrigin == MarketDataOrigin.DEMO ||
+                    cur.chainDataOrigin == MarketDataOrigin.DEMO ||
+                    cur.optimizationReport?.isDemoData == true
+                val hasDemoChartCommitted = cur.chartDataOrigin == MarketDataOrigin.DEMO
+                val cancelShadowChainJob = snap.mode == ExecutionMode.LIVE &&
+                    chainLoadJob?.isActive == true &&
+                    activeChainLoadMode == ExecutionMode.SHADOW
+                val cancelShadowChartJob = snap.mode == ExecutionMode.LIVE &&
+                    chartLoadJob?.isActive == true &&
+                    activeCandleLoadMode == ExecutionMode.SHADOW
+
+                val shouldPurgeDemoChain = snap.mode == ExecutionMode.LIVE &&
+                    (hasDemoChainCommitted || cancelShadowChainJob)
+                val shouldPurgeDemoChart = snap.mode == ExecutionMode.LIVE &&
+                    (hasDemoChartCommitted || cancelShadowChartJob)
+
+                if (cancelShadowChainJob) {
+                    chainLoadJob?.cancel()
+                    activeChainLoadMode = null
+                }
+                if (shouldPurgeDemoChain) {
+                    optimizerJob?.cancel()
+                    latestParsedChain = null
+                    latestChainOrigin = MarketDataOrigin.NONE
+                }
+                if (cancelShadowChartJob) {
+                    chartLoadJob?.cancel()
+                    activeCandleLoadMode = null
+                }
+
+                val initialShadowToLiveRace = prevMode == null &&
+                    snap.mode == ExecutionMode.LIVE &&
+                    (shouldPurgeDemoChain || shouldPurgeDemoChart)
+                val shouldClearShortCallSheet = shouldPurgeDemoChain || transitionedShadowToLive
+                val willReloadLiveChain = (transitionedShadowToLive || initialShadowToLiveRace) &&
+                    (shouldPurgeDemoChain || cur.chainDataOrigin == MarketDataOrigin.NONE)
+                val willReloadLiveChart = (transitionedShadowToLive || initialShadowToLiveRace) &&
+                    (shouldPurgeDemoChart || cur.chartDataOrigin == MarketDataOrigin.NONE)
+
+                _state.value = cur.copy(
                     executionMode = snap.mode,
                     baseOverlayPriceLines = lines,
                     suggestedStopQty = qtySuggestion,
                     heldLeapsForSymbol = heldLeaps,
-                    hasUnhedgedLeapsForSymbol = hasUnhedgedLeaps
+                    hasUnhedgedLeapsForSymbol = hasUnhedgedLeaps,
+                    isLiveMarketData = if (shouldPurgeDemoChain) false else cur.isLiveMarketData,
+                    chainDataOrigin = if (shouldPurgeDemoChain) MarketDataOrigin.NONE else cur.chainDataOrigin,
+                    chartDataOrigin = if (shouldPurgeDemoChart) MarketDataOrigin.NONE else cur.chartDataOrigin,
+                    isLoadingChain = if (cancelShadowChainJob && !willReloadLiveChain) false else cur.isLoadingChain,
+                    isComputingOptimizer = if (shouldPurgeDemoChain && !willReloadLiveChain) false else cur.isComputingOptimizer,
+                    isLoadingChart = if (cancelShadowChartJob && !willReloadLiveChart) false else cur.isLoadingChart,
+                    spotPrice = if ((shouldPurgeDemoChain || shouldPurgeDemoChart) && !hasLiveSpot) 0.0 else cur.spotPrice,
+                    volRank52w = if (shouldPurgeDemoChain) null else cur.volRank52w,
+                    sma50 = if (shouldPurgeDemoChain) null else cur.sma50,
+                    candles = if (shouldPurgeDemoChart) emptyList() else cur.candles,
+                    indicators = if (shouldPurgeDemoChart) ChartIndicatorBundle() else cur.indicators,
+                    latestLiveBar = if (shouldPurgeDemoChart) null else cur.latestLiveBar,
+                    chartResetCounter = if (shouldPurgeDemoChart) cur.chartResetCounter + 1 else cur.chartResetCounter,
+                    chainBoard = if (shouldPurgeDemoChain) null else cur.chainBoard,
+                    optimizationReport = if (shouldPurgeDemoChain) null else cur.optimizationReport,
+                    shortCallFinderState = if (shouldClearShortCallSheet) null else cur.shortCallFinderState,
+                    selectedSpreadLegs = if (shouldPurgeDemoChain) emptyList() else cur.selectedSpreadLegs,
+                    assembledSpreadPreview = if (shouldPurgeDemoChain) null else cur.assembledSpreadPreview
                 )
-                if (_state.value.capitalPreset == OptimizerCapitalPreset.SAFE_CAP && latestParsedChain != null) {
+                if (willReloadLiveChart) {
+                    loadCandles(_state.value.symbol, _state.value.timeframe, forceRefresh = true)
+                }
+                if (willReloadLiveChain) {
+                    loadChainAndOptimizer(_state.value.symbol, forceRefresh = true)
+                } else if (!shouldPurgeDemoChain &&
+                    _state.value.capitalPreset == OptimizerCapitalPreset.SAFE_CAP &&
+                    latestParsedChain != null &&
+                    (snap.mode != ExecutionMode.LIVE || latestChainOrigin == MarketDataOrigin.LIVE)
+                ) {
                     recomputeOptimizer()
                 }
             }
@@ -1065,152 +1444,270 @@ class MarketDetailViewModel(
     }
 
     private fun loadCandles(symbol: String, timeframe: ChartTimeframe, forceRefresh: Boolean) {
+        val loadGen = tickerLoadGeneration.get()
         chartLoadJob?.cancel()
+        activeCandleLoadMode = null
         chartLoadJob = viewModelScope.launch {
             _state.value = _state.value.copy(isLoadingChart = true)
-            val authState = authRepository.observeAuthState().first()
-            val canUseLive = authState.status == OAuthStatus.AUTHENTICATED ||
-                authState.status == OAuthStatus.REFRESH_EXPIRING_SOON
+            val activeMode = preferences.executionMode.first()
+            activeCandleLoadMode = activeMode
+            val myJob = currentCoroutineContext()[Job]
+            try {
+                val authState = authRepository.observeAuthState().first()
+                val canUseLive = authState.status == OAuthStatus.AUTHENTICATED ||
+                    authState.status == OAuthStatus.REFRESH_EXPIRING_SOON
 
-            var liveOk = false
-            val candles = if (canUseLive) {
-                val res = marketDataRepository.getChartCandles(symbol, timeframe, forceRefresh)
-                val data = res.getOrNull()
-                if (!data.isNullOrEmpty()) {
-                    liveOk = true
-                    data
+                var liveOk = false
+                val candles = if (canUseLive) {
+                    val res = marketDataRepository.getChartCandles(symbol, timeframe, forceRefresh)
+                    val data = res.getOrNull()
+                    if (!data.isNullOrEmpty()) {
+                        liveOk = true
+                        data
+                    } else if (preferences.executionMode.first() == ExecutionMode.LIVE) {
+                        emptyList()
+                    } else {
+                        demoChartCandleProvider.buildDemoCandles(symbol, timeframe)
+                    }
+                } else if (preferences.executionMode.first() == ExecutionMode.LIVE) {
+                    emptyList()
                 } else {
                     demoChartCandleProvider.buildDemoCandles(symbol, timeframe)
                 }
-            } else {
-                demoChartCandleProvider.buildDemoCandles(symbol, timeframe)
-            }
 
-            if (canUseLive && isScreenVisible && liveOk) {
-                streamerClient.setChartOverlaySymbol(symbol)
-            }
+                if (canUseLive && isScreenVisible && liveOk) {
+                    streamerClient.setChartOverlaySymbol(symbol)
+                }
 
-            val indicators = withContext(Dispatchers.Default) {
-                indicatorCalculator.computeAll(
-                    candles = candles,
-                    includeSessionVwap = timeframe.isIntraday
-                )
-            }
-            val latestClose = candles.lastOrNull()?.close ?: _state.value.spotPrice
-            var liveSpotFromQuote: Double? = null
-            var liveDayDollar: Double? = _state.value.dayChangeDollar
-            var liveDayPct: Double? = _state.value.dayChangePct
-            if (canUseLive && liveDayDollar == null) {
-                val quotesMap = marketDataRepository.getQuotes(listOf(symbol), forceRefresh = forceRefresh).getOrNull()
-                val quoteDto = quotesMap?.get(symbol)
-                    ?: quotesMap?.get(SchwabSymbolNormalizer.toApiSymbol(symbol))
-                    ?: quotesMap?.values?.firstOrNull()
-                liveSpotFromQuote = (quoteDto?.quote?.lastPrice ?: quoteDto?.quote?.mark)?.takeIf { it > 0.0 }
-                liveDayDollar = quoteDto?.quote?.netChange
-                liveDayPct = quoteDto?.quote?.netPercentChange
-            }
-
-            _state.value = _state.value.copy(
-                isLoadingChart = false,
-                isLiveMarketData = liveOk || _state.value.isLiveMarketData,
-                candles = candles,
-                indicators = indicators,
-                chartResetCounter = _state.value.chartResetCounter + 1,
-                latestLiveBar = null,
-                spotPrice = when {
-                    _state.value.spotPrice > 0.0 -> _state.value.spotPrice
-                    liveSpotFromQuote != null -> liveSpotFromQuote
-                    else -> latestClose
-                },
-                dayChangeDollar = if (canUseLive) liveDayDollar else null,
-                dayChangePct = if (canUseLive) liveDayPct else null
-            )
-        }
-    }
-
-    private fun loadChainAndOptimizer(symbol: String, forceRefresh: Boolean) {
-        chainLoadJob?.cancel()
-        chainLoadJob = viewModelScope.launch {
-            _state.value = _state.value.copy(isLoadingChain = true, isComputingOptimizer = true)
-            val authState = authRepository.observeAuthState().first()
-            val canUseLive = authState.status == OAuthStatus.AUTHENTICATED ||
-                authState.status == OAuthStatus.REFRESH_EXPIRING_SOON
-
-            var isDemo = true
-            var parsedChain: ParsedOptionChain? = null
-            var volRankValue: Double? = null
-            var sma50Value: Double? = null
-            var dayDollar: Double? = null
-            var dayPct: Double? = null
-
-            if (canUseLive) {
-                val chainRes = marketDataRepository.getSingleTickerOptionChain(symbol, forceRefresh)
-                val chainDto = chainRes.getOrNull()
-                if (chainDto != null) {
+                val indicators = if (candles.isEmpty()) {
+                    ChartIndicatorBundle()
+                } else {
+                    withContext(Dispatchers.Default) {
+                        indicatorCalculator.computeAll(
+                            candles = candles,
+                            includeSessionVwap = timeframe.isIntraday
+                        )
+                    }
+                }
+                val latestClose = candles.lastOrNull()?.close ?: _state.value.spotPrice
+                var liveSpotFromQuote: Double? = null
+                var liveDayDollar: Double? = _state.value.dayChangeDollar
+                var liveDayPct: Double? = _state.value.dayChangePct
+                if (canUseLive && liveDayDollar == null) {
                     val quotesMap = marketDataRepository.getQuotes(listOf(symbol), forceRefresh = forceRefresh).getOrNull()
                     val quoteDto = quotesMap?.get(symbol)
                         ?: quotesMap?.get(SchwabSymbolNormalizer.toApiSymbol(symbol))
                         ?: quotesMap?.values?.firstOrNull()
-                    val divYield = SchwabQuoteNormalizer.percentToDecimal(quoteDto?.fundamental?.divYield) ?: 0.0
-                    val parsed = withContext(Dispatchers.Default) {
-                        optionChainParser.parse(chainDto, divYield = divYield)
-                    }
-                    if (parsed.underlyingPrice > 0.0 && parsed.contracts.isNotEmpty()) {
-                        isDemo = false
-                        parsedChain = parsed
-                        dayDollar = quoteDto?.quote?.netChange
-                        dayPct = quoteDto?.quote?.netPercentChange
-                        val dailyCandles = marketDataRepository.getChartCandles(symbol, ChartTimeframe.D1, forceRefresh = false)
-                            .getOrNull().orEmpty()
-                        latestDailyCloses = dailyCandles.map { it.close }
-                        if (latestDailyCloses.isNotEmpty()) {
-                            volRankValue = volRankCalculator.computeVolRank(latestDailyCloses, parsed.atm30DayIv).volRank
-                            if (latestDailyCloses.size >= 50) {
-                                sma50Value = latestDailyCloses.takeLast(50).average()
+                    liveSpotFromQuote = (quoteDto?.quote?.lastPrice ?: quoteDto?.quote?.mark)?.takeIf { it > 0.0 }
+                    liveDayDollar = quoteDto?.quote?.netChange
+                    liveDayPct = quoteDto?.quote?.netPercentChange
+                }
+                val commitMode = preferences.executionMode.first()
+                if (loadGen != tickerLoadGeneration.get() || !matchesSymbol(_state.value.symbol, symbol)) {
+                    return@launch
+                }
+                if (liveOk || liveSpotFromQuote != null) {
+                    hasLiveSpot = true
+                }
+                val failClosedLiveChart = !liveOk && commitMode == ExecutionMode.LIVE
+                val finalCandles = if (failClosedLiveChart) emptyList() else candles
+                val finalIndicators = if (failClosedLiveChart) ChartIndicatorBundle() else indicators
+                val finalChartOrigin = when {
+                    liveOk -> MarketDataOrigin.LIVE
+                    finalCandles.isNotEmpty() -> MarketDataOrigin.DEMO
+                    else -> MarketDataOrigin.NONE
+                }
+                val nextSpot = when {
+                    liveSpotFromQuote != null -> liveSpotFromQuote
+                    liveOk -> latestClose
+                    commitMode == ExecutionMode.LIVE -> if (hasLiveSpot) _state.value.spotPrice else 0.0
+                    else -> if (hasLiveSpot && _state.value.spotPrice > 0.0) _state.value.spotPrice else latestClose
+                }
+
+                _state.value = _state.value.copy(
+                    isLoadingChart = false,
+                    chartDataOrigin = finalChartOrigin,
+                    candles = finalCandles,
+                    indicators = finalIndicators,
+                    chartResetCounter = _state.value.chartResetCounter + 1,
+                    latestLiveBar = null,
+                    spotPrice = nextSpot,
+                    dayChangeDollar = if (canUseLive) liveDayDollar else null,
+                    dayChangePct = if (canUseLive) liveDayPct else null
+                )
+            } finally {
+                if (chartLoadJob == myJob) {
+                    activeCandleLoadMode = null
+                }
+            }
+        }
+    }
+
+    private fun loadChainAndOptimizer(symbol: String, forceRefresh: Boolean) {
+        val loadGen = tickerLoadGeneration.get()
+        chainLoadJob?.cancel()
+        activeChainLoadMode = null
+        chainLoadJob = viewModelScope.launch {
+            _state.value = _state.value.copy(
+                isLoadingChain = true,
+                isComputingOptimizer = true,
+                chainErrorMessage = null
+            )
+            val activeMode = preferences.executionMode.first()
+            activeChainLoadMode = activeMode
+            val myJob = currentCoroutineContext()[Job]
+            try {
+                val authState = authRepository.observeAuthState().first()
+                val canUseLive = authState.status == OAuthStatus.AUTHENTICATED ||
+                    authState.status == OAuthStatus.REFRESH_EXPIRING_SOON
+
+                var isDemo = true
+                var parsedChain: ParsedOptionChain? = null
+                var volRankValue: Double? = null
+                var sma50Value: Double? = null
+                var dayDollar: Double? = null
+                var dayPct: Double? = null
+
+                if (canUseLive) {
+                    val chainRes = marketDataRepository.getSingleTickerOptionChain(symbol, forceRefresh)
+                    val chainDto = chainRes.getOrNull()
+                    if (chainDto != null) {
+                        val quotesMap = marketDataRepository.getQuotes(listOf(symbol), forceRefresh = forceRefresh).getOrNull()
+                        val quoteDto = quotesMap?.get(symbol)
+                            ?: quotesMap?.get(SchwabSymbolNormalizer.toApiSymbol(symbol))
+                            ?: quotesMap?.values?.firstOrNull()
+                        val divYield = SchwabQuoteNormalizer.percentToDecimal(quoteDto?.fundamental?.divYield) ?: 0.0
+                        val parsed = withContext(Dispatchers.Default) {
+                            optionChainParser.parse(chainDto, divYield = divYield)
+                        }
+                        if (parsed.underlyingPrice > 0.0 && parsed.contracts.isNotEmpty()) {
+                            isDemo = false
+                            parsedChain = parsed
+                            dayDollar = quoteDto?.quote?.netChange
+                            dayPct = quoteDto?.quote?.netPercentChange
+                            val dailyCandles = marketDataRepository.getChartCandles(symbol, ChartTimeframe.D1, forceRefresh = false)
+                                .getOrNull().orEmpty()
+                            latestDailyCloses = dailyCandles.map { it.close }
+                            if (latestDailyCloses.isNotEmpty()) {
+                                volRankValue = volRankCalculator.computeVolRank(latestDailyCloses, parsed.atm30DayIv).volRank
+                                if (latestDailyCloses.size >= 50) {
+                                    sma50Value = latestDailyCloses.takeLast(50).average()
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            if (parsedChain == null) {
-                val demo = demoOptionChainProvider.buildDemoData(symbol)
-                parsedChain = demo.chain
-                volRankValue = demo.volRank.volRank
-                sma50Value = demo.sma50
-                isDemo = true
-            }
+                if (loadGen != tickerLoadGeneration.get() || !matchesSymbol(_state.value.symbol, symbol)) {
+                    return@launch
+                }
 
-            latestParsedChain = parsedChain
-            val board = withContext(Dispatchers.Default) {
-                chainBoardBuilder.buildBoard(parsedChain, _state.value.strikeWindow)
-            }
+                if (parsedChain == null) {
+                    val preDemoMode = preferences.executionMode.first()
+                    if (loadGen != tickerLoadGeneration.get() || !matchesSymbol(_state.value.symbol, symbol)) {
+                        return@launch
+                    }
+                    if (preDemoMode == ExecutionMode.LIVE) {
+                        commitLiveChainUnavailable()
+                        return@launch
+                    }
+                    val demo = demoOptionChainProvider.buildDemoData(symbol)
+                    parsedChain = demo.chain
+                    volRankValue = demo.volRank.volRank
+                    sma50Value = demo.sma50
+                    isDemo = true
+                }
 
-            val autoExpanded = _state.value.expandedExpirations.ifEmpty {
-                val targetSection = board.sections.firstOrNull { it.dte in 25..45 }
-                    ?: board.sections.firstOrNull()
-                if (targetSection != null) setOf(targetSection.expirationDate) else emptySet()
-            }
+                val board = withContext(Dispatchers.Default) {
+                    chainBoardBuilder.buildBoard(parsedChain, _state.value.strikeWindow)
+                }
+                val commitMode = preferences.executionMode.first()
+                if (loadGen != tickerLoadGeneration.get() || !matchesSymbol(_state.value.symbol, symbol)) {
+                    return@launch
+                }
+                if (isDemo && commitMode == ExecutionMode.LIVE) {
+                    commitLiveChainUnavailable()
+                    return@launch
+                }
 
-            _state.value = _state.value.copy(
-                isLoadingChain = false,
-                isLiveMarketData = !isDemo,
-                spotPrice = parsedChain.underlyingPrice.takeIf { it > 0.0 } ?: _state.value.spotPrice,
-                dayChangeDollar = if (canUseLive) (dayDollar ?: _state.value.dayChangeDollar) else null,
-                dayChangePct = if (canUseLive) (dayPct ?: _state.value.dayChangePct) else null,
-                volRank52w = volRankValue,
-                sma50 = sma50Value,
-                chainBoard = board,
-                expandedExpirations = autoExpanded
-            )
-            recomputeOptimizer(isDemoData = isDemo)
+                val origin = if (isDemo) MarketDataOrigin.DEMO else MarketDataOrigin.LIVE
+                latestParsedChain = parsedChain
+                latestChainOrigin = origin
+                if (!isDemo && parsedChain.underlyingPrice > 0.0) {
+                    hasLiveSpot = true
+                }
+
+                val autoExpanded = _state.value.expandedExpirations.ifEmpty {
+                    val targetSection = board.sections.firstOrNull { it.dte in 25..45 }
+                        ?: board.sections.firstOrNull()
+                    if (targetSection != null) setOf(targetSection.expirationDate) else emptySet()
+                }
+
+                _state.value = _state.value.copy(
+                    isLoadingChain = false,
+                    isLiveMarketData = !isDemo,
+                    chainDataOrigin = origin,
+                    spotPrice = parsedChain.underlyingPrice.takeIf { it > 0.0 } ?: _state.value.spotPrice,
+                    dayChangeDollar = if (canUseLive) (dayDollar ?: _state.value.dayChangeDollar) else null,
+                    dayChangePct = if (canUseLive) (dayPct ?: _state.value.dayChangePct) else null,
+                    volRank52w = volRankValue,
+                    sma50 = sma50Value,
+                    chainBoard = board,
+                    expandedExpirations = autoExpanded,
+                    chainErrorMessage = null
+                )
+                recomputeOptimizer(
+                    isDemoData = isDemo,
+                    expectedGeneration = loadGen,
+                    expectedSymbol = symbol
+                )
+            } finally {
+                if (chainLoadJob == myJob) {
+                    activeChainLoadMode = null
+                }
+            }
         }
     }
 
-    private fun recomputeOptimizer(isDemoData: Boolean = !_state.value.isLiveMarketData) {
-        val chain = latestParsedChain ?: return
+    private fun commitLiveChainUnavailable() {
+        latestParsedChain = null
+        latestChainOrigin = MarketDataOrigin.NONE
+        _state.value = _state.value.copy(
+            isLoadingChain = false,
+            isComputingOptimizer = false,
+            isLiveMarketData = false,
+            chainDataOrigin = MarketDataOrigin.NONE,
+            spotPrice = if (hasLiveSpot) _state.value.spotPrice else 0.0,
+            volRank52w = null,
+            sma50 = null,
+            chainBoard = null,
+            optimizationReport = null,
+            chainErrorMessage = LIVE_CHAIN_UNAVAILABLE_MSG,
+            snackbarMessage = LIVE_CHAIN_UNAVAILABLE_MSG
+        )
+    }
+
+    private fun recomputeOptimizer(
+        isDemoData: Boolean = latestChainOrigin != MarketDataOrigin.LIVE ||
+            _state.value.chainDataOrigin != MarketDataOrigin.LIVE,
+        expectedGeneration: Long? = null,
+        expectedSymbol: String? = null
+    ) {
+        val targetSymbol = expectedSymbol ?: _state.value.symbol
+        val gen = expectedGeneration ?: tickerLoadGeneration.get()
+        val chain = latestParsedChain?.takeIf { matchesSymbol(it.symbol, targetSymbol) } ?: return
         optimizerJob?.cancel()
         optimizerJob = viewModelScope.launch {
+            val activeMode = preferences.executionMode.first()
+            if (activeMode == ExecutionMode.LIVE && (latestChainOrigin != MarketDataOrigin.LIVE || isDemoData)) {
+                if (gen == tickerLoadGeneration.get() && matchesSymbol(_state.value.symbol, targetSymbol)) {
+                    _state.value = _state.value.copy(
+                        isComputingOptimizer = false,
+                        optimizationReport = null
+                    )
+                }
+                return@launch
+            }
             _state.value = _state.value.copy(isComputingOptimizer = true)
             val cur = _state.value
             val resolvedBudget = resolveCapitalBudget(cur.capitalPreset, latestAccountSummary)
@@ -1224,6 +1721,19 @@ class MarketDetailViewModel(
                     riskProfile = cur.riskProfile,
                     isDemoData = isDemoData
                 )
+            }
+            val commitMode = preferences.executionMode.first()
+            if (gen != tickerLoadGeneration.get() || !matchesSymbol(_state.value.symbol, targetSymbol)) {
+                return@launch
+            }
+            if (commitMode == ExecutionMode.LIVE &&
+                (latestChainOrigin != MarketDataOrigin.LIVE || isDemoData || report.isDemoData)
+            ) {
+                _state.value = _state.value.copy(
+                    isComputingOptimizer = false,
+                    optimizationReport = null
+                )
+                return@launch
             }
             _state.value = _state.value.copy(
                 isComputingOptimizer = false,
@@ -1306,6 +1816,7 @@ class MarketDetailViewModel(
             }
         }
 
+        hasLiveSpot = true
         _state.value = cur.copy(
             spotPrice = price,
             dayChangeDollar = dayChangeDollar ?: cur.dayChangeDollar,
@@ -1332,7 +1843,17 @@ class MarketDetailViewModel(
         }
     }
 
+    private fun matchesSymbol(a: String?, b: String?): Boolean {
+        if (a.isNullOrBlank() || b.isNullOrBlank()) return false
+        return SchwabSymbolNormalizer.toDisplaySymbol(a)
+            .equals(SchwabSymbolNormalizer.toDisplaySymbol(b), ignoreCase = true)
+    }
+
     companion object {
+        const val LIVE_CHAIN_UNAVAILABLE_MSG =
+            "Live option chain unavailable — retry or switch to Shadow Mode."
+        const val LIVE_DEMO_STAGING_BLOCKED_MSG =
+            "Live staging blocked: demo option data is active. Reload live data or switch to Shadow Mode."
         private const val QUOTE_POLL_INTERVAL_MS = 5_000L
         private val TICKER_REGEX = Regex("""^[A-Z0-9](?:[A-Z0-9.\-]{0,14}[A-Z0-9])?$""")
     }

@@ -13,6 +13,11 @@ enum class PmccBasisMode {
     MARK_TO_MARKET
 }
 
+enum class PmccExitAssumption {
+    STC_UNWIND,
+    EXERCISE_AT_PARITY
+}
+
 data class PmccOptionLeg(
     val symbol: String,
     val underlying: String,
@@ -23,7 +28,8 @@ data class PmccOptionLeg(
     val mark: Double,
     val delta: Double,
     val isCall: Boolean = true,
-    val expirationIsoDate: String? = null
+    val expirationIsoDate: String? = null,
+    val iv: Double? = null
 )
 
 data class PmccValidatorConfig(
@@ -34,7 +40,13 @@ data class PmccValidatorConfig(
     val shortItmRollDelta: Double = 0.65,
     val shortItmRollDte: Int = 28,
     val thinBufferFloor: Double = 0.50,
-    val thinBufferPct: Double = 0.02
+    val thinBufferPct: Double = 0.02,
+    val exitAssumption: PmccExitAssumption = PmccExitAssumption.STC_UNWIND,
+    val unwindIvHaircutMultiplier: Double = 0.85,
+    val unwindMinIvFloor: Double = 0.05,
+    val unwindOvershootPct: Double = 0.15,
+    val riskFreeRate: Double = 0.045,
+    val dividendYield: Double = 0.0
 )
 
 data class PmccFinding(
@@ -59,7 +71,15 @@ data class PmccPair(
     val widthBufferMark: Double,
     val netDelta: Double,
     val findings: List<PmccFinding> = emptyList(),
-    val passed: Boolean
+    val passed: Boolean,
+    val exitAssumption: PmccExitAssumption = PmccExitAssumption.STC_UNWIND,
+    val calibratedLeapsIv: Double? = null,
+    val unwindStressedIv: Double? = null,
+    val projectedLeapsExitValueAtShortStrike: Double? = null,
+    val projectedLeapsExtrinsicAtShortStrike: Double? = null,
+    val unwindBufferAtShortStrike: Double? = null,
+    val unwindBufferAtOvershoot: Double? = null,
+    val usedParityFallback: Boolean = false
 )
 
 data class PmccValidationReport(

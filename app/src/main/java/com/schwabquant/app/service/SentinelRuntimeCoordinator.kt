@@ -24,6 +24,8 @@ import com.schwabquant.app.domain.usecase.SentinelExecutionOutcome
 import com.schwabquant.app.domain.usecase.SentinelExecutionStateMachine
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.DelicateCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -32,9 +34,11 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -92,6 +96,7 @@ class SentinelRuntimeCoordinator @Inject constructor(
     private val preferences: AppPreferencesDataStore,
     private val stagedOrderHolder: StagedOrderHolder
 ) {
+    private val trackerLock = Any()
     private val trackers = ConcurrentHashMap<Long, RuleEvaluationTracker>()
     private val inFlightAlertRuleIds: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
@@ -126,17 +131,21 @@ class SentinelRuntimeCoordinator @Inject constructor(
     }
 
     fun updateServiceStatus(transform: (SentinelServiceStatus) -> SentinelServiceStatus) {
-        _serviceStatus.value = transform(_serviceStatus.value)
+        _serviceStatus.update(transform)
     }
 
     fun clearTracker(ruleId: Long) {
-        trackers.remove(ruleId)
-        _ruleTelemetry.value = _ruleTelemetry.value - ruleId
+        synchronized(trackerLock) {
+            trackers.remove(ruleId)
+            _ruleTelemetry.update { it - ruleId }
+        }
     }
 
     fun clearAllTrackers() {
-        trackers.clear()
-        _ruleTelemetry.value = emptyMap()
+        synchronized(trackerLock) {
+            trackers.clear()
+            _ruleTelemetry.update { emptyMap() }
+        }
     }
 
     /**
@@ -201,27 +210,29 @@ class SentinelRuntimeCoordinator @Inject constructor(
         nowEpochMs: Long,
         scope: CoroutineScope
     ) {
-        val currentTracker = trackers[rule.id] ?: RuleEvaluationTracker()
-        val eval = antiStopHuntEvaluator.evaluateTick(
-            rule = rule,
-            quote = quote,
-            session = session,
-            tracker = currentTracker,
-            nowEpochMs = nowEpochMs
-        )
-        trackers[rule.id] = eval.tracker
-
-        val telemetry = RuleRuntimeTelemetry(
-            ruleId = rule.id,
-            outcome = eval.outcome,
-            elapsedHoldSeconds = eval.elapsedSeconds,
-            consecutiveTicks = eval.tracker.consecutiveBreachTicks,
-            bid = quote.bidPrice,
-            ask = quote.askPrice,
-            spreadPct = eval.spreadPct,
-            detailMessage = eval.detailMessage
-        )
-        _ruleTelemetry.value = _ruleTelemetry.value + (rule.id to telemetry)
+        val eval = synchronized(trackerLock) {
+            val currentTracker = trackers[rule.id] ?: RuleEvaluationTracker()
+            val evaluated = antiStopHuntEvaluator.evaluateTick(
+                rule = rule,
+                quote = quote,
+                session = session,
+                tracker = currentTracker,
+                nowEpochMs = nowEpochMs
+            )
+            trackers[rule.id] = evaluated.tracker
+            val telemetry = RuleRuntimeTelemetry(
+                ruleId = rule.id,
+                outcome = evaluated.outcome,
+                elapsedHoldSeconds = evaluated.elapsedSeconds,
+                consecutiveTicks = evaluated.tracker.consecutiveBreachTicks,
+                bid = quote.bidPrice,
+                ask = quote.askPrice,
+                spreadPct = evaluated.spreadPct,
+                detailMessage = evaluated.detailMessage
+            )
+            _ruleTelemetry.update { it + (rule.id to telemetry) }
+            evaluated
+        }
 
         when (eval.outcome) {
             MicrostructureEvalOutcome.CONFIRMED_EXECUTE -> {
@@ -236,17 +247,16 @@ class SentinelRuntimeCoordinator @Inject constructor(
             MicrostructureEvalOutcome.CONFIRMED_DIP_ALERT -> {
                 if (inFlightAlertRuleIds.add(rule.id)) {
                     try {
-                        launchTrackedAction(scope) {
-                            try {
-                                val outcome = executionStateMachine.executeTriggeredRule(
-                                    rule = rule,
-                                    quote = quote,
-                                    session = session
-                                )
-                                handleExecutionOutcome(rule, outcome)
-                            } finally {
-                                inFlightAlertRuleIds.remove(rule.id)
-                            }
+                        launchTrackedAction(
+                            scope = scope,
+                            onFinally = { inFlightAlertRuleIds.remove(rule.id) }
+                        ) {
+                            val outcome = executionStateMachine.executeTriggeredRule(
+                                rule = rule,
+                                quote = quote,
+                                session = session
+                            )
+                            handleExecutionOutcome(rule, outcome)
                         }
                     } catch (t: Throwable) {
                         inFlightAlertRuleIds.remove(rule.id)
@@ -260,25 +270,24 @@ class SentinelRuntimeCoordinator @Inject constructor(
                     try {
                         val payload = alertBuilder.buildOvernightAlert(rule, quote)
                         val note = "Overnight EXTO breach @ $${eval.evaluatedPrice ?: rule.triggerPrice} — alert only (zero API order)."
-                        launchTrackedAction(scope) {
-                            try {
-                                sentinelRepository.updateRuleStatusWithNote(
-                                    rule.id,
-                                    SentinelRuleStatus.ALERTED,
-                                    note
-                                )
-                                sentinelRepository.recordAuditEvent(
-                                    category = "SENTINEL_OVERNIGHT_ALERT",
-                                    severity = "INFO",
-                                    symbol = rule.symbol,
-                                    executionMode = rule.executionMode.name,
-                                    message = note
-                                )
-                                trackers.remove(rule.id)
-                                emitRuntimeEventAndAwaitHandled(SentinelRuntimeEvent.OvernightAlert(payload))
-                            } finally {
-                                inFlightAlertRuleIds.remove(rule.id)
-                            }
+                        launchTrackedAction(
+                            scope = scope,
+                            onFinally = { inFlightAlertRuleIds.remove(rule.id) }
+                        ) {
+                            sentinelRepository.updateRuleStatusWithNote(
+                                rule.id,
+                                SentinelRuleStatus.ALERTED,
+                                note
+                            )
+                            sentinelRepository.recordAuditEvent(
+                                category = "SENTINEL_OVERNIGHT_ALERT",
+                                severity = "INFO",
+                                symbol = rule.symbol,
+                                executionMode = rule.executionMode.name,
+                                message = note
+                            )
+                            clearTracker(rule.id)
+                            emitRuntimeEventAndAwaitHandled(SentinelRuntimeEvent.OvernightAlert(payload))
                         }
                     } catch (t: Throwable) {
                         inFlightAlertRuleIds.remove(rule.id)
@@ -307,21 +316,39 @@ class SentinelRuntimeCoordinator @Inject constructor(
         }
     }
 
+    @OptIn(DelicateCoroutinesApi::class)
     private fun launchTrackedAction(
         scope: CoroutineScope,
+        onFinally: () -> Unit = {},
         block: suspend () -> Unit
-    ) {
+    ): Boolean {
+        if (!scope.isActive) {
+            onFinally()
+            return false
+        }
         _activeExecutionCount.update { it + 1 }
-        try {
-            scope.launch {
+        val released = AtomicBoolean(false)
+        val releaseOnce = {
+            if (released.compareAndSet(false, true)) {
                 try {
-                    block()
+                    onFinally()
                 } finally {
                     _activeExecutionCount.update { (it - 1).coerceAtLeast(0) }
                 }
             }
+        }
+        try {
+            val job = scope.launch(start = CoroutineStart.ATOMIC) {
+                try {
+                    block()
+                } finally {
+                    releaseOnce()
+                }
+            }
+            job.invokeOnCompletion { releaseOnce() }
+            return true
         } catch (t: Throwable) {
-            _activeExecutionCount.update { (it - 1).coerceAtLeast(0) }
+            releaseOnce()
             throw t
         }
     }
@@ -332,7 +359,7 @@ class SentinelRuntimeCoordinator @Inject constructor(
     ) {
         when (outcome) {
             is SentinelExecutionOutcome.Filled -> {
-                trackers.remove(rule.id)
+                clearTracker(rule.id)
                 emitRuntimeEventAndAwaitHandled(
                     SentinelRuntimeEvent.OrderFilled(
                         ruleId = rule.id,
@@ -344,7 +371,7 @@ class SentinelRuntimeCoordinator @Inject constructor(
             }
 
             is SentinelExecutionOutcome.UnfilledEscalated -> {
-                trackers.remove(rule.id)
+                clearTracker(rule.id)
                 emitRuntimeEventAndAwaitHandled(
                     SentinelRuntimeEvent.UnfilledEscalated(
                         ruleId = rule.id,
@@ -358,7 +385,7 @@ class SentinelRuntimeCoordinator @Inject constructor(
             }
 
             is SentinelExecutionOutcome.StagedAlertOnly -> {
-                trackers.remove(rule.id)
+                clearTracker(rule.id)
                 if (outcome.payload.isDipBuyAlert) {
                     emitRuntimeEventAndAwaitHandled(SentinelRuntimeEvent.DipBuyAlert(outcome.payload))
                 } else {
@@ -367,7 +394,7 @@ class SentinelRuntimeCoordinator @Inject constructor(
             }
 
             is SentinelExecutionOutcome.AbortedNoPosition -> {
-                trackers.remove(rule.id)
+                clearTracker(rule.id)
                 emitRuntimeEventAndAwaitHandled(SentinelRuntimeEvent.InfoMessage(outcome.reason))
             }
 
@@ -376,7 +403,7 @@ class SentinelRuntimeCoordinator @Inject constructor(
             }
 
             is SentinelExecutionOutcome.Failed -> {
-                trackers.remove(rule.id)
+                clearTracker(rule.id)
                 emitRuntimeEventAndAwaitHandled(SentinelRuntimeEvent.InfoMessage(outcome.reason))
             }
 
@@ -405,7 +432,7 @@ class SentinelRuntimeCoordinator @Inject constructor(
                 securityStatus = "Normal",
                 receivedAtEpochMs = baseTime
             )
-            streamerClient.injectSimulatedQuote(wickTick)
+            ensureStillShadowMode()
             evaluateRuleOnTick(activeRule, wickTick, MarketSessionWindow.AFTER_HOURS, baseTime, scope)
 
             val recoverBid = if (isShortSide) (trigger - 0.60).coerceAtLeast(0.05) else trigger + 0.60
@@ -418,10 +445,11 @@ class SentinelRuntimeCoordinator @Inject constructor(
                 securityStatus = "Normal",
                 receivedAtEpochMs = baseTime + 2_000L
             )
-            streamerClient.injectSimulatedQuote(recoveryTick)
+            ensureStillShadowMode()
             evaluateRuleOnTick(activeRule, recoveryTick, MarketSessionWindow.AFTER_HOURS, baseTime + 2_000L, scope)
 
             val msg = "Stop-Hunt Wick defeated on ${activeRule.symbol}: 2s flash wick reset back to WATCHING (0 orders submitted)."
+            ensureStillShadowMode()
             sentinelRepository.recordAuditEvent(
                 category = "SHADOW_SIM_STOP_HUNT_WICK",
                 severity = "INFO",
@@ -434,6 +462,7 @@ class SentinelRuntimeCoordinator @Inject constructor(
 
     suspend fun simulateSpreadBlowout(rule: SentinelRule, scope: CoroutineScope): Result<String> =
         runShadowSimulation(rule) { activeRule, trigger, baseTime ->
+            clearTracker(activeRule.id)
             val bid = (trigger - 2.00).coerceAtLeast(1.00)
             val ask = bid * 1.08 // 7.7% spread blowout
             val wideTick = LiveEquityQuote(
@@ -444,10 +473,11 @@ class SentinelRuntimeCoordinator @Inject constructor(
                 securityStatus = "Normal",
                 receivedAtEpochMs = baseTime
             )
-            streamerClient.injectSimulatedQuote(wideTick)
+            ensureStillShadowMode()
             evaluateRuleOnTick(activeRule, wideTick, MarketSessionWindow.AFTER_HOURS, baseTime, scope)
 
             val msg = "Spread Blowout suppressed on ${activeRule.symbol} (spread ~7.7% > max ${activeRule.maxSpreadPct}%): execution paused, 0 orders submitted."
+            ensureStillShadowMode()
             sentinelRepository.recordAuditEvent(
                 category = "SHADOW_SIM_SPREAD_BLOWOUT",
                 severity = "INFO",
@@ -472,6 +502,7 @@ class SentinelRuntimeCoordinator @Inject constructor(
                     (lowBid + bounceStep * 1.2) to (baseTime + 6_000L)
                 )
                 ticks.forEach { (b, ts) ->
+                    ensureStillShadowMode()
                     val q = LiveEquityQuote(
                         symbol = activeRule.symbol,
                         bidPrice = b,
@@ -480,9 +511,9 @@ class SentinelRuntimeCoordinator @Inject constructor(
                         securityStatus = "Normal",
                         receivedAtEpochMs = ts
                     )
-                    streamerClient.injectSimulatedQuote(q)
                     evaluateRuleOnTick(activeRule, q, MarketSessionWindow.AFTER_HOURS, ts, scope)
                 }
+                ensureStillShadowMode()
                 val payload = alertBuilder.buildDipBuyStagingPayload(
                     activeRule,
                     LiveEquityQuote(
@@ -504,6 +535,7 @@ class SentinelRuntimeCoordinator @Inject constructor(
 
             var finalQuote = LiveEquityQuote(symbol = activeRule.symbol)
             for (i in 0 until tickCount) {
+                ensureStillShadowMode()
                 val ts = baseTime + i * stepMs
                 val bid = if (isUpwardTrigger) {
                     trigger + 0.35 + i * 0.05
@@ -519,32 +551,34 @@ class SentinelRuntimeCoordinator @Inject constructor(
                     securityStatus = "Normal",
                     receivedAtEpochMs = ts
                 )
-                streamerClient.injectSimulatedQuote(finalQuote)
                 if (i < tickCount - 1) {
                     evaluateRuleOnTick(activeRule, finalQuote, MarketSessionWindow.AFTER_HOURS, ts, scope)
                 } else {
                     // Run final confirmed evaluation synchronously to return direct outcome feedback
-                    val eval = antiStopHuntEvaluator.evaluateTick(
-                        rule = activeRule,
-                        quote = finalQuote,
-                        session = MarketSessionWindow.AFTER_HOURS,
-                        tracker = trackers[activeRule.id] ?: RuleEvaluationTracker(),
-                        nowEpochMs = ts
-                    )
-                    trackers[activeRule.id] = eval.tracker
-                    _ruleTelemetry.value = _ruleTelemetry.value + (
-                        activeRule.id to RuleRuntimeTelemetry(
+                    val eval = synchronized(trackerLock) {
+                        val evaluated = antiStopHuntEvaluator.evaluateTick(
+                            rule = activeRule,
+                            quote = finalQuote,
+                            session = MarketSessionWindow.AFTER_HOURS,
+                            tracker = trackers[activeRule.id] ?: RuleEvaluationTracker(),
+                            nowEpochMs = ts
+                        )
+                        trackers[activeRule.id] = evaluated.tracker
+                        val telemetry = RuleRuntimeTelemetry(
                             ruleId = activeRule.id,
-                            outcome = eval.outcome,
-                            elapsedHoldSeconds = eval.elapsedSeconds,
-                            consecutiveTicks = eval.tracker.consecutiveBreachTicks,
+                            outcome = evaluated.outcome,
+                            elapsedHoldSeconds = evaluated.elapsedSeconds,
+                            consecutiveTicks = evaluated.tracker.consecutiveBreachTicks,
                             bid = finalQuote.bidPrice,
                             ask = finalQuote.askPrice,
-                            spreadPct = eval.spreadPct,
-                            detailMessage = eval.detailMessage
+                            spreadPct = evaluated.spreadPct,
+                            detailMessage = evaluated.detailMessage
                         )
-                    )
+                        _ruleTelemetry.update { it + (activeRule.id to telemetry) }
+                        evaluated
+                    }
                     if (eval.outcome == MicrostructureEvalOutcome.CONFIRMED_EXECUTE) {
+                        ensureStillShadowMode()
                         _activeExecutionCount.update { it + 1 }
                         val outcome = try {
                             executionStateMachine.executeTriggeredRule(
@@ -588,13 +622,20 @@ class SentinelRuntimeCoordinator @Inject constructor(
                 securityStatus = "Closed",
                 receivedAtEpochMs = baseTime
             )
-            streamerClient.injectSimulatedQuote(overnightQuote)
+            ensureStillShadowMode()
             evaluateRuleOnTick(activeRule, overnightQuote, MarketSessionWindow.OVERNIGHT_EXTO, baseTime, scope)
 
+            ensureStillShadowMode()
             val payload = alertBuilder.buildOvernightAlert(activeRule, overnightQuote)
             stagedOrderHolder.stageDraft(payload.stagedOrderDraft)
             "Overnight EXTO alert fired on ${activeRule.symbol}: ZERO order submitted; staged 7:00 AM SEAMLESS LIMIT in Order Ticket."
         }
+
+    private suspend fun ensureStillShadowMode() {
+        if (preferences.isLiveMode.first()) {
+            throw IllegalStateException("Tick Replay Simulator aborted: execution mode switched to LIVE.")
+        }
+    }
 
     private suspend fun runShadowSimulation(
         rule: SentinelRule,

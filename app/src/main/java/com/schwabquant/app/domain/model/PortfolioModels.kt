@@ -31,7 +31,6 @@ enum class PortfolioAnomalyType {
     CASH_BUFFER_BELOW_12_PCT,
     BETA_FALLBACK,
     NEGATIVE_SKEW,
-    UPSIDE_CAPPED
     UPSIDE_CAPPED,
     TX_SYNC_EMPTY_ANOMALY,
     LEAPS_OPEN_PREDATES_API_HISTORY
@@ -124,5 +123,6 @@ data class PortfolioSnapshot(
     val portfolioAnomalies: List<PortfolioAnomaly> = emptyList(),
     val stressSummary: StressMatrixSummary? = null,
     val pmccReport: PmccValidationReport? = null,
+    val closedRollCreditsByLongSymbol: Map<String, Double> = emptyMap(),
     val isDemoSeeded: Boolean = false
 )

@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.schwabquant.app.domain.model.OptimalShortCallCandidate
 import com.schwabquant.app.domain.model.PmccBasisMode
+import com.schwabquant.app.domain.model.PmccExitAssumption
 import com.schwabquant.app.domain.model.PmccOptionLeg
 import com.schwabquant.app.domain.model.ShortCallDeltaPreset
 import com.schwabquant.app.domain.model.ShortCallDtePreset
@@ -63,7 +64,8 @@ data class OptimalShortCallSheetState(
     val errorMessage: String? = null,
     val result: ShortCallEvaluationResult? = null,
     val availableUncoveredLots: Int = 1,
-    val stagingBlockedReason: String? = null
+    val stagingBlockedReason: String? = null,
+    val isDemoChain: Boolean = false
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -127,8 +129,28 @@ fun OptimalShortCallModalSheet(
                     Text(
                         text = "K=$${fmt2(leaps.strike)} • ${leaps.dte}DTE • Δ=${fmt2(abs(leaps.delta))} • Eff Debit $${fmt2(effDebit)} [${basisMode.name}]",
                         style = SchwabQuantTheme.numericTypography.tableCell,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
                     )
+                    if (result != null) {
+                        val ivSuffix = result.unwindIvUsed?.let { " • IV ${fmt1(it * 100.0)}%" }.orEmpty()
+                        Text(
+                            text = "STC Unwind Safe Strike: $${fmt2(result.minSafeUnwindStrikeAtZeroCredit)}",
+                            style = SchwabQuantTheme.numericTypography.greekValue,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SchwabQuantTheme.colors.profit,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = "15% IV-crush stress$ivSuffix • Parity Floor: $${fmt2(result.minSafeParityStrikeAtZeroCredit)}",
+                            style = SchwabQuantTheme.numericTypography.tableCell,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
 
                 Column(
@@ -136,6 +158,23 @@ fun OptimalShortCallModalSheet(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     FinderStatusChip(text = modeLabel, color = modeColor)
+                    if (state.isDemoChain) {
+                        Surface(
+                            color = SchwabQuantTheme.colors.warning.copy(alpha = 0.22f),
+                            border = BorderStroke(1.dp, SchwabQuantTheme.colors.warning),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "DEMO DATA",
+                                style = SchwabQuantTheme.numericTypography.badgeMono,
+                                fontWeight = FontWeight.Bold,
+                                color = SchwabQuantTheme.colors.warning,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     if (result != null) {
                         OutlinedButton(
                             onClick = onCopyAiPacket,
@@ -160,6 +199,16 @@ fun OptimalShortCallModalSheet(
                     style = SchwabQuantTheme.numericTypography.tableCell,
                     color = MaterialTheme.colorScheme.primary
                 )
+                if (result != null && result.currentShortLeg != null) {
+                    val closePnl = result.openShortClosePnlPerShare ?: (curShort.avgCost - curShort.mark)
+                    Text(
+                        text = "Post-Close Basis: $${fmt2(result.postCloseEffectiveDebit)} • Short Close P&L: ${signedDollar(closePnl)}/sh",
+                        style = SchwabQuantTheme.numericTypography.tableCell,
+                        color = if (closePnl >= 0.0) SchwabQuantTheme.colors.profit else SchwabQuantTheme.colors.warning,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
 
             val guidance = result?.recoveryGuidance
@@ -216,6 +265,36 @@ fun OptimalShortCallModalSheet(
                         )
                     }
                 }
+            }
+
+            // Exit Mode & Basis-Safe Toggle Row
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                FilterChip(
+                    selected = state.filterConfig.exitAssumption == PmccExitAssumption.STC_UNWIND,
+                    onClick = {
+                        if (state.filterConfig.exitAssumption != PmccExitAssumption.STC_UNWIND) {
+                            onUpdateFilter(
+                                state.filterConfig.copy(exitAssumption = PmccExitAssumption.STC_UNWIND)
+                            )
+                        }
+                    },
+                    label = { Text("STC Unwind", maxLines = 1, softWrap = false) }
+                )
+                FilterChip(
+                    selected = state.filterConfig.exitAssumption == PmccExitAssumption.EXERCISE_AT_PARITY,
+                    onClick = {
+                        if (state.filterConfig.exitAssumption != PmccExitAssumption.EXERCISE_AT_PARITY) {
+                            onUpdateFilter(
+                                state.filterConfig.copy(exitAssumption = PmccExitAssumption.EXERCISE_AT_PARITY)
+                            )
+                        }
+                    },
+                    label = { Text("Parity Floor", maxLines = 1, softWrap = false) }
+                )
             }
 
             // DTE Preset Row
@@ -328,7 +407,7 @@ fun OptimalShortCallModalSheet(
                                 fontWeight = FontWeight.Medium
                             )
                             Text(
-                                text = "All strikes below $${fmt2(leaps.strike)} are strictly excluded to prevent inverted diagonals. Min basis-safe strike @ $0 credit: $${fmt2(result.minSafeStrikeAtZeroCredit)}.",
+                                text = "All strikes below $${fmt2(leaps.strike)} are strictly excluded to prevent inverted diagonals. STC Unwind Safe Strike: $${fmt2(result.minSafeUnwindStrikeAtZeroCredit)} (Parity Floor: $${fmt2(result.minSafeParityStrikeAtZeroCredit)}).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -349,6 +428,11 @@ fun OptimalShortCallModalSheet(
                 }
 
                 result != null -> {
+                    val activeSafeLabel = if (result.exitAssumption == PmccExitAssumption.STC_UNWIND) {
+                        "Unwind Safe >= $${fmt2(result.minSafeUnwindStrikeAtZeroCredit)}"
+                    } else {
+                        "Parity Safe >= $${fmt2(result.minSafeParityStrikeAtZeroCredit)}"
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -357,12 +441,16 @@ fun OptimalShortCallModalSheet(
                         Text(
                             text = "Top ${result.candidates.size} Candidates (${result.filteredOutCount} filtered)",
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Text(
-                            text = "Zero-Credit Safe >= $${fmt2(result.minSafeStrikeAtZeroCredit)}",
+                            text = activeSafeLabel,
                             style = SchwabQuantTheme.numericTypography.tableCell,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
 
@@ -376,6 +464,7 @@ fun OptimalShortCallModalSheet(
                         items(result.candidates, key = { it.occSymbol }) { candidate ->
                             ShortCallCandidateCard(
                                 candidate = candidate,
+                                exitAssumption = result.exitAssumption,
                                 isRoll = state.currentShortLeg != null,
                                 stagingEnabled = canStage,
                                 onStage = { onStageCandidate(candidate) }
@@ -401,6 +490,7 @@ fun OptimalShortCallModalSheet(
 @Composable
 private fun ShortCallCandidateCard(
     candidate: OptimalShortCallCandidate,
+    exitAssumption: PmccExitAssumption,
     isRoll: Boolean,
     stagingEnabled: Boolean = true,
     onStage: () -> Unit
@@ -410,12 +500,22 @@ private fun ShortCallCandidateCard(
         candidate.compositeScore >= 60 -> SchwabQuantTheme.colors.warning
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val isStcUnwind = exitAssumption == PmccExitAssumption.STC_UNWIND
+    val primaryBuffer = if (isStcUnwind) {
+        candidate.unwindBufferAtShortStrike ?: candidate.widthBufferBasis
+    } else {
+        candidate.parityWidthBufferBasis
+    }
     val bufColor = when {
-        candidate.widthBufferBasis >= 0.0 -> SchwabQuantTheme.colors.profit
+        primaryBuffer >= 0.0 -> SchwabQuantTheme.colors.profit
         candidate.passesAllPmccGates -> SchwabQuantTheme.colors.warning
         else -> SchwabQuantTheme.colors.loss
     }
-    val bufSign = if (candidate.widthBufferBasis >= 0.0) "+" else "-"
+    val primaryLabel = if (isStcUnwind) {
+        "Unwind ${signedDollar(primaryBuffer)}/sh"
+    } else {
+        "Parity ${signedDollar(primaryBuffer)}/sh"
+    }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = SchwabQuantTheme.colors.surfaceElevated),
@@ -442,20 +542,52 @@ private fun ShortCallCandidateCard(
                     )
                     Column {
                         Text(
-                            text = "+C${stripStrike(candidate.strike)} • ${candidate.expirationDate.format(EXP_FORMAT)} (${candidate.dte}D)",
+                            text = "-C${stripStrike(candidate.strike)} • ${candidate.expirationDate.format(EXP_FORMAT)} (${candidate.dte}D)",
                             style = SchwabQuantTheme.numericTypography.greekValue,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                         Text(
                             text = "Mid $${fmt2(candidate.mid)} (${fmt2(candidate.bid)}–${fmt2(candidate.ask)}) • Spr ${fmt1(candidate.spreadPct)}% • OI ${candidate.openInterest}",
                             style = SchwabQuantTheme.numericTypography.tableCell,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
                 FinderStatusChip(
-                    text = "Buf ${bufSign}$${fmt2(abs(candidate.widthBufferBasis))}",
+                    text = primaryLabel,
                     color = bufColor
+                )
+            }
+
+            val unwindAtKText = (candidate.unwindBufferAtShortStrike ?: candidate.widthBufferBasis).let(::signedDollar)
+            val gapText = candidate.unwindBufferAtOvershoot?.let(::signedDollar) ?: "N/A"
+            val parityText = signedDollar(candidate.parityWidthBufferBasis)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "STC Unwind P&L $unwindAtKText/sh • +15% Gap $gapText",
+                    style = SchwabQuantTheme.numericTypography.tableCell,
+                    color = if ((candidate.unwindBufferAtShortStrike ?: candidate.widthBufferBasis) >= 0.0) {
+                        SchwabQuantTheme.colors.profit
+                    } else {
+                        SchwabQuantTheme.colors.loss
+                    },
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = "Parity: $parityText",
+                    style = SchwabQuantTheme.numericTypography.tableCell,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
 
@@ -467,7 +599,9 @@ private fun ShortCallCandidateCard(
                 Text(
                     text = "Δ ${fmt2(candidate.delta)} • Θ $${fmt2(candidate.thetaPerDay)}/d • NetΔ ${fmt2(candidate.netPairDelta)}",
                     style = SchwabQuantTheme.numericTypography.tableCell,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
                 )
                 Text(
                     text = "Ann ROC ${fmt1(candidate.annualizedRocPct)}%",
@@ -542,6 +676,9 @@ private fun FinderStatusChip(text: String, color: Color) {
 }
 
 private val EXP_FORMAT: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM dd", Locale.US)
+
+private fun signedDollar(v: Double): String =
+    if (v >= 0.0) "+$${fmt2(v)}" else "-$${fmt2(abs(v))}"
 
 private fun fmt1(v: Double): String = String.format(Locale.US, "%.1f", v)
 private fun fmt2(v: Double): String = String.format(Locale.US, "%.2f", v)

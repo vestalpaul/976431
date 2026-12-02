@@ -20,16 +20,22 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.math.BigDecimal
@@ -464,5 +470,279 @@ class SentinelRuntimeCoordinatorTest {
             sentinelRepository.updateRuleStatusWithNote(any(), any(), any(), any())
         }
         assertEquals(null, stagedOrderHolder.activeOrderDraft.value)
+    }
+
+    @Test
+    fun `HIGH pre-cancelled scope never leaks activeExecutionCount or inFlightAlertRuleIds`() = runTest {
+        val execRule = SentinelRule(
+            id = 201L,
+            symbol = "GOOG",
+            ruleType = SentinelRuleType.LONG_STOP_LOSS,
+            triggerPrice = BigDecimal("270.00"),
+            quantity = 5,
+            holdSeconds = 0,
+            minConsecutiveTicks = 1,
+            executionMode = ExecutionMode.SHADOW
+        )
+        val alertRule = SentinelRule(
+            id = 202L,
+            symbol = "SPY",
+            ruleType = SentinelRuleType.LONG_STOP_LOSS,
+            triggerPrice = BigDecimal("550.00"),
+            quantity = 5,
+            holdSeconds = 0,
+            minConsecutiveTicks = 1,
+            session = com.schwabquant.app.domain.model.TradingSession.SEAMLESS,
+            executionMode = ExecutionMode.SHADOW
+        )
+        val sentinelRepository = mockk<SentinelRepository>(relaxed = true) {
+            coEvery { getArmedRulesOnce() } returns listOf(execRule, alertRule)
+        }
+        val coordinator = SentinelRuntimeCoordinator(
+            sentinelRepository = sentinelRepository,
+            antiStopHuntEvaluator = AntiStopHuntEvaluator(),
+            marketSessionResolver = MarketSessionResolver(),
+            executionStateMachine = mockk(relaxed = true),
+            alertBuilder = OvernightAlertBuilder(),
+            streamerClient = mockk<SchwabStreamerClient>(relaxed = true),
+            preferences = mockk<AppPreferencesDataStore>(relaxed = true) {
+                every { isLiveMode } returns flowOf(false)
+            },
+            stagedOrderHolder = StagedOrderHolder()
+        )
+
+        val cancelledScope = CoroutineScope(SupervisorJob()).apply { cancel() }
+
+        // 1. CONFIRMED_EXECUTE on cancelled scope must leave activeExecutionCount == 0
+        coordinator.evaluateIncomingQuote(
+            quote = LiveEquityQuote("GOOG", bidPrice = 269.00, askPrice = 269.10, securityStatus = "Normal"),
+            scope = cancelledScope,
+            sessionOverride = MarketSessionWindow.REGULAR,
+            nowEpochMs = 1_000L
+        )
+        runCurrent()
+        assertEquals(0, coordinator.activeExecutionCount.value)
+
+        // 2. OVERNIGHT_ALERT_ONLY on cancelled scope must leave activeExecutionCount == 0 and release inFlightAlertRuleIds
+        coordinator.evaluateIncomingQuote(
+            quote = LiveEquityQuote("SPY", bidPrice = 549.00, askPrice = 549.10, securityStatus = "Normal"),
+            scope = cancelledScope,
+            sessionOverride = MarketSessionWindow.OVERNIGHT_EXTO,
+            nowEpochMs = 2_000L
+        )
+        runCurrent()
+        assertEquals(0, coordinator.activeExecutionCount.value)
+
+        // Subsequent quote on active scope for SPY must NOT be permanently blocked by inFlightAlertRuleIds
+        val alertDeferred = async {
+            coordinator.runtimeEvents.first { it is SentinelRuntimeEvent.OvernightAlert }
+        }
+        runCurrent()
+        coordinator.evaluateIncomingQuote(
+            quote = LiveEquityQuote("SPY", bidPrice = 548.50, askPrice = 548.60, securityStatus = "Normal"),
+            scope = this,
+            sessionOverride = MarketSessionWindow.OVERNIGHT_EXTO,
+            nowEpochMs = 3_000L
+        )
+        runCurrent()
+        val emitted = alertDeferred.await() as SentinelRuntimeEvent.OvernightAlert
+        assertEquals("SPY", emitted.payload.symbol)
+        assertEquals(0, coordinator.activeExecutionCount.value)
+        coVerify(exactly = 1) {
+            sentinelRepository.updateRuleStatusWithNote(202L, SentinelRuleStatus.ALERTED, any(), null)
+        }
+    }
+
+    @Test
+    fun `evaluateIncomingQuote isolates SHADOW and LIVE armed rules by active execution mode`() = runTest {
+        val shadowRule = SentinelRule(
+            id = 301L,
+            symbol = "NVDA",
+            ruleType = SentinelRuleType.LONG_STOP_LOSS,
+            triggerPrice = BigDecimal("140.00"),
+            quantity = 3,
+            holdSeconds = 0,
+            minConsecutiveTicks = 1,
+            executionMode = ExecutionMode.SHADOW
+        )
+        val liveRule = shadowRule.copy(id = 302L, executionMode = ExecutionMode.LIVE)
+        val isLiveFlow = MutableStateFlow(true)
+        val executionStateMachine = mockk<SentinelExecutionStateMachine>(relaxed = true) {
+            coEvery {
+                executeTriggeredRule(rule = any(), quote = any(), session = any(), any(), any())
+            } coAnswers {
+                SentinelExecutionOutcome.AlreadyInProgress(firstArg<SentinelRule>().id)
+            }
+        }
+        val coordinator = SentinelRuntimeCoordinator(
+            sentinelRepository = mockk<SentinelRepository>(relaxed = true) {
+                coEvery { getArmedRulesOnce() } returns listOf(shadowRule, liveRule)
+            },
+            antiStopHuntEvaluator = AntiStopHuntEvaluator(),
+            marketSessionResolver = MarketSessionResolver(),
+            executionStateMachine = executionStateMachine,
+            alertBuilder = OvernightAlertBuilder(),
+            streamerClient = mockk<SchwabStreamerClient>(relaxed = true),
+            preferences = mockk<AppPreferencesDataStore>(relaxed = true) {
+                every { isLiveMode } returns isLiveFlow
+            },
+            stagedOrderHolder = StagedOrderHolder()
+        )
+
+        // In LIVE mode, only liveRule (302L) is evaluated; shadowRule (301L) is ignored
+        coordinator.evaluateIncomingQuote(
+            quote = LiveEquityQuote("NVDA", bidPrice = 138.00, askPrice = 138.20, securityStatus = "Normal"),
+            scope = this,
+            sessionOverride = MarketSessionWindow.REGULAR,
+            nowEpochMs = 1_000L
+        )
+        runCurrent()
+        coVerify(exactly = 1) {
+            executionStateMachine.executeTriggeredRule(rule = liveRule, quote = any(), session = any(), any(), any())
+        }
+        coVerify(exactly = 0) {
+            executionStateMachine.executeTriggeredRule(rule = shadowRule, quote = any(), session = any(), any(), any())
+        }
+        assertNull(coordinator.ruleTelemetry.value[301L])
+
+        // Flip to SHADOW mode -> only shadowRule (301L) is evaluated
+        isLiveFlow.value = false
+        coordinator.evaluateIncomingQuote(
+            quote = LiveEquityQuote("NVDA", bidPrice = 138.00, askPrice = 138.20, securityStatus = "Normal"),
+            scope = this,
+            sessionOverride = MarketSessionWindow.REGULAR,
+            nowEpochMs = 2_000L
+        )
+        runCurrent()
+        coVerify(exactly = 1) {
+            executionStateMachine.executeTriggeredRule(rule = shadowRule, quote = any(), session = any(), any(), any())
+        }
+        coVerify(exactly = 1) {
+            executionStateMachine.executeTriggeredRule(rule = liveRule, quote = any(), session = any(), any(), any())
+        }
+    }
+
+    @Test
+    fun `MEDIUM simulateSpreadBlowout clears prior tracker and mid-simulation LIVE flip aborts without streamer injection`() = runTest {
+        val shadowRule = SentinelRule(
+            id = 401L,
+            symbol = "AAPL",
+            ruleType = SentinelRuleType.LONG_STOP_LOSS,
+            triggerPrice = BigDecimal("200.00"),
+            quantity = 2,
+            holdSeconds = 0,
+            minConsecutiveTicks = 2,
+            maxSpreadPct = 1.5,
+            executionMode = ExecutionMode.SHADOW
+        )
+        val isLiveFlow = MutableStateFlow(false)
+        val streamerClient = mockk<SchwabStreamerClient>(relaxed = true)
+        val executionStateMachine = mockk<SentinelExecutionStateMachine>(relaxed = true)
+        val sentinelRepository = mockk<SentinelRepository>(relaxed = true) {
+            coEvery { getArmedRulesOnce() } returns listOf(shadowRule)
+        }
+        val coordinator = SentinelRuntimeCoordinator(
+            sentinelRepository = sentinelRepository,
+            antiStopHuntEvaluator = AntiStopHuntEvaluator(),
+            marketSessionResolver = MarketSessionResolver(),
+            executionStateMachine = executionStateMachine,
+            alertBuilder = OvernightAlertBuilder(),
+            streamerClient = streamerClient,
+            preferences = mockk<AppPreferencesDataStore>(relaxed = true) {
+                every { isLiveMode } returns isLiveFlow
+            },
+            stagedOrderHolder = StagedOrderHolder()
+        )
+
+        // Seed 1 prior breach tick on tracker #401
+        coordinator.evaluateIncomingQuote(
+            quote = LiveEquityQuote("AAPL", bidPrice = 199.00, askPrice = 199.10, securityStatus = "Normal"),
+            scope = this,
+            sessionOverride = MarketSessionWindow.REGULAR,
+            nowEpochMs = 1_000L
+        )
+        runCurrent()
+        assertEquals(1, coordinator.ruleTelemetry.value[401L]?.consecutiveTicks)
+
+        // simulateSpreadBlowout clears stale tracker first, never calls streamerClient.injectSimulatedQuote, and suppresses execution
+        val spreadResult = coordinator.simulateSpreadBlowout(shadowRule, this)
+        assertTrue(spreadResult.isSuccess)
+        assertEquals(0, coordinator.ruleTelemetry.value[401L]?.consecutiveTicks)
+        verify(exactly = 0) { streamerClient.injectSimulatedQuote(any()) }
+
+        // Flip to LIVE mid-simulation when updateRuleStatusWithNote suspends/runs -> must fail and never inject or execute
+        coEvery {
+            sentinelRepository.updateRuleStatusWithNote(401L, SentinelRuleStatus.ARMED, null)
+        } coAnswers {
+            isLiveFlow.value = true
+        }
+        val nonArmedRule = shadowRule.copy(status = SentinelRuleStatus.PAUSED)
+        val abortedResult = coordinator.simulateConfirmedPmBreak(nonArmedRule, this)
+        assertTrue(abortedResult.isFailure)
+        verify(exactly = 0) { streamerClient.injectSimulatedQuote(any()) }
+        coVerify(exactly = 0) {
+            executionStateMachine.executeTriggeredRule(any(), any(), any(), any(), any())
+        }
+    }
+
+    @Test
+    fun `emitRuntimeEventAndAwaitHandled timeout restores activeExecutionCount to zero when no subscriber acks`() = runTest {
+        val rule = SentinelRule(
+            id = 501L,
+            symbol = "QQQ",
+            ruleType = SentinelRuleType.LONG_STOP_LOSS,
+            triggerPrice = BigDecimal("500.00"),
+            quantity = 4,
+            holdSeconds = 0,
+            minConsecutiveTicks = 1,
+            executionMode = ExecutionMode.SHADOW
+        )
+        val executionStateMachine = mockk<SentinelExecutionStateMachine> {
+            coEvery {
+                executeTriggeredRule(rule = rule, quote = any(), session = any(), any(), any())
+            } returns SentinelExecutionOutcome.Filled(
+                ruleId = rule.id,
+                orderId = "SHADOW-501",
+                fillPrice = BigDecimal("499.00"),
+                executionMode = ExecutionMode.SHADOW,
+                message = "Filled"
+            )
+        }
+        val coordinator = SentinelRuntimeCoordinator(
+            sentinelRepository = mockk(relaxed = true) {
+                coEvery { getArmedRulesOnce() } returns listOf(rule)
+            },
+            antiStopHuntEvaluator = AntiStopHuntEvaluator(),
+            marketSessionResolver = MarketSessionResolver(),
+            executionStateMachine = executionStateMachine,
+            alertBuilder = OvernightAlertBuilder(),
+            streamerClient = mockk<SchwabStreamerClient>(relaxed = true),
+            preferences = mockk<AppPreferencesDataStore>(relaxed = true) {
+                every { isLiveMode } returns flowOf(false)
+            },
+            stagedOrderHolder = StagedOrderHolder()
+        )
+
+        // Subscriber collects trackedRuntimeEvents but intentionally never completes tracked.ack
+        val silentCollector = backgroundScope.launch {
+            coordinator.trackedRuntimeEvents.collect { /* never ack */ }
+        }
+        runCurrent()
+
+        coordinator.evaluateIncomingQuote(
+            quote = LiveEquityQuote("QQQ", bidPrice = 499.00, askPrice = 499.10, securityStatus = "Normal"),
+            scope = this,
+            sessionOverride = MarketSessionWindow.REGULAR,
+            nowEpochMs = 1_000L
+        )
+        runCurrent()
+        assertEquals(1, coordinator.activeExecutionCount.value)
+
+        // Advance past EVENT_HANDLING_ACK_TIMEOUT_MS (2_000L)
+        advanceTimeBy(2_100L)
+        runCurrent()
+        assertEquals(0, coordinator.activeExecutionCount.value)
+
+        silentCollector.cancel()
     }
 }

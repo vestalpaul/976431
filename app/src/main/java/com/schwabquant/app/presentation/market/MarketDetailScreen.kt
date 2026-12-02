@@ -346,6 +346,23 @@ private fun MarketDetailHeader(
                         )
                     }
                 }
+                if (state.isShowingDemoData) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = colors.warning.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.65f))
+                    ) {
+                        Text(
+                            text = "DEMO DATA",
+                            style = SchwabQuantTheme.numericTypography.badgeMono,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.warning,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
             }
         }
     }

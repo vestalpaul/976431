@@ -69,6 +69,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.schwabquant.app.domain.model.BearChecklistEvaluation
 import com.schwabquant.app.domain.model.CapitalFilterTier
+import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.MarketRegime
 import com.schwabquant.app.domain.model.StrategyCandidate
 import com.schwabquant.app.domain.model.StrategyFilterChip
@@ -106,6 +107,7 @@ fun ScannerScreen(
             // Header + Regime Pill + Chain Source Badge
             ScannerHeaderBar(
                 activeRegime = state.activeRegime,
+                executionMode = state.executionMode,
                 hasLiveAuth = state.hasLiveAuth,
                 useDemoChains = state.useDemoChains,
                 onToggleDataSource = { useDemo -> viewModel.setUseDemoChains(useDemo) }
@@ -329,11 +331,21 @@ fun ScannerScreen(
 @Composable
 private fun ScannerHeaderBar(
     activeRegime: BearChecklistEvaluation?,
+    executionMode: ExecutionMode,
     hasLiveAuth: Boolean,
     useDemoChains: Boolean,
     onToggleDataSource: (Boolean) -> Unit
 ) {
     val colors = SchwabQuantTheme.colors
+    val isLiveMode = executionMode == ExecutionMode.LIVE
+    val showWarning = useDemoChains || (isLiveMode && !hasLiveAuth)
+    val badgeText = when {
+        isLiveMode && hasLiveAuth -> "LIVE SCHWAB"
+        isLiveMode -> "LIVE AUTH REQ"
+        useDemoChains && hasLiveAuth -> "DEMO (Tap Live)"
+        useDemoChains -> "DEMO CHAINS"
+        else -> "LIVE SCHWAB"
+    }
     val regimeColor = when (activeRegime?.regime) {
         MarketRegime.RISK_ON_BULL -> colors.profit
         MarketRegime.CAUTION_ELEVATED_VOL -> colors.warning
@@ -363,20 +375,16 @@ private fun ScannerHeaderBar(
 
         Surface(
             shape = RoundedCornerShape(6.dp),
-            color = if (useDemoChains) colors.shadowBannerBg else colors.surfaceElevated,
-            border = BorderStroke(1.dp, if (useDemoChains) colors.warning else colors.profit),
-            modifier = Modifier.clickable(enabled = hasLiveAuth) {
+            color = if (showWarning) colors.shadowBannerBg else colors.surfaceElevated,
+            border = BorderStroke(1.dp, if (showWarning) colors.warning else colors.profit),
+            modifier = Modifier.clickable(enabled = !isLiveMode && hasLiveAuth) {
                 onToggleDataSource(!useDemoChains)
             }
         ) {
             Text(
-                text = if (useDemoChains) {
-                    if (hasLiveAuth) "DEMO (Tap Live)" else "DEMO CHAINS"
-                } else {
-                    "LIVE SCHWAB"
-                },
+                text = badgeText,
                 style = SchwabQuantTheme.numericTypography.badgeMono,
-                color = if (useDemoChains) colors.warning else colors.profit,
+                color = if (showWarning) colors.warning else colors.profit,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
             )
         }

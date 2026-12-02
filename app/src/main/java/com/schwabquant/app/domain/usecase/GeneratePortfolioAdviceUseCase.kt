@@ -446,10 +446,14 @@ class GeneratePortfolioAdviceUseCase @Inject constructor() {
                     } else {
                         ""
                     }
+                    val unwindKText = pair.unwindBufferAtShortStrike?.let { signedDollar(it) } ?: "N/A"
+                    val unwindGapText = pair.unwindBufferAtOvershoot?.let { signedDollar(it) } ?: "N/A"
+                    val ivText = pair.unwindStressedIv?.let { " @ ${fmt1(it * 100.0)}%IV" } ?: ""
+                    val parityText = signedDollar(pair.widthBufferBasis)
                     appendLine(
                         "- **$statusTag ${pair.underlying} ${pair.contracts}x** (+K$${fmt2(pair.longLeg.strike)}/-K$${fmt2(pair.shortLeg.strike)}): " +
-                            "Width $${fmt2(pair.strikeWidth)} | Basis $${fmt2(pair.netDebitBasis)} [${pair.basisMode.name}]$rollTag | " +
-                            "Buf(Basis) $${fmt2(pair.widthBufferBasis)} | Buf(Mark) $${fmt2(pair.widthBufferMark)} | Net Δ ${fmt2(pair.netDelta)}"
+                            "Mode ${pair.exitAssumption.name}$ivText | Width $${fmt2(pair.strikeWidth)} | Basis $${fmt2(pair.netDebitBasis)} [${pair.basisMode.name}]$rollTag | " +
+                            "STC Unwind(K) $unwindKText | +15% Gap $unwindGapText | Parity Floor $parityText | Buf(Mark) $${fmt2(pair.widthBufferMark)} | Net Δ ${fmt2(pair.netDelta)}"
                     )
                 }
                 pmccReport.findings.forEach { f ->
@@ -506,6 +510,9 @@ class GeneratePortfolioAdviceUseCase @Inject constructor() {
             appendLine("Analyze concentration risks, delta/theta balance, PMCC roll candidates, and tax/ex-div actions.")
         }
     }
+
+    private fun signedDollar(v: Double): String =
+        if (v >= 0.0) "+$${fmt2(v)}" else "-$${fmt2(abs(v))}"
 
     private fun fmt0(v: Double): String = String.format(Locale.US, "%.0f", v)
     private fun fmt1(v: Double): String = String.format(Locale.US, "%.1f", v)

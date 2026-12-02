@@ -30,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.schwabquant.app.core.quant.ChartTimeframe
+import com.schwabquant.app.presentation.market.MarketDataOrigin
 import com.schwabquant.app.presentation.market.MarketDetailUiState
 import com.schwabquant.app.presentation.theme.LocalAppThemeType
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
@@ -114,10 +115,15 @@ fun ChartTabContent(
             }
             val feedText = when {
                 state.isChartStreamingLive -> "WS LIVE"
-                state.isLiveMarketData -> "REST"
-                else -> "SIM"
+                state.chartDataOrigin == MarketDataOrigin.LIVE -> "REST"
+                state.chartDataOrigin == MarketDataOrigin.DEMO -> "SIM"
+                else -> "NO DATA"
             }
-            val feedColor = if (state.isLiveMarketData) SchwabQuantTheme.colors.profit else SchwabQuantTheme.colors.warning
+            val feedColor = when {
+                state.isChartStreamingLive || state.chartDataOrigin == MarketDataOrigin.LIVE -> SchwabQuantTheme.colors.profit
+                state.chartDataOrigin == MarketDataOrigin.DEMO -> SchwabQuantTheme.colors.warning
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
             Surface(
                 shape = RoundedCornerShape(4.dp),
                 color = feedColor.copy(alpha = 0.14f),

@@ -37,10 +37,13 @@ import com.schwabquant.app.domain.repository.MarketDataRepository
 import com.schwabquant.app.domain.repository.PmccLedgerRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
 import com.schwabquant.app.domain.usecase.ValidatePmccStructureUseCase
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -79,7 +82,6 @@ class PortfolioRepositoryImpl(
         preferences: AppPreferencesDataStore,
         blackScholesEngine: BlackScholesEngine,
         betaWeightingCalculator: BetaWeightingCalculator,
-        occSymbolFormatter: OccSymbolFormatter
         occSymbolFormatter: OccSymbolFormatter,
         pmccLedgerRepository: PmccLedgerRepository,
         validatePmccStructureUseCase: ValidatePmccStructureUseCase
@@ -104,9 +106,24 @@ class PortfolioRepositoryImpl(
     private val shadowLiveQuotesState = MutableStateFlow<Map<String, QuoteEntryDto>>(emptyMap())
     private val shadowOlsBetasState = MutableStateFlow<Map<String, BetaEstimate>>(emptyMap())
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     override fun observePortfolioSnapshot(source: PortfolioDataSource): Flow<PortfolioSnapshot?> =
         when (source) {
-            PortfolioDataSource.LIVE_SCHWAB_READ_ONLY -> liveSnapshotState
+            PortfolioDataSource.LIVE_SCHWAB_READ_ONLY -> liveSnapshotState.flatMapLatest { baseSnapshot ->
+                val acctHash = baseSnapshot?.accountSummary?.accountHash?.trim().orEmpty()
+                if (baseSnapshot == null ||
+                    pmccLedgerRepository == null ||
+                    acctHash.isEmpty() ||
+                    acctHash.equals("SHADOW_PAPER", ignoreCase = true) ||
+                    acctHash.equals("SHADOW", ignoreCase = true)
+                ) {
+                    flowOf(baseSnapshot)
+                } else {
+                    pmccLedgerRepository.observeLedgerSummary(acctHash).map { ledgerSummary ->
+                        applyLedgerOverlay(baseSnapshot, ledgerSummary)
+                    }
+                }
+            }
             PortfolioDataSource.SHADOW_PAPER_LEDGER -> combine(
                 shadowLedgerDao.observePositions(),
                 preferences.shadowCashBalance,
@@ -166,7 +183,6 @@ class PortfolioRepositoryImpl(
                 pmccLedgerRepository?.getLedgerSummarySnapshot(resolvedHash)
             }.getOrNull()
 
-            val snapshot = buildLiveSnapshot(resolvedHash, account, quotes, olsBetas)
             val snapshot = buildLiveSnapshot(resolvedHash, account, quotes, olsBetas, ledgerSummary)
             liveSnapshotState.value = snapshot
             snapshot
@@ -226,6 +242,24 @@ class PortfolioRepositoryImpl(
             quotes = liveQuotes,
             olsBetas = olsBetas
         )
+    }
+
+    override suspend fun refreshPmccLedgerOverlay(accountHash: String?) {
+        val current = liveSnapshotState.value ?: return
+        val resolvedHash = accountHash?.trim()?.takeIf { it.isNotEmpty() }
+            ?: current.accountSummary.accountHash.trim()
+        if (resolvedHash.isEmpty() ||
+            resolvedHash.equals("SHADOW_PAPER", ignoreCase = true) ||
+            resolvedHash.equals("SHADOW", ignoreCase = true)
+        ) {
+            return
+        }
+        val ledgerSummary = runCatching {
+            pmccLedgerRepository?.getLedgerSummarySnapshot(resolvedHash)
+        }.getOrNull() ?: return
+        if (current.accountSummary.accountHash == resolvedHash) {
+            liveSnapshotState.value = applyLedgerOverlay(current, ledgerSummary)
+        }
     }
 
     override suspend fun seedDemoPortfolio(): Result<Unit> = runCatching {
@@ -427,7 +461,6 @@ class PortfolioRepositoryImpl(
         accountHash: String,
         account: SecuritiesAccountDto,
         quotes: Map<String, QuoteEntryDto>,
-        olsBetas: Map<String, BetaEstimate> = emptyMap()
         olsBetas: Map<String, BetaEstimate> = emptyMap(),
         ledgerSummary: PmccLedgerSummary? = null
     ): PortfolioSnapshot {
@@ -494,7 +527,6 @@ class PortfolioRepositoryImpl(
             positions = positions,
             spySpot = spySpot,
             nowMs = nowMs,
-            isDemoSeeded = false
             isDemoSeeded = false,
             ledgerSummary = ledgerSummary
         )
@@ -904,7 +936,6 @@ class PortfolioRepositoryImpl(
         positions: List<Position>,
         spySpot: Double,
         nowMs: Long,
-        isDemoSeeded: Boolean
         isDemoSeeded: Boolean,
         ledgerSummary: PmccLedgerSummary? = null
     ): PortfolioSnapshot {
@@ -1064,10 +1095,39 @@ class PortfolioRepositoryImpl(
             }
         }
 
+        val spotByUnderlying = buildMap<String, Double> {
+            groups.forEach { g ->
+                if (g.underlyingSpot.isFinite() && g.underlyingSpot > 0.0) {
+                    put(SchwabSymbolNormalizer.toDisplaySymbol(g.underlyingSymbol), g.underlyingSpot)
+                }
+            }
+            positions.forEach { pos ->
+                val key = SchwabSymbolNormalizer.toDisplaySymbol(pos.underlyingSymbol)
+                if (!containsKey(key)) {
+                    val spot = pos.underlyingSpot?.takeIf { it.isFinite() && it > 0.0 }
+                        ?: if (pos.category == AssetCategory.EQUITY) {
+                            pos.markPrice.toDouble().takeIf { it.isFinite() && it > 0.0 }
+                        } else {
+                            null
+                        }
+                    if (spot != null) put(key, spot)
+                }
+            }
+        }
+        val dividendYieldByUnderlying = buildMap<String, Double> {
+            positions.forEach { pos ->
+                val div = pos.divYield?.takeIf { it.isFinite() && it >= 0.0 } ?: return@forEach
+                val key = SchwabSymbolNormalizer.toDisplaySymbol(pos.underlyingSymbol)
+                if (!containsKey(key)) put(key, div)
+            }
+        }
+
         val pmccReport = if (positions.isNotEmpty()) {
             validatePmccStructureUseCase?.validatePortfolio(
                 positions = positions,
-                rollCreditsByLongSymbol = ledgerSummary?.closedRollCreditsByLongSymbol?.takeIf { it.isNotEmpty() }
+                rollCreditsByLongSymbol = ledgerSummary?.closedRollCreditsByLongSymbol?.takeIf { it.isNotEmpty() },
+                spotByUnderlying = spotByUnderlying,
+                dividendYieldByUnderlying = dividendYieldByUnderlying
             )
         } else {
             null
@@ -1106,7 +1166,74 @@ class PortfolioRepositoryImpl(
             portfolioAnomalies = portfolioAnomalies,
             stressSummary = stressSummary,
             pmccReport = pmccReport,
+            closedRollCreditsByLongSymbol = ledgerSummary?.closedRollCreditsByLongSymbol.orEmpty(),
             isDemoSeeded = isDemoSeeded
+        )
+    }
+
+    private fun applyLedgerOverlay(
+        snapshot: PortfolioSnapshot,
+        ledgerSummary: PmccLedgerSummary
+    ): PortfolioSnapshot {
+        val baseAnomalies = snapshot.portfolioAnomalies.filterNot {
+            it.type == PortfolioAnomalyType.TX_SYNC_EMPTY_ANOMALY ||
+                it.type == PortfolioAnomalyType.LEAPS_OPEN_PREDATES_API_HISTORY
+        }.toMutableList()
+        if (ledgerSummary.lastStatus == PmccLedgerRepositoryImpl.STATUS_EMPTY_ANOMALY) {
+            baseAnomalies += PortfolioAnomaly(
+                type = PortfolioAnomalyType.TX_SYNC_EMPTY_ANOMALY,
+                symbol = null,
+                message = "Transaction sync returned 0 fills while options are held; open leg cost preserved."
+            )
+        }
+        ledgerSummary.seededPreHistorySymbols.sorted().forEach { sym ->
+            baseAnomalies += PortfolioAnomaly(
+                type = PortfolioAnomalyType.LEAPS_OPEN_PREDATES_API_HISTORY,
+                symbol = sym,
+                message = "$sym LEAPS open predates Schwab transaction history (POSITION_SEED)."
+            )
+        }
+        val rollCredits = ledgerSummary.closedRollCreditsByLongSymbol.takeIf { it.isNotEmpty() }
+        val spotByUnderlying = buildMap<String, Double> {
+            snapshot.groups.forEach { g ->
+                if (g.underlyingSpot.isFinite() && g.underlyingSpot > 0.0) {
+                    put(SchwabSymbolNormalizer.toDisplaySymbol(g.underlyingSymbol), g.underlyingSpot)
+                }
+            }
+            snapshot.positions.forEach { pos ->
+                val key = SchwabSymbolNormalizer.toDisplaySymbol(pos.underlyingSymbol)
+                if (!containsKey(key)) {
+                    val spot = pos.underlyingSpot?.takeIf { it.isFinite() && it > 0.0 }
+                        ?: if (pos.category == AssetCategory.EQUITY) {
+                            pos.markPrice.toDouble().takeIf { it.isFinite() && it > 0.0 }
+                        } else {
+                            null
+                        }
+                    if (spot != null) put(key, spot)
+                }
+            }
+        }
+        val dividendYieldByUnderlying = buildMap<String, Double> {
+            snapshot.positions.forEach { pos ->
+                val div = pos.divYield?.takeIf { it.isFinite() && it >= 0.0 } ?: return@forEach
+                val key = SchwabSymbolNormalizer.toDisplaySymbol(pos.underlyingSymbol)
+                if (!containsKey(key)) put(key, div)
+            }
+        }
+        val updatedPmccReport = if (snapshot.positions.isNotEmpty()) {
+            validatePmccStructureUseCase?.validatePortfolio(
+                positions = snapshot.positions,
+                rollCreditsByLongSymbol = rollCredits,
+                spotByUnderlying = spotByUnderlying,
+                dividendYieldByUnderlying = dividendYieldByUnderlying
+            )
+        } else {
+            null
+        }
+        return snapshot.copy(
+            portfolioAnomalies = baseAnomalies,
+            pmccReport = updatedPmccReport,
+            closedRollCreditsByLongSymbol = ledgerSummary.closedRollCreditsByLongSymbol
         )
     }
 

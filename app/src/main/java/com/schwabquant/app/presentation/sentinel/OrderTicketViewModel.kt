@@ -28,6 +28,7 @@ import com.schwabquant.app.domain.repository.PortfolioRepository
 import com.schwabquant.app.domain.usecase.EvaluatePreTradeRisksUseCase
 import com.schwabquant.app.domain.usecase.MidPriceWalkUpController
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -90,13 +91,20 @@ class OrderTicketViewModel @Inject constructor(
 
     private val editState = MutableStateFlow(OrderTicketUiState())
     private var currentActiveDraftMeta: OrderDraft? = null
+    private var quoteRefreshJob: Job? = null
     private var draftRevision: Long = 0L
+    private var pendingReviewDraft: OrderDraft? = null
+    private var pendingReviewRevision: Long = -1L
+    private var pendingReviewExecutionMode: ExecutionMode? = null
     private var lastReviewedDraft: OrderDraft? = null
     private var lastReviewedRevision: Long = -1L
     private var lastReviewedExecutionMode: ExecutionMode? = null
 
     private fun invalidateReviewedDraft() {
         draftRevision++
+        pendingReviewDraft = null
+        pendingReviewRevision = -1L
+        pendingReviewExecutionMode = null
         lastReviewedDraft = null
         lastReviewedRevision = -1L
         lastReviewedExecutionMode = null
@@ -122,6 +130,9 @@ class OrderTicketViewModel @Inject constructor(
             var previousMode: ExecutionMode? = null
             preferences.executionMode.collect { mode ->
                 if (previousMode != null && previousMode != mode) {
+                    quoteRefreshJob?.cancel()
+                    quoteRefreshJob = null
+                    walkUpController.cancelWalkUp()
                     invalidateReviewedDraft()
                     editState.update {
                         it.copy(
@@ -155,6 +166,8 @@ class OrderTicketViewModel @Inject constructor(
     }
 
     private fun hydrateFromDraft(draft: OrderDraft) {
+        quoteRefreshJob?.cancel()
+        quoteRefreshJob = null
         invalidateReviewedDraft()
         currentActiveDraftMeta = draft
         val baseQty = draft.legs.minOfOrNull { it.quantity }?.coerceAtLeast(1) ?: 1
@@ -218,22 +231,44 @@ class OrderTicketViewModel @Inject constructor(
     }
 
     private fun refreshQuoteContext(underlying: String, legs: List<OrderLeg>) {
+        quoteRefreshJob?.cancel()
+        quoteRefreshJob = null
         if (!credentialVault.getAccessToken().isNullOrBlank()) {
-            viewModelScope.launch {
-                val symbols = (listOf(underlying) + legs.map { it.symbol }).distinct()
+            val startRevision = draftRevision
+            val startSymbol = underlying.trim().uppercase()
+            val startLegKeys = legs.map { Triple(it.symbol, it.category, it.side) }
+            quoteRefreshJob = viewModelScope.launch {
+                val symbols = (listOf(startSymbol) + legs.map { it.symbol }).distinct()
                 marketDataRepository.getQuotes(symbols, forceRefresh = false).onSuccess { map ->
-                    if (legs.size == 1) {
-                        val q = map[legs.first().symbol]?.quote ?: map[underlying]?.quote
+                    val snap = editState.value
+                    val currentLegKeys = snap.legs.map { Triple(it.symbol, it.category, it.side) }
+                    if (draftRevision != startRevision ||
+                        snap.underlyingSymbol.trim().uppercase() != startSymbol ||
+                        currentLegKeys != startLegKeys
+                    ) {
+                        return@onSuccess
+                    }
+                    if (snap.legs.size == 1) {
+                        val q = map[snap.legs.first().symbol]?.quote ?: map[startSymbol]?.quote
                         val bid = q?.bidPrice?.takeIf { it > 0.0 }
                         val ask = q?.askPrice?.takeIf { it > 0.0 }
                         val mid = q?.mark?.takeIf { it > 0.0 }
                             ?: if (bid != null && ask != null) (bid + ask) * 0.5 else q?.lastPrice
                         if (bid != null || mid != null || ask != null) {
-                            editState.value = editState.value.copy(
-                                quoteBid = bid ?: editState.value.quoteBid,
-                                quoteMid = mid ?: editState.value.quoteMid,
-                                quoteAsk = ask ?: editState.value.quoteAsk
-                            )
+                            val midChanged = mid != null && mid != snap.quoteMid
+                            if (midChanged) {
+                                invalidateReviewedDraft()
+                            }
+                            editState.update { current ->
+                                current.copy(
+                                    quoteBid = bid ?: current.quoteBid,
+                                    quoteMid = mid ?: current.quoteMid,
+                                    quoteAsk = ask ?: current.quoteAsk,
+                                    pendingRiskAssessment = if (midChanged) null else current.pendingRiskAssessment,
+                                    overriddenRiskCodes = if (midChanged) emptyList() else current.overriddenRiskCodes,
+                                    readyForBiometricSwipe = if (midChanged) false else current.readyForBiometricSwipe
+                                )
+                            }
                         }
                     }
                 }
@@ -678,45 +713,95 @@ class OrderTicketViewModel @Inject constructor(
                 }
                 return@launch
             }
-            lastReviewedDraft = draft
-            lastReviewedRevision = revisionAtStart
-            lastReviewedExecutionMode = modeAtStart
             if (assessment.hasWarnings) {
-                editState.value = editState.value.copy(
-                    pendingRiskAssessment = assessment,
-                    readyForBiometricSwipe = false
-                )
+                lastReviewedDraft = null
+                lastReviewedRevision = -1L
+                lastReviewedExecutionMode = null
+                pendingReviewDraft = draft
+                pendingReviewRevision = revisionAtStart
+                pendingReviewExecutionMode = modeAtStart
+                editState.update {
+                    it.copy(
+                        pendingRiskAssessment = assessment,
+                        overriddenRiskCodes = emptyList(),
+                        readyForBiometricSwipe = false
+                    )
+                }
             } else {
-                editState.value = editState.value.copy(
-                    pendingRiskAssessment = null,
-                    overriddenRiskCodes = emptyList(),
-                    readyForBiometricSwipe = true
-                )
+                pendingReviewDraft = null
+                pendingReviewRevision = -1L
+                pendingReviewExecutionMode = null
+                lastReviewedDraft = draft
+                lastReviewedRevision = revisionAtStart
+                lastReviewedExecutionMode = modeAtStart
+                editState.update {
+                    it.copy(
+                        pendingRiskAssessment = null,
+                        overriddenRiskCodes = emptyList(),
+                        readyForBiometricSwipe = true
+                    )
+                }
             }
         }
     }
 
     fun dismissRiskDialog() {
-        editState.value = editState.value.copy(pendingRiskAssessment = null)
+        pendingReviewDraft = null
+        pendingReviewRevision = -1L
+        pendingReviewExecutionMode = null
+        lastReviewedDraft = null
+        lastReviewedRevision = -1L
+        lastReviewedExecutionMode = null
+        editState.update {
+            it.copy(
+                pendingRiskAssessment = null,
+                overriddenRiskCodes = emptyList(),
+                readyForBiometricSwipe = false
+            )
+        }
     }
 
     fun acknowledgeRisksAndContinue() {
         val currentForm = editState.value
-        if (draftRevision != lastReviewedRevision || lastReviewedDraft == null || lastReviewedExecutionMode == null) {
-            editState.value = currentForm.copy(
-                pendingRiskAssessment = null,
-                overriddenRiskCodes = emptyList(),
-                readyForBiometricSwipe = false,
-                globalMessage = "Order ticket changed after review; tap Review & Submit again."
-            )
+        val pendingAssessment = currentForm.pendingRiskAssessment
+        val pendingDraft = pendingReviewDraft
+        val pendingMode = pendingReviewExecutionMode
+        val pendingRevision = pendingReviewRevision
+        if (pendingAssessment == null ||
+            pendingDraft == null ||
+            pendingMode == null ||
+            draftRevision != pendingRevision
+        ) {
+            pendingReviewDraft = null
+            pendingReviewRevision = -1L
+            pendingReviewExecutionMode = null
+            lastReviewedDraft = null
+            lastReviewedRevision = -1L
+            lastReviewedExecutionMode = null
+            editState.update {
+                it.copy(
+                    pendingRiskAssessment = null,
+                    overriddenRiskCodes = emptyList(),
+                    readyForBiometricSwipe = false,
+                    globalMessage = "Order ticket changed after review; tap Review & Submit again."
+                )
+            }
             return
         }
-        val codes = currentForm.pendingRiskAssessment?.overriddenCodes.orEmpty()
-        editState.value = currentForm.copy(
-            pendingRiskAssessment = null,
-            overriddenRiskCodes = codes,
-            readyForBiometricSwipe = true
-        )
+        lastReviewedDraft = pendingDraft
+        lastReviewedRevision = pendingRevision
+        lastReviewedExecutionMode = pendingMode
+        pendingReviewDraft = null
+        pendingReviewRevision = -1L
+        pendingReviewExecutionMode = null
+        val codes = pendingAssessment.overriddenCodes
+        editState.update {
+            it.copy(
+                pendingRiskAssessment = null,
+                overriddenRiskCodes = codes,
+                readyForBiometricSwipe = true
+            )
+        }
     }
 
     fun onBiometricSwipeCompleted(activity: FragmentActivity?) {
@@ -726,14 +811,21 @@ class OrderTicketViewModel @Inject constructor(
         val expectedRevision = lastReviewedRevision
         val reviewedDraft = lastReviewedDraft
         val reviewedMode = lastReviewedExecutionMode
-        if (reviewedDraft == null || reviewedMode == null || draftRevision != expectedRevision) {
-            editState.value = current.copy(
-                pendingRiskAssessment = null,
-                overriddenRiskCodes = emptyList(),
-                readyForBiometricSwipe = false,
-                swipeResetCounter = current.swipeResetCounter + 1,
-                globalMessage = "Order ticket modified after risk review; tap Review & Submit again."
-            )
+        if (!current.readyForBiometricSwipe ||
+            current.pendingRiskAssessment != null ||
+            reviewedDraft == null ||
+            reviewedMode == null ||
+            draftRevision != expectedRevision
+        ) {
+            editState.update {
+                it.copy(
+                    pendingRiskAssessment = null,
+                    overriddenRiskCodes = emptyList(),
+                    readyForBiometricSwipe = false,
+                    swipeResetCounter = it.swipeResetCounter + 1,
+                    globalMessage = "Order ticket modified or risks unacknowledged; tap Review & Submit again."
+                )
+            }
             return
         }
 
@@ -916,15 +1008,21 @@ class OrderTicketViewModel @Inject constructor(
                     onTerminalEvent = { msg ->
                         viewModelScope.launch {
                             if (!isLive) portfolioRepository.refreshShadowPortfolio()
-                            editState.value = editState.value.copy(globalMessage = msg)
+                            editState.update { it.copy(globalMessage = msg) }
                         }
                     }
                 )
-                editState.value = editState.value.copy(
-                    isSubmitting = false,
-                    swipeResetCounter = editState.value.swipeResetCounter + 1,
-                    globalMessage = "Mid-Price Walk-Up armed ($${validatedLimit} -> ceiling $$ceiling)."
-                )
+                invalidateReviewedDraft()
+                editState.update {
+                    it.copy(
+                        isSubmitting = false,
+                        pendingRiskAssessment = null,
+                        overriddenRiskCodes = emptyList(),
+                        readyForBiometricSwipe = false,
+                        swipeResetCounter = it.swipeResetCounter + 1,
+                        globalMessage = "Mid-Price Walk-Up armed ($${validatedLimit} -> ceiling $$ceiling)."
+                    )
+                }
                 return@launch
             }
 
@@ -964,15 +1062,21 @@ class OrderTicketViewModel @Inject constructor(
     }
 
     fun dismissSheet() {
+        quoteRefreshJob?.cancel()
+        quoteRefreshJob = null
+        walkUpController.cancelWalkUp()
         invalidateReviewedDraft()
         stagedOrderHolder.clear()
-        editState.value = editState.value.copy(
-            isVisible = false,
-            replacePriorOrderId = null,
-            isEscalatedReprice = false,
-            pendingRiskAssessment = null,
-            readyForBiometricSwipe = false
-        )
+        editState.update {
+            it.copy(
+                isVisible = false,
+                replacePriorOrderId = null,
+                isEscalatedReprice = false,
+                pendingRiskAssessment = null,
+                overriddenRiskCodes = emptyList(),
+                readyForBiometricSwipe = false
+            )
+        }
     }
 
     private fun validateOrderPrices(form: OrderTicketUiState): String? {

@@ -13,6 +13,7 @@ import com.schwabquant.app.domain.model.OrderStrategyCategory
 import com.schwabquant.app.domain.model.OrderTicket
 import com.schwabquant.app.domain.model.OrderType
 import com.schwabquant.app.domain.model.PmccBasisMode
+import com.schwabquant.app.domain.model.PmccExitAssumption
 import com.schwabquant.app.domain.model.PmccOptionLeg
 import com.schwabquant.app.domain.model.PmccValidatorConfig
 import com.schwabquant.app.domain.model.ShortCallDeltaPreset
@@ -53,9 +54,19 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
         config: ShortCallFilterConfig = ShortCallFilterConfig(),
         exDivDate: LocalDate? = null,
         upcomingDividendAmount: Double? = null,
-        validatorConfig: PmccValidatorConfig = PmccValidatorConfig()
+        validatorConfig: PmccValidatorConfig = PmccValidatorConfig(),
+        underlyingSpot: Double? = null,
+        dividendYield: Double = 0.0
     ): ShortCallEvaluationResult {
         val cleanUnderlying = SchwabSymbolNormalizer.toDisplaySymbol(leapsLeg.underlying)
+        val effectiveValidatorConfig = validatorConfig.copy(exitAssumption = config.exitAssumption)
+        val spotByUnderlying = underlyingSpot
+            ?.takeIf { it.isFinite() && it > 0.0 }
+            ?.let { mapOf(cleanUnderlying to it) }
+            .orEmpty()
+        val sanitizedDivYield = dividendYield.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0
+        val dividendYieldByUnderlying = mapOf(cleanUnderlying to sanitizedDivYield)
+
         val leapsDeltaAbs = abs(leapsLeg.delta)
         val operatingMode = if (leapsDeltaAbs < RECOVERY_LEAPS_DELTA_THRESHOLD) {
             ShortCallOperatingMode.RECOVERY_MODE
@@ -86,12 +97,51 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
             PmccBasisMode.OPEN_LEG_COST
         }
         val effectiveLeapsDebit = leapsLeg.avgCost - closedCredits
-        val minSafeStrikeAtZeroCredit = leapsLeg.strike + max(0.0, effectiveLeapsDebit)
+        val openShortClosePnlPerShare = currentShortLeg?.let { it.avgCost - it.mark }
+        val postCloseEffectiveDebit = if (openShortClosePnlPerShare != null) {
+            effectiveLeapsDebit - openShortClosePnlPerShare
+        } else {
+            effectiveLeapsDebit
+        }
+        val basisForRollAndHeader = postCloseEffectiveDebit
+
+        val rawCalls = chainCalls.filter { it.isCall }
+        val presetDtes = rawCalls
+            .map { it.dte }
+            .filter { it in config.dtePreset.minDte..config.dtePreset.maxDte }
+            .sorted()
+        val representativeShortDte = if (presetDtes.isNotEmpty()) {
+            presetDtes[presetDtes.size / 2]
+        } else {
+            (config.dtePreset.minDte + config.dtePreset.maxDte) / 2
+        }
 
         val normalizedLeaps = leapsLeg.copy(
             underlying = cleanUnderlying,
             quantity = 1.0
         )
+
+        val minSafeParityStrikeAtZeroCredit = leapsLeg.strike + max(0.0, basisForRollAndHeader)
+        val minSafeUnwindStrikeAtZeroCredit = validatePmccStructureUseCase.solveMinSafeUnwindStrikeAtZeroCredit(
+            leapsLeg = normalizedLeaps,
+            effectiveLeapsDebit = basisForRollAndHeader,
+            representativeShortDte = representativeShortDte,
+            underlyingSpot = underlyingSpot,
+            config = effectiveValidatorConfig,
+            dividendYield = sanitizedDivYield
+        )
+        val unwindIvUsed = validatePmccStructureUseCase.resolveUnwindStressedIv(
+            leapsLeg = normalizedLeaps,
+            underlyingSpot = underlyingSpot,
+            config = effectiveValidatorConfig,
+            dividendYield = sanitizedDivYield
+        )
+        val activeMinSafeStrike = if (config.exitAssumption == PmccExitAssumption.STC_UNWIND) {
+            minSafeUnwindStrikeAtZeroCredit
+        } else {
+            minSafeParityStrikeAtZeroCredit
+        }
+
         val existingPair = currentShortLeg?.let { cur ->
             val normalizedCur = cur.copy(
                 underlying = cleanUnderlying,
@@ -104,11 +154,12 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
                 } else {
                     null
                 },
-                config = validatorConfig
+                config = effectiveValidatorConfig,
+                spotByUnderlying = spotByUnderlying,
+                dividendYieldByUnderlying = dividendYieldByUnderlying
             ).pairs.firstOrNull()
         }
 
-        val rawCalls = chainCalls.filter { it.isCall }
         val normalizedCurrentShort = currentShortLeg?.symbol
             ?.replace(" ", "")
             ?.uppercase()
@@ -167,7 +218,8 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
                 mark = call.mid,
                 delta = callDelta,
                 isCall = true,
-                expirationIsoDate = call.expirationDate.toString()
+                expirationIsoDate = call.expirationDate.toString(),
+                iv = call.iv.takeIf { it.isFinite() && it > 0.0 }
             )
 
             val netRollCredit = currentShortLeg?.let { call.mid - it.mark }
@@ -179,14 +231,18 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
                     } else {
                         null
                     },
-                    config = validatorConfig
+                    config = effectiveValidatorConfig,
+                    spotByUnderlying = spotByUnderlying,
+                    dividendYieldByUnderlying = dividendYieldByUnderlying
                 )
             } else {
                 validatePmccStructureUseCase.validateCandidateRoll(
                     existingPair = existingPair,
                     newShortLeg = shortLeg,
                     netRollCredit = netRollCredit ?: 0.0,
-                    config = validatorConfig
+                    config = effectiveValidatorConfig,
+                    spotByUnderlying = spotByUnderlying,
+                    dividendYieldByUnderlying = dividendYieldByUnderlying
                 )
             }
 
@@ -196,14 +252,20 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
                 continue
             }
 
+            val primaryBuffer = if (config.exitAssumption == PmccExitAssumption.STC_UNWIND) {
+                pair.unwindBufferAtShortStrike ?: pair.widthBufferBasis
+            } else {
+                pair.widthBufferBasis
+            }
+
             if (config.strictBasisSafeOnly &&
-                (pair.widthBufferBasis < -EPSILON || call.strike <= leapsLeg.strike + EPSILON)
+                (primaryBuffer < -EPSILON || call.strike <= leapsLeg.strike + EPSILON)
             ) {
                 filteredOutCount++
                 continue
             }
 
-            val annualizedRocPct = (call.mid / max(effectiveLeapsDebit, 0.01)) *
+            val annualizedRocPct = (call.mid / max(basisForRollAndHeader, 0.01)) *
                 (365.0 / max(call.dte, 1)) * 100.0
             val extrinsicRatio = (call.extrinsicValue / max(call.mid, 0.01)).coerceIn(0.0, 1.0)
 
@@ -219,6 +281,8 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
                 leapsStrike = leapsLeg.strike,
                 netDebitBasisAfterCredit = pair.netDebitBasis,
                 widthBufferBasis = pair.widthBufferBasis,
+                unwindBufferAtShortStrike = pair.unwindBufferAtShortStrike,
+                unwindBufferAtOvershoot = pair.unwindBufferAtOvershoot,
                 netPairDelta = pair.netDelta,
                 annualizedRocPct = annualizedRocPct,
                 extrinsicRatio = extrinsicRatio,
@@ -229,12 +293,12 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
                 targetDelta = targetDelta,
                 maxSpreadPct = config.maxSpreadPct,
                 exDivAssignmentRisk = exDivAssignmentRisk,
-                validatorConfig = validatorConfig
+                validatorConfig = effectiveValidatorConfig
             )
 
             val isNetCreditRoll = netRollCredit?.let { it >= -EPSILON } ?: true
-            val cyclesToRecoverBasis = if (call.mid > 0.0 && effectiveLeapsDebit > 0.0) {
-                ceil(effectiveLeapsDebit / call.mid).toInt()
+            val cyclesToRecoverBasis = if (call.mid > 0.0 && basisForRollAndHeader > 0.0) {
+                ceil(basisForRollAndHeader / call.mid).toInt()
             } else {
                 null
             }
@@ -242,7 +306,8 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
             val rationaleTags = buildRationaleTags(
                 operatingMode = operatingMode,
                 passesAllPmccGates = pair.passed,
-                widthBufferBasis = pair.widthBufferBasis,
+                primaryBuffer = primaryBuffer,
+                exitAssumption = config.exitAssumption,
                 spreadPct = spreadPct,
                 dte = call.dte,
                 exDivAssignmentRisk = exDivAssignmentRisk,
@@ -282,14 +347,25 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
                 passesAllPmccGates = pair.passed,
                 pmccFindings = pair.findings,
                 exDivAssignmentRisk = exDivAssignmentRisk,
-                rationaleTags = rationaleTags
+                rationaleTags = rationaleTags,
+                projectedLeapsExitValueAtShortStrike = pair.projectedLeapsExitValueAtShortStrike,
+                projectedLeapsExtrinsicAtShortStrike = pair.projectedLeapsExtrinsicAtShortStrike,
+                unwindBufferAtShortStrike = pair.unwindBufferAtShortStrike,
+                unwindBufferAtOvershoot = pair.unwindBufferAtOvershoot,
+                parityWidthBufferBasis = pair.widthBufferBasis
             )
         }
 
         val topCandidates = scoredCandidates
             .sortedWith(
                 compareByDescending<OptimalShortCallCandidate> { it.compositeScore }
-                    .thenByDescending { it.widthBufferBasis }
+                    .thenByDescending { cand ->
+                        if (config.exitAssumption == PmccExitAssumption.STC_UNWIND) {
+                            cand.unwindBufferAtShortStrike ?: cand.widthBufferBasis
+                        } else {
+                            cand.widthBufferBasis
+                        }
+                    }
                     .thenBy { it.spreadPct }
                     .thenBy { it.strike }
             )
@@ -302,10 +378,16 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
             basisMode = basisMode,
             effectiveLeapsDebit = effectiveLeapsDebit,
             operatingMode = operatingMode,
-            minSafeStrikeAtZeroCredit = minSafeStrikeAtZeroCredit,
+            minSafeStrikeAtZeroCredit = activeMinSafeStrike,
             candidates = topCandidates,
             filteredOutCount = filteredOutCount,
-            recoveryGuidance = recoveryGuidance
+            recoveryGuidance = recoveryGuidance,
+            exitAssumption = config.exitAssumption,
+            minSafeUnwindStrikeAtZeroCredit = minSafeUnwindStrikeAtZeroCredit,
+            minSafeParityStrikeAtZeroCredit = minSafeParityStrikeAtZeroCredit,
+            unwindIvUsed = unwindIvUsed,
+            openShortClosePnlPerShare = openShortClosePnlPerShare,
+            postCloseEffectiveDebit = postCloseEffectiveDebit
         )
     }
 
@@ -483,6 +565,8 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
         leapsStrike: Double,
         netDebitBasisAfterCredit: Double,
         widthBufferBasis: Double,
+        unwindBufferAtShortStrike: Double?,
+        unwindBufferAtOvershoot: Double?,
         netPairDelta: Double,
         annualizedRocPct: Double,
         extrinsicRatio: Double,
@@ -501,11 +585,23 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
             validatorConfig.thinBufferPct * max(netDebitBasisAfterCredit, 0.0)
         )
         val isDiagonal = call.strike > leapsStrike + EPSILON
-        val structuralScore = when {
-            isDiagonal && widthBufferBasis >= minSafeBuffer -> 35.0
-            isDiagonal && widthBufferBasis >= -EPSILON -> 24.0
-            !isDiagonal -> 5.0
-            else -> (10.0 - min(5.0, abs(widthBufferBasis) * 0.25)).coerceIn(5.0, 10.0)
+        val structuralScore = if (validatorConfig.exitAssumption == PmccExitAssumption.STC_UNWIND) {
+            val unwindBuf = unwindBufferAtShortStrike ?: widthBufferBasis
+            val overshootBuf = unwindBufferAtOvershoot ?: unwindBuf
+            when {
+                !isDiagonal || unwindBuf < -EPSILON -> 8.0
+                unwindBuf >= minSafeBuffer && overshootBuf >= -EPSILON && widthBufferBasis >= -EPSILON -> 35.0
+                unwindBuf >= minSafeBuffer && overshootBuf >= -EPSILON -> 31.0
+                unwindBuf >= -EPSILON -> 24.0
+                else -> 8.0
+            }
+        } else {
+            when {
+                isDiagonal && widthBufferBasis >= minSafeBuffer -> 35.0
+                isDiagonal && widthBufferBasis >= -EPSILON -> 24.0
+                !isDiagonal -> 5.0
+                else -> (10.0 - min(5.0, abs(widthBufferBasis) * 0.25)).coerceIn(5.0, 10.0)
+            }
         }
 
         // 2. Annualized ROC & Extrinsic Efficiency (25 pts)
@@ -547,17 +643,22 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
     private fun buildRationaleTags(
         operatingMode: ShortCallOperatingMode,
         passesAllPmccGates: Boolean,
-        widthBufferBasis: Double,
+        primaryBuffer: Double,
+        exitAssumption: PmccExitAssumption,
         spreadPct: Double,
         dte: Int,
         exDivAssignmentRisk: Boolean,
         hasCurrentShort: Boolean,
         isNetCreditRoll: Boolean
     ): List<String> {
-        val tags = ArrayList<String>(6)
+        val tags = ArrayList<String>(7)
         tags += if (operatingMode == ShortCallOperatingMode.RECOVERY_MODE) "RECOVERY" else "STANDARD"
         tags += if (passesAllPmccGates) "PMCC_PASS" else "PMCC_FLAGGED"
-        tags += if (widthBufferBasis >= -EPSILON) "BASIS_SAFE" else "WIDTH_BREACH"
+        tags += when {
+            primaryBuffer >= -EPSILON -> "BASIS_SAFE"
+            exitAssumption == PmccExitAssumption.STC_UNWIND -> "UNWIND_BREACH"
+            else -> "WIDTH_BREACH"
+        }
         if (spreadPct <= 2.0) tags += "TIGHT_SPREAD"
         if (dte in 28..38) tags += "DTE_SWEET_SPOT"
         if (exDivAssignmentRisk) tags += "EX_DIV_RISK"

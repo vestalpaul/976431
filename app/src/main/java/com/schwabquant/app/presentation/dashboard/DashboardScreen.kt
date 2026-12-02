@@ -75,6 +75,7 @@ import com.schwabquant.app.domain.model.AssetCategory
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.PmccBasisMode
 import com.schwabquant.app.domain.model.PmccLedgerSummary
+import com.schwabquant.app.domain.model.PmccOptionLeg
 import com.schwabquant.app.domain.model.PmccPair
 import com.schwabquant.app.domain.model.PmccSeverity
 import com.schwabquant.app.domain.model.PmccValidationReport
@@ -214,7 +215,7 @@ fun DashboardScreen(
                     // 4A. 5-Gate PMCC Structure Health Card
                     val pmccReport = state.pmccReport
                     if (pmccReport != null &&
-                        (pmccReport.pairs.isNotEmpty() || pmccReport.uncoveredShortCalls.isNotEmpty())
+                        (pmccReport.pairs.isNotEmpty() || pmccReport.uncoveredShortCalls.isNotEmpty() || pmccReport.unhedgedLeaps.isNotEmpty())
                     ) {
                         item {
                             PmccStructureHealthCard(
@@ -223,10 +224,10 @@ fun DashboardScreen(
                                 isLiveMode = state.executionMode == ExecutionMode.LIVE,
                                 isSyncingRolls = state.isSyncingRolls,
                                 expanded = pmccHealthExpanded,
-                                onToggleExpand = { pmccHealthExpanded = !pmccHealthExpanded }
                                 onToggleExpand = { pmccHealthExpanded = !pmccHealthExpanded },
                                 onSyncRolls = viewModel::syncPmccRolls,
-                                onOpenRollLedger = { showRollLedgerSheet = true }
+                                onOpenRollLedger = { showRollLedgerSheet = true },
+                                onOpenShortCallFinder = viewModel::openOptimalShortCallFinder
                             )
                         }
                     }
@@ -234,8 +235,17 @@ fun DashboardScreen(
                     // 4B. Portfolio Advisor Diagnostic Feed (One-Tap Actionable Cards)
                     if (state.adviceCards.isNotEmpty()) {
                         item {
+                            val adviceStagingBlockedReason = if (
+                                state.executionMode == ExecutionMode.LIVE &&
+                                state.selectedSource == PortfolioDataSource.SHADOW_PAPER_LEDGER
+                            ) {
+                                "Switch to Live Read-Only or Shadow Mode to stage"
+                            } else {
+                                null
+                            }
                             AdvisorFeedSection(
                                 cards = state.adviceCards,
+                                stagingBlockedReason = adviceStagingBlockedReason,
                                 onStageAdviceOrder = viewModel::stageAdviceOrder
                             )
                         }
@@ -353,6 +363,22 @@ fun DashboardScreen(
             onDismiss = { showRollLedgerSheet = false }
         )
     }
+
+    state.shortCallFinderState?.let { finderState ->
+        OptimalShortCallModalSheet(
+            state = finderState,
+            onUpdateFilter = viewModel::updateShortCallFilter,
+            onRetry = {
+                viewModel.openOptimalShortCallFinder(
+                    finderState.leapsLeg,
+                    finderState.currentShortLeg
+                )
+            },
+            onStageCandidate = viewModel::stageOptimalShortCall,
+            onCopyAiPacket = viewModel::copyShortCallAiPacket,
+            onDismiss = viewModel::dismissOptimalShortCallFinder
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -442,6 +468,7 @@ private fun SourceToggleHeader(
 @Composable
 private fun AdvisorFeedSection(
     cards: List<PortfolioAdviceCard>,
+    stagingBlockedReason: String?,
     onStageAdviceOrder: (com.schwabquant.app.domain.model.OrderDraft) -> Unit
 ) {
     val colors = SchwabQuantTheme.colors
@@ -499,9 +526,17 @@ private fun AdvisorFeedSection(
                     if (!actionLabel.isNullOrBlank() && draft != null) {
                         Button(
                             onClick = { onStageAdviceOrder(draft) },
+                            enabled = stagingBlockedReason == null,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(actionLabel)
+                        }
+                        if (stagingBlockedReason != null) {
+                            Text(
+                                text = stagingBlockedReason,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -815,10 +850,10 @@ private fun PmccStructureHealthCard(
     isLiveMode: Boolean,
     isSyncingRolls: Boolean,
     expanded: Boolean,
-    onToggleExpand: () -> Unit
     onToggleExpand: () -> Unit,
     onSyncRolls: () -> Unit,
-    onOpenRollLedger: () -> Unit
+    onOpenRollLedger: () -> Unit,
+    onOpenShortCallFinder: (PmccOptionLeg, PmccOptionLeg?) -> Unit
 ) {
     val activeFindings = report.findings.filter { it.severity != PmccSeverity.INFO }
     val statusColor = when {
@@ -885,7 +920,32 @@ private fun PmccStructureHealthCard(
                     )
                 }
                 report.pairs.forEach { pair ->
-                    PmccPairSummaryRow(pair)
+                    PmccPairSummaryRow(
+                        pair = pair,
+                        onRollPair = { onOpenShortCallFinder(pair.longLeg, pair.shortLeg) }
+                    )
+                }
+                report.unhedgedLeaps.forEach { leaps ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Unhedged LEAPS: ${leaps.underlying} +C${fmt0(leaps.strike)} (${leaps.dte}D)",
+                            style = SchwabQuantTheme.numericTypography.tableCell,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = { onOpenShortCallFinder(leaps, null) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("Find Short", maxLines = 1, softWrap = false)
+                        }
+                    }
                 }
                 activeFindings.forEach { finding ->
                     val fColor = when (finding.severity) {
@@ -935,14 +995,22 @@ private fun PmccStructureHealthCard(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PmccPairSummaryRow(pair: PmccPair) {
-    val bufColor = if (pair.widthBufferBasis >= 0.0) {
+private fun PmccPairSummaryRow(
+    pair: PmccPair,
+    onRollPair: () -> Unit
+) {
+    val primaryUnwind = pair.unwindBufferAtShortStrike ?: pair.widthBufferBasis
+    val bufColor = if (primaryUnwind >= 0.0) {
         SchwabQuantTheme.colors.profit
     } else {
         SchwabQuantTheme.colors.loss
     }
-    val bufSign = if (pair.widthBufferBasis >= 0.0) "+" else "-"
-    val markSign = if (pair.widthBufferMark >= 0.0) "+" else "-"
+    val unwindSign = if (primaryUnwind >= 0.0) "+" else "-"
+    val paritySign = if (pair.widthBufferBasis >= 0.0) "+" else "-"
+    val gapText = pair.unwindBufferAtOvershoot?.let { gap ->
+        val gSign = if (gap >= 0.0) "+" else "-"
+        "${gSign}$${fmt2(abs(gap))}"
+    } ?: "N/A"
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -951,15 +1019,29 @@ private fun PmccPairSummaryRow(pair: PmccPair) {
         ) {
             Text(
                 text = "${pair.contracts}x ${pair.underlying} +C${fmt0(pair.longLeg.strike)}/-C${fmt0(pair.shortLeg.strike)}",
-                style = SchwabQuantTheme.numericTypography.greekValue
-            )
-            Text(
-                text = "Buf ${bufSign}$${fmt2(abs(pair.widthBufferBasis))}",
-                style = SchwabQuantTheme.numericTypography.badgeMono,
-                color = bufColor,
+                style = SchwabQuantTheme.numericTypography.greekValue,
                 maxLines = 1,
-                softWrap = false
+                softWrap = false,
+                modifier = Modifier.weight(1f)
             )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = "Unwind ${unwindSign}$${fmt2(abs(primaryUnwind))}",
+                    style = SchwabQuantTheme.numericTypography.badgeMono,
+                    color = bufColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                TextButton(
+                    onClick = onRollPair,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                ) {
+                    Text("Roll", maxLines = 1, softWrap = false)
+                }
+            }
         }
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -980,9 +1062,11 @@ private fun PmccPairSummaryRow(pair: PmccPair) {
             }
         }
         Text(
-            text = "W $${fmt2(pair.strikeWidth)} • Basis $${fmt2(pair.netDebitBasis)} • MarkBuf ${markSign}$${fmt2(abs(pair.widthBufferMark))} • NetΔ ${fmt2(pair.netDelta)}",
+            text = "W $${fmt2(pair.strikeWidth)} • Basis $${fmt2(pair.netDebitBasis)} • +15% Gap $gapText • Parity ${paritySign}$${fmt2(abs(pair.widthBufferBasis))}",
             style = SchwabQuantTheme.numericTypography.tableCell,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

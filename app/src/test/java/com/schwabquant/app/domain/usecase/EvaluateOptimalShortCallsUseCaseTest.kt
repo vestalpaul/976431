@@ -7,7 +7,10 @@ import com.schwabquant.app.domain.model.OrderSide
 import com.schwabquant.app.domain.model.OrderStrategyCategory
 import com.schwabquant.app.domain.model.OrderType
 import com.schwabquant.app.domain.model.PmccBasisMode
+import com.schwabquant.app.domain.model.PmccExitAssumption
 import com.schwabquant.app.domain.model.PmccOptionLeg
+import com.schwabquant.app.domain.model.ShortCallDeltaPreset
+import com.schwabquant.app.domain.model.ShortCallDtePreset
 import com.schwabquant.app.domain.model.ShortCallFilterConfig
 import com.schwabquant.app.domain.model.ShortCallOperatingMode
 import com.schwabquant.app.domain.model.TradingSession
@@ -183,8 +186,19 @@ class EvaluateOptimalShortCallsUseCaseTest {
         assertEquals(175.0, cand.strike, 1e-6)
         assertTrue(cand.strike >= leaps.strike)
         assertFalse(cand.passesAllPmccGates)
-        assertTrue(cand.pmccFindings.any { it.code == ValidatePmccStructureUseCase.CODE_WIDTH_TO_DEBIT_BREACH })
+        assertTrue(cand.pmccFindings.any { it.code == ValidatePmccStructureUseCase.CODE_UNWIND_BASIS_BREACH })
         assertTrue(cand.widthBufferBasis < 0.0)
+
+        val parityResult = useCase.evaluate(
+            leapsLeg = leaps,
+            chainCalls = chain,
+            config = ShortCallFilterConfig(exitAssumption = PmccExitAssumption.EXERCISE_AT_PARITY)
+        )
+        assertTrue(
+            parityResult.candidates.single().pmccFindings.any {
+                it.code == ValidatePmccStructureUseCase.CODE_WIDTH_TO_DEBIT_BREACH
+            }
+        )
     }
 
     @Test
@@ -528,6 +542,152 @@ class EvaluateOptimalShortCallsUseCaseTest {
                 accountHash = "SHADOW_PAPER"
             )
         }
+    }
+
+    @Test
+    fun `nvda165LeapsWith190ShortClearsStrictBasisSafeUnderStcUnwindAndFlipsUnderParity`() {
+        val leaps = PmccOptionLeg(
+            symbol = "NVDA  280121C00165000",
+            underlying = "NVDA",
+            strike = 165.0,
+            dte = 422,
+            quantity = 1.0,
+            avgCost = 37.63,
+            mark = 24.15,
+            delta = 0.78,
+            isCall = true,
+            expirationIsoDate = "2028-01-21"
+        )
+        val exp51 = LocalDate.of(2027, 1, 15)
+        val chain = listOf(
+            makeCall(
+                symbol = "NVDA  270115C00190000",
+                strike = 190.0,
+                expDate = exp51,
+                dte = 51,
+                bid = 2.52,
+                ask = 2.62,
+                delta = 0.20,
+                oi = 1200
+            )
+        )
+
+        val stcResult = useCase.evaluate(
+            leapsLeg = leaps,
+            chainCalls = chain,
+            config = ShortCallFilterConfig(
+                dtePreset = ShortCallDtePreset.EXTENDED,
+                deltaPreset = ShortCallDeltaPreset.STANDARD,
+                strictBasisSafeOnly = true,
+                exitAssumption = PmccExitAssumption.STC_UNWIND
+            ),
+            underlyingSpot = 144.94
+        )
+
+        assertEquals(PmccExitAssumption.STC_UNWIND, stcResult.exitAssumption)
+        assertEquals(202.63, stcResult.minSafeParityStrikeAtZeroCredit, 0.01)
+        assertTrue(stcResult.minSafeUnwindStrikeAtZeroCredit < stcResult.minSafeParityStrikeAtZeroCredit)
+        assertTrue(stcResult.minSafeUnwindStrikeAtZeroCredit < 202.63)
+        assertNotNull(stcResult.unwindIvUsed)
+        assertEquals(1, stcResult.candidates.size)
+
+        val cand = stcResult.candidates.single()
+        assertEquals(190.0, cand.strike, 1e-6)
+        assertTrue(cand.passesAllPmccGates)
+        assertTrue((cand.unwindBufferAtShortStrike ?: -1.0) > 10.0)
+        assertTrue(cand.parityWidthBufferBasis < 0.0)
+
+        val parityResult = useCase.evaluate(
+            leapsLeg = leaps,
+            chainCalls = chain,
+            config = ShortCallFilterConfig(
+                dtePreset = ShortCallDtePreset.EXTENDED,
+                deltaPreset = ShortCallDeltaPreset.STANDARD,
+                strictBasisSafeOnly = true,
+                exitAssumption = PmccExitAssumption.EXERCISE_AT_PARITY
+            ),
+            underlyingSpot = 144.94
+        )
+
+        assertEquals(PmccExitAssumption.EXERCISE_AT_PARITY, parityResult.exitAssumption)
+        assertTrue(parityResult.candidates.isEmpty())
+        assertEquals(1, parityResult.filteredOutCount)
+    }
+
+    @Test
+    fun `itmShortRoll accounts for openShortClosePnl in header basis safe strikes ROC and cycles`() {
+        val leaps = PmccOptionLeg(
+            symbol = "NVDA  280121C00100000",
+            underlying = "NVDA",
+            strike = 100.0,
+            dte = 400,
+            quantity = 1.0,
+            avgCost = 45.00,
+            mark = 50.00,
+            delta = 0.85,
+            isCall = true,
+            expirationIsoDate = "2028-01-21",
+            iv = 0.30
+        )
+        val openShort = PmccOptionLeg(
+            symbol = "NVDA  261211C00140000",
+            underlying = "NVDA",
+            strike = 140.0,
+            dte = 14,
+            quantity = -1.0,
+            avgCost = 4.00,
+            mark = 12.00,
+            delta = 0.72,
+            isCall = true,
+            expirationIsoDate = "2026-12-11"
+        )
+        val chain = listOf(
+            makeCall(
+                symbol = "NVDA  261225C00155000",
+                strike = 155.0,
+                expDate = LocalDate.of(2026, 12, 25),
+                dte = 30,
+                bid = 3.95,
+                ask = 4.05,
+                delta = 0.28,
+                oi = 1000
+            )
+        )
+
+        val result = useCase.evaluate(
+            leapsLeg = leaps,
+            chainCalls = chain,
+            currentShortLeg = openShort,
+            closedRollCreditsPerShare = 0.0,
+            underlyingSpot = 148.0
+        )
+
+        assertEquals(45.00, result.effectiveLeapsDebit, 1e-6)
+        assertEquals(-8.00, result.openShortClosePnlPerShare!!, 1e-6)
+        assertEquals(53.00, result.postCloseEffectiveDebit, 1e-6)
+        assertEquals(153.00, result.minSafeParityStrikeAtZeroCredit, 1e-6)
+
+        val validator = ValidatePmccStructureUseCase()
+        val expectedUnwindAt53 = validator.solveMinSafeUnwindStrikeAtZeroCredit(
+            leapsLeg = leaps,
+            effectiveLeapsDebit = 53.00,
+            representativeShortDte = 30,
+            underlyingSpot = 148.0
+        )
+        val staleUnwindAt45 = validator.solveMinSafeUnwindStrikeAtZeroCredit(
+            leapsLeg = leaps,
+            effectiveLeapsDebit = 45.00,
+            representativeShortDte = 30,
+            underlyingSpot = 148.0
+        )
+        assertEquals(expectedUnwindAt53, result.minSafeUnwindStrikeAtZeroCredit, 1e-4)
+        assertTrue(result.minSafeUnwindStrikeAtZeroCredit > staleUnwindAt45)
+
+        val cand = result.candidates.single()
+        assertEquals(49.00, cand.netDebitBasisAfterCredit, 1e-6)
+        val expectedRoc = (4.00 / 53.00) * (365.0 / 30.0) * 100.0
+        assertEquals(expectedRoc, cand.annualizedRocPct, 1e-4)
+        assertEquals(14, cand.cyclesToRecoverBasis)
     }
 
     private fun makeCall(
