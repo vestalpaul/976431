@@ -4,6 +4,9 @@ import com.schwabquant.app.core.quant.ChartCandle
 import com.schwabquant.app.core.quant.ChartTimeframe
 import com.schwabquant.app.core.quant.ChartTimeframeMapper
 import com.schwabquant.app.data.remote.dto.SchwabSymbolNormalizer
+import java.time.DayOfWeek
+import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import javax.inject.Inject
@@ -65,6 +68,47 @@ class DemoChartCandleProvider @Inject constructor(
             stepSeconds = stepSeconds,
             isIntraday = timeframe.isIntraday
         )
+    }
+
+    /**
+     * Generates 504 deterministic weekday daily bars (~2 trading years) for offline Shadow Mode
+     * Stock Analyzer inspection.
+     */
+    fun buildTwoYearDailyDemoBars(
+        symbol: String,
+        nowEpochMs: Long = DEFAULT_AS_OF_EPOCH_MS
+    ): List<ChartCandle> {
+        val displaySym = SchwabSymbolNormalizer.toDisplaySymbol(symbol)
+        val demoData = demoOptionChainProvider.buildDemoData(displaySym, nowEpochMs = nowEpochMs)
+        val targetSpot = demoData.chain.underlyingPrice.coerceAtLeast(1.0)
+        val atmIv = (demoData.chain.atm30DayIv ?: 0.25).coerceIn(0.12, 0.90)
+        val rawSeries = buildBaseSeries(
+            symbol = displaySym,
+            targetClose = targetSpot,
+            annualIv = atmIv,
+            count = TWO_YEAR_TRADING_BARS,
+            stepSeconds = 86_400L,
+            isIntraday = false
+        )
+        val nyZone = ZoneId.of("America/New_York")
+        var endDate = Instant.ofEpochMilli(nowEpochMs).atZone(nyZone).toLocalDate()
+        while (endDate.dayOfWeek == DayOfWeek.SATURDAY || endDate.dayOfWeek == DayOfWeek.SUNDAY) {
+            endDate = endDate.minusDays(1)
+        }
+        val dates = ArrayList<LocalDate>(rawSeries.size)
+        var cursor = endDate
+        repeat(rawSeries.size) {
+            dates.add(cursor)
+            cursor = cursor.minusDays(1)
+            while (cursor.dayOfWeek == DayOfWeek.SATURDAY || cursor.dayOfWeek == DayOfWeek.SUNDAY) {
+                cursor = cursor.minusDays(1)
+            }
+        }
+        dates.reverse()
+        return rawSeries.mapIndexed { idx, bar ->
+            val closeEpoch = dates[idx].atTime(16, 0).atZone(nyZone).toEpochSecond()
+            bar.copy(epochSeconds = closeEpoch)
+        }
     }
 
     private fun buildBaseSeries(
@@ -134,5 +178,6 @@ class DemoChartCandleProvider @Inject constructor(
 
     companion object {
         private const val DEFAULT_AS_OF_EPOCH_MS = 1_795_120_000_000L
+        private const val TWO_YEAR_TRADING_BARS = 504
     }
 }

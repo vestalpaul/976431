@@ -6,6 +6,9 @@ import com.schwabquant.app.data.remote.dto.OptionChainResponseDto
 import com.schwabquant.app.data.remote.dto.PriceHistoryResponseDto
 import com.schwabquant.app.data.remote.dto.QuoteEntryDto
 import com.schwabquant.app.domain.model.AssetCategory
+import com.schwabquant.app.domain.model.ExecutionMode
+import com.schwabquant.app.domain.model.FundamentalSummary
+import com.schwabquant.app.domain.model.TwoYearBarsResult
 import com.schwabquant.app.domain.model.Watchlist
 import kotlinx.coroutines.flow.Flow
 import java.time.LocalDate
@@ -58,4 +61,16 @@ interface MarketDataRepository {
         tradingDate: LocalDate,
         forceRefresh: Boolean = false
     ): Result<List<ChartCandle>> = getChartCandles(symbol, ChartTimeframe.D1, forceRefresh)
+
+    suspend fun getTwoYearDailyBars(
+        symbol: String,
+        executionMode: ExecutionMode,
+        forceRefresh: Boolean = false,
+        allowLiveNetwork: Boolean = true
+    ): Result<TwoYearBarsResult> = Result.failure(UnsupportedOperationException("getTwoYearDailyBars not implemented"))
+
+    suspend fun getFundamentalSummary(
+        symbol: String,
+        forceRefresh: Boolean = false
+    ): Result<FundamentalSummary?> = Result.success(null)
 }

@@ -3,6 +3,7 @@ package com.schwabquant.app.presentation.market
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -61,6 +62,7 @@ import com.schwabquant.app.presentation.dashboard.OptimalShortCallModalSheet
 import com.schwabquant.app.presentation.market.chain.OptionsChainTabContent
 import com.schwabquant.app.presentation.market.chart.ChartTabContent
 import com.schwabquant.app.presentation.market.optimizer.StrategyOptimizerTabContent
+import com.schwabquant.app.presentation.market.signals.SignalsTabContent
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
 import java.util.Locale
 
@@ -115,11 +117,11 @@ fun MarketDetailScreen(
                 onAddSentinelStop = { showAddSentinelDialog = true }
             )
 
-            // 2. 3-Tab Segmented Switcher
+            // 2. 4-Tab Segmented Switcher
             SingleChoiceSegmentedButtonRow(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
                 MarketDetailTab.entries.forEachIndexed { idx, tab ->
                     SegmentedButton(
@@ -129,7 +131,17 @@ fun MarketDetailScreen(
                             index = idx,
                             count = MarketDetailTab.entries.size
                         ),
-                        label = { Text(tab.label, maxLines = 1) }
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                        icon = {},
+                        label = {
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     )
                 }
             }
@@ -173,6 +185,12 @@ fun MarketDetailScreen(
                     onDeepAnalysisSingle = viewModel::handoffSingleStrategyToGemini,
                     onDeepAnalysisAllSeven = viewModel::handoffAllSevenToGemini,
                     onOpenHeldLeapsFinder = viewModel::openHeldLeapsShortCallFinder,
+                    modifier = Modifier.weight(1f)
+                )
+                MarketDetailTab.SIGNALS -> SignalsTabContent(
+                    state = state,
+                    onRetry = viewModel::retrySignals,
+                    onCsvExportResult = viewModel::showSignalsMessage,
                     modifier = Modifier.weight(1f)
                 )
             }

@@ -74,3 +74,6 @@
 }
 -keep class com.schwabquant.app.presentation.market.chart.SchwabQuantChartBridge { *; }
 -keep,includedescriptorclasses class com.schwabquant.app.presentation.market.chart.** { *; }
+
+# V2.3 Stock Analyzer pure-JVM models & @Serializable LadderOddsTable
+-keep class com.schwabquant.app.core.quant.analyzer.** { *; }

@@ -1,5 +1,7 @@
 package com.schwabquant.app.di
 
+import com.schwabquant.app.core.quant.analyzer.AssetLadderOddsProvider
+import com.schwabquant.app.core.quant.analyzer.LadderOddsProvider
 import com.schwabquant.app.data.repository.AuthRepositoryImpl
 import com.schwabquant.app.data.repository.MarketDataRepositoryImpl
 import com.schwabquant.app.data.repository.OrderRepositoryImpl
@@ -45,4 +47,8 @@ abstract class RepositoryModule {
     @Binds
     @Singleton
     abstract fun bindPmccLedgerRepository(impl: PmccLedgerRepositoryImpl): PmccLedgerRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindLadderOddsProvider(impl: AssetLadderOddsProvider): LadderOddsProvider
 }

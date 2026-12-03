@@ -1,5 +1,6 @@
 package com.schwabquant.app.data.remote.api
 
+import com.schwabquant.app.data.remote.dto.InstrumentsResponseDto
 import com.schwabquant.app.data.remote.dto.OptionChainResponseDto
 import com.schwabquant.app.data.remote.dto.PriceHistoryResponseDto
 import com.schwabquant.app.data.remote.dto.QuoteEntryDto
@@ -17,6 +18,12 @@ interface SchwabMarketDataApi {
         @Query("symbols") symbols: String,
         @Query("fields") fields: String = "quote,fundamental,reference"
     ): Map<String, QuoteEntryDto>
+
+    @GET("instruments")
+    suspend fun getInstruments(
+        @Query("symbol") symbol: String,
+        @Query("projection") projection: String = "fundamental"
+    ): InstrumentsResponseDto
 
     @GET("chains")
     suspend fun getOptionChain(

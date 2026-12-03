@@ -1,13 +1,9 @@
 # Active Context — SchwabQuantAndroid
 
 ## Repo & Git State
-- **Branch:** `main` (tracking `origin/main` — synced at `ba48d6b` before local V2.2.x working changes)
-- **HEAD:** `ba48d6b` (`ba48d6bc0e42559865a5646fd75e95410437762f`)
-- **Version (`version.properties`):** `V2.2.2` (`VERSION_CODE=31`, bumped via `bumpVersion -Pbump=patch`)
-- **Current Build Status:** `V2.2.2` (`VERSION_CODE=31`, Room `v6`) packaged cleanly after Gate A (`@verifier [accepted]`: 50 suites / 311 JUnit 5 tests PASS, `:app:lintDebug` 0 errors), Gate B (`schwab-safety-auditor` Mode A + Mode B `PASS`), and Gate C (`:app:assembleDebug :app:assembleRelease` PASS, `R8 Gate PASSED: No missing_rules.txt generated.`, synced APKs in `releases/`).
-- **Verified V2.2.x Scope (Gate B `PASS`):**
-  - Default `PmccExitAssumption.STC_UNWIND` BSM unwind engine (`M-1`/`M-2`/`L-1`/`L-2` closed; `ValidatePmccStructureUseCase`, `EvaluateOptimalShortCallsUseCase`, `PmccRollAttributionEngine`, `PmccShortCallHandoffFormatter`, `OptimalShortCallSheet`).
-  - `MarketDetailViewModel` / `ScannerViewModel` demo-vs-LIVE provenance isolation (`HIGH-1`/`MEDIUM-1` closed; fail-closed live staging, `DEMO DATA` header badge, generation-guarded `switchTicker`).
-  - `OrderTicketViewModel` / `SentinelRuntimeCoordinator` concurrency hardening and Dashboard `HIGH-1`/`HIGH-2`/`MEDIUM-1` closures.
+- **Branch:** `main` (tracking `origin/main` at `ead8360` prior to local V2.3 release commit; not pushed)
+- **Version (`version.properties`):** `V2.3` (`VERSION_MAJOR=2`, `VERSION_MINOR=3`, `VERSION_PATCH=0`, `VERSION_CODE=32`, tag `v2.3`)
+- **Gate Verification (All PASS):** Gate A (`@verifier [accepted]`, `55/55` suites / `344/344` tests, `:app:lintDebug` `0` errors); Gate B Mode B (`PASS`: `0 CRITICAL | 0 HIGH | 0 Blocking MEDIUM`); Gate C (`bumpVersion -Pbump=minor`, `:app:assembleDebug` + `:app:assembleRelease`, `R8 Gate PASSED`, synced `SchwabQuant-V2.3-debug.apk` & `SchwabQuant-V2.3-release-unsigned.apk`); Gate D (`smoke-test.ps1` `PASS` on `192.168.0.151:33793`, `adb install -r` preserving Room `v6` & Tink vault, `versionCode=32`, PID `22141`, crash buffer clean).
+- **Shipped V2.3 Phase 1 Stock Analyzer:** Pure-JVM 2Y S/R bands, 42-session flips, narrowing-range squeeze (`SupportResistanceZoneDetector`), settled-only Bottom/Top Ladder state machine with display-only provisional RTH conflict/readout isolation (`LadderStateMachine`), illustrative baseline matrix (`assets/analyzer/ladder_odds_v1.json`, `AssetLadderOddsProvider`), `StockAnalyzerEngine`, mode-isolated 2Y daily OHLCV + `/instruments` fundamentals (`MarketDataRepositoryImpl`, `LoadStockAnalyzerSignalsUseCase`), `MarketDetailViewModel`, 4-tab `Signals` tab (`MarketDetailScreen`, `SignalsTabContent`), `LadderOddsModal`, `ReminderRulesHelpSheet`, and CSV export (`RawDataCsvFormatter`).
 - **Room Schema Lock:** Frozen at `version = 6` (`1.json`–`6.json` untouched).
-- **Next Actions:** Gate D Wireless ADB `.\scripts\smoke-test.ps1`, Git commit & tag `v2.2.2`, then Phase 1 `V2.3` Stock Analyzer (or Gate 2 5-session Shadow soak).
+- **Next Actions:** Ready for V2.4 Chart S/R overlays (plus backlog items `LOW-1` and `LOW-5`).

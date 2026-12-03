@@ -1,0 +1,125 @@
+{
+  "schemaVersion": 1,
+  "methodology": "Illustrative baseline reference matrix (not audited live backtest statistics): 21-trading-day Bottom Ladder pullback-low hold rates and median forward returns conditioned on SPY vs 200 DMA regime, Sector ETF Ladder state, and Stock Ladder confirmation (0/4 vs 2+/4).",
+  "groups": [
+    {
+      "groupId": "ALL_STOCKS",
+      "displayName": "All Stocks",
+      "sectorEtf": "SPY",
+      "rows": [
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Bottom 2+/4", "sampleCount0of4": 1840, "holdRate0of4Pct": 68.4, "medianReturn21d0of4Pct": 3.8, "sampleCount2of4": 1410, "holdRate2of4Pct": 77.2, "medianReturn21d2of4Pct": 5.4 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Bottom 0-1/4", "sampleCount0of4": 1520, "holdRate0of4Pct": 61.5, "medianReturn21d0of4Pct": 2.6, "sampleCount2of4": 1090, "holdRate2of4Pct": 71.0, "medianReturn21d2of4Pct": 4.1 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "No Sector Ladder", "sampleCount0of4": 2610, "holdRate0of4Pct": 57.8, "medianReturn21d0of4Pct": 2.1, "sampleCount2of4": 1890, "holdRate2of4Pct": 67.4, "medianReturn21d2of4Pct": 3.5 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Top 0-1/4", "sampleCount0of4": 740, "holdRate0of4Pct": 52.1, "medianReturn21d0of4Pct": 1.2, "sampleCount2of4": 510, "holdRate2of4Pct": 61.8, "medianReturn21d2of4Pct": 2.4 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Top 2+/4", "sampleCount0of4": 590, "holdRate0of4Pct": 44.6, "medianReturn21d0of4Pct": -0.4, "sampleCount2of4": 370, "holdRate2of4Pct": 54.9, "medianReturn21d2of4Pct": 1.1 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Bottom 2+/4", "sampleCount0of4": 980, "holdRate0of4Pct": 56.2, "medianReturn21d0of4Pct": 2.2, "sampleCount2of4": 720, "holdRate2of4Pct": 66.5, "medianReturn21d2of4Pct": 3.9 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Bottom 0-1/4", "sampleCount0of4": 1140, "holdRate0of4Pct": 48.9, "medianReturn21d0of4Pct": 0.8, "sampleCount2of4": 760, "holdRate2of4Pct": 59.4, "medianReturn21d2of4Pct": 2.5 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "No Sector Ladder", "sampleCount0of4": 1690, "holdRate0of4Pct": 45.3, "medianReturn21d0of4Pct": 0.2, "sampleCount2of4": 1120, "holdRate2of4Pct": 55.8, "medianReturn21d2of4Pct": 1.9 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Top 0-1/4", "sampleCount0of4": 460, "holdRate0of4Pct": 40.2, "medianReturn21d0of4Pct": -0.9, "sampleCount2of4": 290, "holdRate2of4Pct": 50.3, "medianReturn21d2of4Pct": 0.8 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Top 2+/4", "sampleCount0of4": 380, "holdRate0of4Pct": 34.5, "medianReturn21d0of4Pct": -2.3, "sampleCount2of4": 215, "holdRate2of4Pct": 44.2, "medianReturn21d2of4Pct": -0.5 }
+      ]
+    },
+    {
+      "groupId": "Semiconductors",
+      "displayName": "Semiconductors",
+      "sectorEtf": "SMH",
+      "rows": [
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Bottom 2+/4", "sampleCount0of4": 310, "holdRate0of4Pct": 70.6, "medianReturn21d0of4Pct": 5.4, "sampleCount2of4": 245, "holdRate2of4Pct": 79.8, "medianReturn21d2of4Pct": 7.6 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Bottom 0-1/4", "sampleCount0of4": 260, "holdRate0of4Pct": 62.3, "medianReturn21d0of4Pct": 3.7, "sampleCount2of4": 190, "holdRate2of4Pct": 72.1, "medianReturn21d2of4Pct": 5.8 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "No Sector Ladder", "sampleCount0of4": 420, "holdRate0of4Pct": 58.6, "medianReturn21d0of4Pct": 2.9, "sampleCount2of4": 305, "holdRate2of4Pct": 68.5, "medianReturn21d2of4Pct": 4.9 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Top 0-1/4", "sampleCount0of4": 135, "holdRate0of4Pct": 52.6, "medianReturn21d0of4Pct": 1.6, "sampleCount2of4": 95, "holdRate2of4Pct": 62.1, "medianReturn21d2of4Pct": 3.3 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Top 2+/4", "sampleCount0of4": 110, "holdRate0of4Pct": 43.6, "medianReturn21d0of4Pct": -0.8, "sampleCount2of4": 70, "holdRate2of4Pct": 54.3, "medianReturn21d2of4Pct": 1.5 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Bottom 2+/4", "sampleCount0of4": 180, "holdRate0of4Pct": 57.2, "medianReturn21d0of4Pct": 3.1, "sampleCount2of4": 132, "holdRate2of4Pct": 68.2, "medianReturn21d2of4Pct": 5.3 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Bottom 0-1/4", "sampleCount0of4": 205, "holdRate0of4Pct": 49.3, "medianReturn21d0of4Pct": 1.1, "sampleCount2of4": 140, "holdRate2of4Pct": 60.0, "medianReturn21d2of4Pct": 3.4 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "No Sector Ladder", "sampleCount0of4": 290, "holdRate0of4Pct": 45.9, "medianReturn21d0of4Pct": 0.4, "sampleCount2of4": 195, "holdRate2of4Pct": 56.4, "medianReturn21d2of4Pct": 2.6 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Top 0-1/4", "sampleCount0of4": 88, "holdRate0of4Pct": 39.8, "medianReturn21d0of4Pct": -1.4, "sampleCount2of4": 54, "holdRate2of4Pct": 50.0, "medianReturn21d2of4Pct": 0.9 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Top 2+/4", "sampleCount0of4": 74, "holdRate0of4Pct": 33.8, "medianReturn21d0of4Pct": -3.1, "sampleCount2of4": 42, "holdRate2of4Pct": 42.9, "medianReturn21d2of4Pct": -0.7 }
+      ]
+    },
+    {
+      "groupId": "Technology",
+      "displayName": "Technology",
+      "sectorEtf": "XLK",
+      "rows": [
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Bottom 2+/4", "sampleCount0of4": 395, "holdRate0of4Pct": 69.9, "medianReturn21d0of4Pct": 4.4, "sampleCount2of4": 312, "holdRate2of4Pct": 78.8, "medianReturn21d2of4Pct": 6.1 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Bottom 0-1/4", "sampleCount0of4": 325, "holdRate0of4Pct": 62.5, "medianReturn21d0of4Pct": 3.0, "sampleCount2of4": 238, "holdRate2of4Pct": 71.8, "medianReturn21d2of4Pct": 4.7 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "No Sector Ladder", "sampleCount0of4": 540, "holdRate0of4Pct": 58.9, "medianReturn21d0of4Pct": 2.4, "sampleCount2of4": 398, "holdRate2of4Pct": 68.3, "medianReturn21d2of4Pct": 3.9 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Top 0-1/4", "sampleCount0of4": 152, "holdRate0of4Pct": 53.3, "medianReturn21d0of4Pct": 1.4, "sampleCount2of4": 108, "holdRate2of4Pct": 63.0, "medianReturn21d2of4Pct": 2.8 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Top 2+/4", "sampleCount0of4": 122, "holdRate0of4Pct": 45.1, "medianReturn21d0of4Pct": -0.3, "sampleCount2of4": 78, "holdRate2of4Pct": 55.1, "medianReturn21d2of4Pct": 1.3 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Bottom 2+/4", "sampleCount0of4": 210, "holdRate0of4Pct": 57.6, "medianReturn21d0of4Pct": 2.6, "sampleCount2of4": 156, "holdRate2of4Pct": 67.9, "medianReturn21d2of4Pct": 4.4 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Bottom 0-1/4", "sampleCount0of4": 244, "holdRate0of4Pct": 50.0, "medianReturn21d0of4Pct": 1.0, "sampleCount2of4": 164, "holdRate2of4Pct": 60.4, "medianReturn21d2of4Pct": 2.8 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "No Sector Ladder", "sampleCount0of4": 350, "holdRate0of4Pct": 46.3, "medianReturn21d0of4Pct": 0.4, "sampleCount2of4": 236, "holdRate2of4Pct": 56.8, "medianReturn21d2of4Pct": 2.2 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Top 0-1/4", "sampleCount0of4": 96, "holdRate0of4Pct": 40.6, "medianReturn21d0of4Pct": -0.8, "sampleCount2of4": 62, "holdRate2of4Pct": 51.6, "medianReturn21d2of4Pct": 1.0 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Top 2+/4", "sampleCount0of4": 80, "holdRate0of4Pct": 35.0, "medianReturn21d0of4Pct": -2.1, "sampleCount2of4": 46, "holdRate2of4Pct": 45.7, "medianReturn21d2of4Pct": -0.4 }
+      ]
+    },
+    {
+      "groupId": "Utilities",
+      "displayName": "Utilities",
+      "sectorEtf": "XLU",
+      "rows": [
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Bottom 2+/4", "sampleCount0of4": 215, "holdRate0of4Pct": 67.4, "medianReturn21d0of4Pct": 2.5, "sampleCount2of4": 168, "holdRate2of4Pct": 75.6, "medianReturn21d2of4Pct": 3.6 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Bottom 0-1/4", "sampleCount0of4": 182, "holdRate0of4Pct": 61.0, "medianReturn21d0of4Pct": 1.8, "sampleCount2of4": 134, "holdRate2of4Pct": 69.4, "medianReturn21d2of4Pct": 2.9 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "No Sector Ladder", "sampleCount0of4": 310, "holdRate0of4Pct": 57.4, "medianReturn21d0of4Pct": 1.4, "sampleCount2of4": 226, "holdRate2of4Pct": 66.4, "medianReturn21d2of4Pct": 2.4 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Top 0-1/4", "sampleCount0of4": 94, "holdRate0of4Pct": 53.2, "medianReturn21d0of4Pct": 0.9, "sampleCount2of4": 68, "holdRate2of4Pct": 61.8, "medianReturn21d2of4Pct": 1.8 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Top 2+/4", "sampleCount0of4": 76, "holdRate0of4Pct": 47.4, "medianReturn21d0of4Pct": 0.1, "sampleCount2of4": 50, "holdRate2of4Pct": 56.0, "medianReturn21d2of4Pct": 0.9 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Bottom 2+/4", "sampleCount0of4": 132, "holdRate0of4Pct": 59.8, "medianReturn21d0of4Pct": 1.9, "sampleCount2of4": 98, "holdRate2of4Pct": 69.4, "medianReturn21d2of4Pct": 3.1 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Bottom 0-1/4", "sampleCount0of4": 148, "holdRate0of4Pct": 53.4, "medianReturn21d0of4Pct": 1.1, "sampleCount2of4": 102, "holdRate2of4Pct": 62.7, "medianReturn21d2of4Pct": 2.2 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "No Sector Ladder", "sampleCount0of4": 220, "holdRate0of4Pct": 50.5, "medianReturn21d0of4Pct": 0.7, "sampleCount2of4": 152, "holdRate2of4Pct": 59.9, "medianReturn21d2of4Pct": 1.7 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Top 0-1/4", "sampleCount0of4": 64, "holdRate0of4Pct": 45.3, "medianReturn21d0of4Pct": -0.2, "sampleCount2of4": 44, "holdRate2of4Pct": 54.5, "medianReturn21d2of4Pct": 0.8 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Top 2+/4", "sampleCount0of4": 52, "holdRate0of4Pct": 40.4, "medianReturn21d0of4Pct": -1.0, "sampleCount2of4": 32, "holdRate2of4Pct": 50.0, "medianReturn21d2of4Pct": 0.2 }
+      ]
+    },
+    {
+      "groupId": "Financials",
+      "displayName": "Financials",
+      "sectorEtf": "XLF",
+      "rows": [
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Bottom 2+/4", "sampleCount0of4": 295, "holdRate0of4Pct": 68.1, "medianReturn21d0of4Pct": 3.5, "sampleCount2of4": 228, "holdRate2of4Pct": 76.8, "medianReturn21d2of4Pct": 4.9 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Bottom 0-1/4", "sampleCount0of4": 248, "holdRate0of4Pct": 61.3, "medianReturn21d0of4Pct": 2.4, "sampleCount2of4": 176, "holdRate2of4Pct": 70.5, "medianReturn21d2of4Pct": 3.8 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "No Sector Ladder", "sampleCount0of4": 415, "holdRate0of4Pct": 57.3, "medianReturn21d0of4Pct": 1.9, "sampleCount2of4": 302, "holdRate2of4Pct": 66.9, "medianReturn21d2of4Pct": 3.2 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Top 0-1/4", "sampleCount0of4": 118, "holdRate0of4Pct": 51.7, "medianReturn21d0of4Pct": 1.1, "sampleCount2of4": 82, "holdRate2of4Pct": 61.0, "medianReturn21d2of4Pct": 2.2 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Top 2+/4", "sampleCount0of4": 96, "holdRate0of4Pct": 44.8, "medianReturn21d0of4Pct": -0.4, "sampleCount2of4": 60, "holdRate2of4Pct": 55.0, "medianReturn21d2of4Pct": 1.0 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Bottom 2+/4", "sampleCount0of4": 164, "holdRate0of4Pct": 55.5, "medianReturn21d0of4Pct": 2.0, "sampleCount2of4": 118, "holdRate2of4Pct": 65.3, "medianReturn21d2of4Pct": 3.5 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Bottom 0-1/4", "sampleCount0of4": 190, "holdRate0of4Pct": 47.9, "medianReturn21d0of4Pct": 0.7, "sampleCount2of4": 124, "holdRate2of4Pct": 58.1, "medianReturn21d2of4Pct": 2.3 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "No Sector Ladder", "sampleCount0of4": 276, "holdRate0of4Pct": 44.2, "medianReturn21d0of4Pct": 0.1, "sampleCount2of4": 184, "holdRate2of4Pct": 54.9, "medianReturn21d2of4Pct": 1.7 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Top 0-1/4", "sampleCount0of4": 78, "holdRate0of4Pct": 39.7, "medianReturn21d0of4Pct": -1.0, "sampleCount2of4": 48, "holdRate2of4Pct": 50.0, "medianReturn21d2of4Pct": 0.7 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Top 2+/4", "sampleCount0of4": 62, "holdRate0of4Pct": 33.9, "medianReturn21d0of4Pct": -2.4, "sampleCount2of4": 36, "holdRate2of4Pct": 44.4, "medianReturn21d2of4Pct": -0.6 }
+      ]
+    },
+    {
+      "groupId": "Healthcare",
+      "displayName": "Healthcare",
+      "sectorEtf": "XLV",
+      "rows": [
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Bottom 2+/4", "sampleCount0of4": 265, "holdRate0of4Pct": 67.9, "medianReturn21d0of4Pct": 3.2, "sampleCount2of4": 204, "holdRate2of4Pct": 76.5, "medianReturn21d2of4Pct": 4.6 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Bottom 0-1/4", "sampleCount0of4": 222, "holdRate0of4Pct": 61.7, "medianReturn21d0of4Pct": 2.2, "sampleCount2of4": 162, "holdRate2of4Pct": 70.4, "medianReturn21d2of4Pct": 3.5 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "No Sector Ladder", "sampleCount0of4": 388, "holdRate0of4Pct": 58.2, "medianReturn21d0of4Pct": 1.8, "sampleCount2of4": 284, "holdRate2of4Pct": 67.3, "medianReturn21d2of4Pct": 3.0 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Top 0-1/4", "sampleCount0of4": 110, "holdRate0of4Pct": 52.7, "medianReturn21d0of4Pct": 1.0, "sampleCount2of4": 76, "holdRate2of4Pct": 61.8, "medianReturn21d2of4Pct": 2.1 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Top 2+/4", "sampleCount0of4": 88, "holdRate0of4Pct": 46.6, "medianReturn21d0of4Pct": -0.1, "sampleCount2of4": 56, "holdRate2of4Pct": 55.4, "medianReturn21d2of4Pct": 1.1 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Bottom 2+/4", "sampleCount0of4": 152, "holdRate0of4Pct": 57.9, "medianReturn21d0of4Pct": 2.2, "sampleCount2of4": 112, "holdRate2of4Pct": 67.9, "medianReturn21d2of4Pct": 3.6 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Bottom 0-1/4", "sampleCount0of4": 176, "holdRate0of4Pct": 50.6, "medianReturn21d0of4Pct": 1.0, "sampleCount2of4": 118, "holdRate2of4Pct": 61.0, "medianReturn21d2of4Pct": 2.4 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "No Sector Ladder", "sampleCount0of4": 258, "holdRate0of4Pct": 47.3, "medianReturn21d0of4Pct": 0.5, "sampleCount2of4": 172, "holdRate2of4Pct": 57.6, "medianReturn21d2of4Pct": 1.9 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Top 0-1/4", "sampleCount0of4": 74, "holdRate0of4Pct": 41.9, "medianReturn21d0of4Pct": -0.5, "sampleCount2of4": 46, "holdRate2of4Pct": 52.2, "medianReturn21d2of4Pct": 0.9 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Top 2+/4", "sampleCount0of4": 58, "holdRate0of4Pct": 36.2, "medianReturn21d0of4Pct": -1.7, "sampleCount2of4": 34, "holdRate2of4Pct": 47.1, "medianReturn21d2of4Pct": -0.2 }
+      ]
+    },
+    {
+      "groupId": "Energy",
+      "displayName": "Energy",
+      "sectorEtf": "XLE",
+      "rows": [
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Bottom 2+/4", "sampleCount0of4": 230, "holdRate0of4Pct": 66.5, "medianReturn21d0of4Pct": 4.1, "sampleCount2of4": 174, "holdRate2of4Pct": 75.9, "medianReturn21d2of4Pct": 5.8 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Bottom 0-1/4", "sampleCount0of4": 195, "holdRate0of4Pct": 60.0, "medianReturn21d0of4Pct": 2.7, "sampleCount2of4": 138, "holdRate2of4Pct": 69.6, "medianReturn21d2of4Pct": 4.3 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "No Sector Ladder", "sampleCount0of4": 335, "holdRate0of4Pct": 56.1, "medianReturn21d0of4Pct": 2.1, "sampleCount2of4": 236, "holdRate2of4Pct": 66.1, "medianReturn21d2of4Pct": 3.6 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Top 0-1/4", "sampleCount0of4": 102, "holdRate0of4Pct": 50.0, "medianReturn21d0of4Pct": 1.1, "sampleCount2of4": 70, "holdRate2of4Pct": 60.0, "medianReturn21d2of4Pct": 2.4 },
+        { "spyRegime": "SPY > 200DMA", "sectorLadderRegime": "Sector Top 2+/4", "sampleCount0of4": 84, "holdRate0of4Pct": 42.9, "medianReturn21d0of4Pct": -0.6, "sampleCount2of4": 52, "holdRate2of4Pct": 53.8, "medianReturn21d2of4Pct": 1.0 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Bottom 2+/4", "sampleCount0of4": 144, "holdRate0of4Pct": 54.9, "medianReturn21d0of4Pct": 2.4, "sampleCount2of4": 104, "holdRate2of4Pct": 65.4, "medianReturn21d2of4Pct": 4.0 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Bottom 0-1/4", "sampleCount0of4": 168, "holdRate0of4Pct": 47.6, "medianReturn21d0of4Pct": 0.9, "sampleCount2of4": 112, "holdRate2of4Pct": 58.0, "medianReturn21d2of4Pct": 2.5 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "No Sector Ladder", "sampleCount0of4": 245, "holdRate0of4Pct": 43.7, "medianReturn21d0of4Pct": 0.2, "sampleCount2of4": 160, "holdRate2of4Pct": 54.4, "medianReturn21d2of4Pct": 1.8 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Top 0-1/4", "sampleCount0of4": 70, "holdRate0of4Pct": 38.6, "medianReturn21d0of4Pct": -1.1, "sampleCount2of4": 44, "holdRate2of4Pct": 47.7, "medianReturn21d2of4Pct": 0.6 },
+        { "spyRegime": "SPY < 200DMA", "sectorLadderRegime": "Sector Top 2+/4", "sampleCount0of4": 56, "holdRate0of4Pct": 32.1, "medianReturn21d0of4Pct": -2.7, "sampleCount2of4": 32, "holdRate2of4Pct": 43.8, "medianReturn21d2of4Pct": -0.7 }
+      ]
+    }
+  ]
+}

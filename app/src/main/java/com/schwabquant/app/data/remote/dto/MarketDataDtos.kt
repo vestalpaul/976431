@@ -234,6 +234,42 @@ data class CandleDto(
     val datetime: Long? = null
 )
 
+@Serializable
+data class InstrumentsResponseDto(
+    val instruments: List<InstrumentEntryDto> = emptyList()
+)
+
+@Serializable
+data class InstrumentEntryDto(
+    val symbol: String? = null,
+    val cusip: String? = null,
+    val description: String? = null,
+    val exchange: String? = null,
+    val assetType: String? = null,
+    val sector: String? = null,
+    val fundamental: InstrumentFundamentalDto? = null
+)
+
+@Serializable
+data class InstrumentFundamentalDto(
+    val symbol: String? = null,
+    @Serializable(with = SchwabSafeDoubleSerializer::class)
+    val high52: Double? = null,
+    @Serializable(with = SchwabSafeDoubleSerializer::class)
+    val low52: Double? = null,
+    @Serializable(with = SchwabSafeDoubleSerializer::class)
+    val divYield: Double? = null,
+    @Serializable(with = SchwabSafeDoubleSerializer::class)
+    val dividendYield: Double? = null,
+    @Serializable(with = SchwabSafeDoubleSerializer::class)
+    val peRatio: Double? = null,
+    @Serializable(with = SchwabSafeDoubleSerializer::class)
+    val marketCap: Double? = null,
+    @Serializable(with = SchwabSafeDoubleSerializer::class)
+    val beta: Double? = null,
+    val sector: String? = null
+)
+
 object SchwabQuoteNormalizer {
 
     /**

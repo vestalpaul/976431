@@ -19,12 +19,23 @@ import com.schwabquant.app.data.remote.streamer.SchwabStreamerClient
 import com.schwabquant.app.data.remote.streamer.StreamerConnectionState
 import com.schwabquant.app.data.repository.DemoChartCandleProvider
 import com.schwabquant.app.data.repository.DemoOptionChainProvider
+import com.schwabquant.app.core.quant.analyzer.ActiveLadderType
+import com.schwabquant.app.core.quant.analyzer.LadderOddsProvider
+import com.schwabquant.app.core.quant.analyzer.LadderOddsTable
+import com.schwabquant.app.core.quant.analyzer.LadderStateMachine
+import com.schwabquant.app.core.quant.analyzer.SectorOddsGroup
+import com.schwabquant.app.core.quant.analyzer.StockAnalyzerEngine
+import com.schwabquant.app.core.quant.analyzer.SupportResistanceZoneDetector
+import com.schwabquant.app.domain.model.AssetCategory
 import com.schwabquant.app.domain.model.ExecutionMode
+import com.schwabquant.app.domain.model.FundamentalSummary
 import com.schwabquant.app.domain.model.OrderSide
 import com.schwabquant.app.domain.model.OptimizerRiskProfile
+import com.schwabquant.app.domain.model.Position
 import com.schwabquant.app.domain.model.RegimeStateHolder
 import com.schwabquant.app.domain.model.ShortCallFilterConfig
 import com.schwabquant.app.domain.model.StagedOrderHolder
+import com.schwabquant.app.domain.model.TwoYearBarsResult
 import com.schwabquant.app.domain.repository.AuthRepository
 import com.schwabquant.app.domain.repository.AuthSessionState
 import com.schwabquant.app.domain.repository.MarketDataRepository
@@ -34,11 +45,14 @@ import com.schwabquant.app.domain.repository.PortfolioRepository
 import com.schwabquant.app.domain.repository.PmccLedgerRepository
 import com.schwabquant.app.domain.repository.SentinelRepository
 import com.schwabquant.app.domain.usecase.AnalyzeSingleTickerStrategiesUseCase
+import com.schwabquant.app.domain.usecase.LoadStockAnalyzerSignalsUseCase
+import com.schwabquant.app.domain.usecase.MarketSessionResolver
 import com.schwabquant.app.presentation.navigation.NavRoutes
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -46,16 +60,16 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -612,9 +626,10 @@ class MarketDetailViewModelTest {
                 accountSummary = liveAccount,
                 chainResult = Result.success(nvdaChainDto()),
                 initialExecutionMode = ExecutionMode.LIVE,
-                pmccLedgerRepository = ledgerRepo
+                pmccLedgerRepository = ledgerRepo,
+                defaultDispatcher = stdDispatcher
             )
-            awaitInitialLoadOnDispatcher(harness.viewModel, testScheduler)
+            awaitInitialLoad(harness.viewModel)
             val nvdaSettled = harness.viewModel.uiState.value
             assertEquals("NVDA", nvdaSettled.symbol)
             assertEquals(MarketDataOrigin.LIVE, nvdaSettled.chainDataOrigin)
@@ -629,7 +644,7 @@ class MarketDetailViewModelTest {
             } returns Result.success(aaplChainDto)
 
             harness.viewModel.switchTicker("AAPL")
-            awaitInitialLoadOnDispatcher(harness.viewModel, testScheduler)
+            awaitInitialLoad(harness.viewModel)
 
             val aaplSettled = harness.viewModel.uiState.value
             assertEquals("AAPL", aaplSettled.symbol)
@@ -705,16 +720,12 @@ class MarketDetailViewModelTest {
         } returns Result.success(liveChainMatchingSymbol)
 
         harness.viewModel.openHeldLeapsShortCallFinder()
-        withContext(Dispatchers.Default) {
-            withTimeout(5_000) {
-                harness.viewModel.uiState.first {
-                    it.shortCallFinderState != null &&
-                        it.shortCallFinderState?.isLoading == false &&
-                        it.optimizationReport != null &&
-                        !it.isComputingOptimizer
-                }
-            }
-        }
+        testScheduler.advanceUntilIdle()
+        val finderAfterLoad = harness.viewModel.uiState.value
+        assertNotNull(finderAfterLoad.shortCallFinderState)
+        assertFalse(finderAfterLoad.shortCallFinderState!!.isLoading)
+        assertNotNull(finderAfterLoad.optimizationReport)
+        assertFalse(finderAfterLoad.isComputingOptimizer)
 
         val refreshed = harness.viewModel.uiState.value
         assertEquals(MarketDataOrigin.LIVE, refreshed.chainDataOrigin)
@@ -858,6 +869,401 @@ class MarketDetailViewModelTest {
         assertNull(harness.stagedOrderHolder.activeOrderDraft.value)
     }
 
+    @Test
+    fun `signals loads lazily on Signals tab selection and respects RTH provisional intraday bar`() = runTest {
+        val rthNoonMs = ZonedDateTime.of(2026, 11, 20, 12, 0, 0, 0, nyZone).toInstant().toEpochMilli()
+        val twoYearCandles = buildRecoveryTwoYearCandles(endDate = java.time.LocalDate.of(2026, 11, 19))
+        val liveQuotes = mapOf(
+            "AAPL" to QuoteEntryDto(
+                symbol = "AAPL",
+                quote = QuoteDetailDto(
+                    openPrice = 104.0,
+                    highPrice = 105.0,
+                    lowPrice = 92.0,
+                    lastPrice = 93.0, // > pullbackLow (90.0) so ladder stays active, < EMA8/SMA10/SMA20 -> intradayConflict!
+                    totalVolume = 3_500_000.0
+                )
+            )
+        )
+        val harness = createHarness(
+            symbol = "AAPL",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            initialExecutionMode = ExecutionMode.LIVE,
+            liveQuotes = liveQuotes,
+            nowEpochMs = rthNoonMs,
+            twoYearFetcher = { sym, _, _, _ ->
+                Result.success(
+                    TwoYearBarsResult(
+                        symbol = sym,
+                        bars = twoYearCandles,
+                        origin = MarketDataOrigin.LIVE,
+                        tradingDateIso = "2026-11-20"
+                    )
+                )
+            },
+            fundamentalsResult = Result.success(
+                FundamentalSummary(
+                    marketCap = 3_100_000.0,
+                    peRatio = 30.2,
+                    divYieldPct = 0.48,
+                    week52High = 140.0,
+                    week52Low = 85.0,
+                    sector = "Technology"
+                )
+            )
+        )
+        awaitInitialLoad(harness.viewModel)
+
+        // Lazy: still on Chart tab -> Signals has not fetched 2Y bars yet
+        io.mockk.coVerify(exactly = 0) {
+            harness.marketDataRepository.getTwoYearDailyBars(any(), any(), any(), any())
+        }
+        assertNull(harness.viewModel.uiState.value.signalsReport)
+
+        // Select Signals tab -> triggers lazy fetch and merges RTH provisional bar
+        harness.viewModel.selectTab(MarketDetailTab.SIGNALS)
+        testScheduler.advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.isLoadingSignals)
+        assertNotNull(harness.viewModel.uiState.value.signalsReport)
+
+        val state = harness.viewModel.uiState.value
+        val report = state.signalsReport
+        assertNotNull(report)
+        assertEquals(MarketDataOrigin.LIVE, state.signalsDataOrigin)
+        assertTrue(report!!.isProvisionalIntraday)
+        assertEquals("2026-11-20", report.asOfDate)
+        assertEquals(93.0, report.currentClose, 1e-6)
+        assertEquals(twoYearCandles.size + 1, report.ladder.rawRows.size)
+        val anyIntradayConflict = report.ladder.bottomLadder?.steps?.any { it.intradayConflict } == true ||
+            report.ladder.topLadder?.steps?.any { it.intradayConflict } == true
+        assertTrue(anyIntradayConflict)
+    }
+
+    @Test
+    fun `signals Your Position invalidation isolates SHADOW_PAPER in LIVE mode`() = runTest {
+        val afterHoursMs = ZonedDateTime.of(2026, 11, 19, 17, 30, 0, 0, nyZone).toInstant().toEpochMilli()
+        val twoYearCandles = buildRecoveryTwoYearCandles(endDate = java.time.LocalDate.of(2026, 11, 19))
+        val shadowPos = Position(
+            symbol = "AAPL",
+            underlyingSymbol = "AAPL",
+            category = AssetCategory.EQUITY,
+            quantity = java.math.BigDecimal("50"),
+            averageCost = java.math.BigDecimal("110.00"),
+            markPrice = java.math.BigDecimal("94.00"),
+            marketValue = java.math.BigDecimal("4700.00"),
+            unrealizedPnl = java.math.BigDecimal("-800.00"),
+            unrealizedPnlPercent = -14.5,
+            isShadowPosition = true
+        )
+        val shadowAccount = com.schwabquant.app.domain.model.AccountSummary(
+            accountHash = "SHADOW_PAPER",
+            maskedAccountNumber = "SHADOW",
+            executionMode = ExecutionMode.SHADOW,
+            netLiquidationValue = java.math.BigDecimal("25000"),
+            cashBalance = java.math.BigDecimal("20000"),
+            buyingPower = java.math.BigDecimal("20000"),
+            optionBuyingPower = java.math.BigDecimal("20000"),
+            dayPnl = java.math.BigDecimal.ZERO,
+            dayPnlPercent = 0.0,
+            portfolioSpyBetaWeightedDelta = 0.0,
+            updatedAtEpochMs = afterHoursMs
+        )
+
+        val shadowHarness = createHarness(
+            symbol = "AAPL",
+            authStatus = OAuthStatus.NOT_CONFIGURED,
+            positions = listOf(shadowPos),
+            accountSummary = shadowAccount,
+            initialExecutionMode = ExecutionMode.SHADOW,
+            nowEpochMs = afterHoursMs,
+            twoYearFetcher = { sym, _, _, _ ->
+                Result.success(
+                    TwoYearBarsResult(
+                        symbol = sym,
+                        bars = twoYearCandles,
+                        origin = MarketDataOrigin.DEMO,
+                        tradingDateIso = "2026-11-19"
+                    )
+                )
+            }
+        )
+        awaitInitialLoad(shadowHarness.viewModel)
+        shadowHarness.viewModel.selectTab(MarketDetailTab.SIGNALS)
+        testScheduler.advanceUntilIdle()
+        assertFalse(shadowHarness.viewModel.uiState.value.isLoadingSignals)
+        val shadowReport = shadowHarness.viewModel.uiState.value.signalsReport!!
+        assertEquals(ActiveLadderType.BOTTOM, shadowReport.ladder.activeLadder)
+        assertNotNull(shadowReport.positionInvalidation)
+        assertEquals(50.0, shadowReport.positionInvalidation!!.shares, 1e-6)
+
+        // In LIVE mode with SHADOW_PAPER account or shadow position, positionInvalidation must remain null
+        val liveWithShadowHarness = createHarness(
+            symbol = "AAPL",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            positions = listOf(shadowPos.copy(isShadowPosition = false)),
+            accountSummary = shadowAccount.copy(executionMode = ExecutionMode.LIVE),
+            initialExecutionMode = ExecutionMode.LIVE,
+            nowEpochMs = afterHoursMs,
+            twoYearFetcher = { sym, _, _, _ ->
+                Result.success(
+                    TwoYearBarsResult(
+                        symbol = sym,
+                        bars = twoYearCandles,
+                        origin = MarketDataOrigin.LIVE,
+                        tradingDateIso = "2026-11-19"
+                    )
+                )
+            }
+        )
+        awaitInitialLoad(liveWithShadowHarness.viewModel)
+        liveWithShadowHarness.viewModel.selectTab(MarketDetailTab.SIGNALS)
+        testScheduler.advanceUntilIdle()
+        assertFalse(liveWithShadowHarness.viewModel.uiState.value.isLoadingSignals)
+        assertNull(liveWithShadowHarness.viewModel.uiState.value.signalsReport!!.positionInvalidation)
+    }
+
+    @Test
+    fun `signals fails closed in LIVE mode and SHADOW to LIVE purges demo signals without cancelling LIVE load`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val afterHoursMs = ZonedDateTime.of(2026, 11, 19, 17, 30, 0, 0, nyZone).toInstant().toEpochMilli()
+            val liveBars = buildRecoveryTwoYearCandles(endDate = java.time.LocalDate.of(2026, 11, 19))
+            val liveGate = CompletableDeferred<Result<TwoYearBarsResult>>()
+
+            // 1. LIVE fail-closed check
+            val liveFailHarness = createHarness(
+                symbol = "NVDA",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                initialExecutionMode = ExecutionMode.LIVE,
+                nowEpochMs = afterHoursMs,
+                twoYearFetcher = { _, _, _, _ -> Result.failure(RuntimeException("offline")) },
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(liveFailHarness.viewModel)
+            liveFailHarness.viewModel.selectTab(MarketDetailTab.SIGNALS)
+            testScheduler.advanceUntilIdle()
+            val liveFailState = liveFailHarness.viewModel.uiState.value
+            assertEquals(MarketDataOrigin.NONE, liveFailState.signalsDataOrigin)
+            assertNull(liveFailState.signalsReport)
+            assertFalse(liveFailState.isShowingDemoData)
+            assertEquals(MarketDetailViewModel.LIVE_SIGNALS_UNAVAILABLE_MSG, liveFailState.signalsErrorMessage)
+
+            // 2. SHADOW loads DEMO signals -> switch to LIVE purges DEMO signals -> reload uses LIVE gate without cancellation
+            var useGate = false
+            val harness = createHarness(
+                symbol = "NVDA",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                initialExecutionMode = ExecutionMode.SHADOW,
+                nowEpochMs = afterHoursMs,
+                twoYearFetcher = { sym, mode, _, _ ->
+                    if (useGate && mode == ExecutionMode.LIVE) {
+                        liveGate.await()
+                    } else {
+                        Result.success(
+                            TwoYearBarsResult(
+                                symbol = sym,
+                                bars = liveBars,
+                                origin = if (mode == ExecutionMode.LIVE) MarketDataOrigin.LIVE else MarketDataOrigin.DEMO,
+                                tradingDateIso = "2026-11-19"
+                            )
+                        )
+                    }
+                },
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+            harness.viewModel.selectTab(MarketDetailTab.SIGNALS)
+            testScheduler.advanceUntilIdle()
+            assertEquals(MarketDataOrigin.DEMO, harness.viewModel.uiState.value.signalsDataOrigin)
+            assertTrue(harness.viewModel.uiState.value.isShowingDemoData)
+
+            // Flip to LIVE with gated live fetch: demo signals must purge immediately while LIVE load stays active
+            useGate = true
+            harness.executionModeFlow.value = ExecutionMode.LIVE
+            testScheduler.runCurrent()
+
+            assertNull(harness.viewModel.uiState.value.signalsReport)
+            assertEquals(MarketDataOrigin.NONE, harness.viewModel.uiState.value.signalsDataOrigin)
+            assertTrue(harness.viewModel.uiState.value.isLoadingSignals)
+
+            // Emit another overlay snapshot while LIVE signals load is in-flight -> must NOT cancel LIVE load!
+            harness.executionModeFlow.value = ExecutionMode.LIVE
+            testScheduler.runCurrent()
+            assertTrue(harness.viewModel.uiState.value.isLoadingSignals)
+
+            liveGate.complete(
+                Result.success(
+                    TwoYearBarsResult(
+                        symbol = "NVDA",
+                        bars = liveBars,
+                        origin = MarketDataOrigin.LIVE,
+                        tradingDateIso = "2026-11-19"
+                    )
+                )
+            )
+            testScheduler.advanceUntilIdle()
+            assertFalse(harness.viewModel.uiState.value.isLoadingSignals)
+            assertEquals(MarketDataOrigin.LIVE, harness.viewModel.uiState.value.signalsDataOrigin)
+            assertNotNull(harness.viewModel.uiState.value.signalsReport)
+            assertFalse(harness.viewModel.uiState.value.isShowingDemoData)
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `switchTicker cancels in-flight signals load and drops stale ticker commit`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val afterHoursMs = ZonedDateTime.of(2026, 11, 19, 17, 30, 0, 0, nyZone).toInstant().toEpochMilli()
+            val nvdaGate = CompletableDeferred<Result<TwoYearBarsResult>>()
+            val aaplBars = buildRecoveryTwoYearCandles(endDate = java.time.LocalDate.of(2026, 11, 19))
+
+            val harness = createHarness(
+                symbol = "NVDA",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                initialExecutionMode = ExecutionMode.LIVE,
+                nowEpochMs = afterHoursMs,
+                twoYearFetcher = { sym, _, _, _ ->
+                    if (sym == "NVDA") {
+                        nvdaGate.await()
+                    } else {
+                        Result.success(
+                            TwoYearBarsResult(
+                                symbol = sym,
+                                bars = aaplBars,
+                                origin = MarketDataOrigin.LIVE,
+                                tradingDateIso = "2026-11-19"
+                            )
+                        )
+                    }
+                },
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+            harness.viewModel.selectTab(MarketDetailTab.SIGNALS)
+            testScheduler.runCurrent()
+            assertTrue(harness.viewModel.uiState.value.isLoadingSignals)
+
+            harness.viewModel.switchTicker("AAPL")
+            testScheduler.advanceUntilIdle()
+
+            val aaplState = harness.viewModel.uiState.value
+            assertEquals("AAPL", aaplState.symbol)
+            assertEquals("AAPL", aaplState.signalsReport?.symbol)
+            assertFalse(aaplState.isLoadingSignals)
+
+            // Even if NVDA deferred resolves late, stale commit must be ignored
+            nvdaGate.complete(
+                Result.success(
+                    TwoYearBarsResult(
+                        symbol = "NVDA",
+                        bars = aaplBars,
+                        origin = MarketDataOrigin.LIVE,
+                        tradingDateIso = "2026-11-19"
+                    )
+                )
+            )
+            testScheduler.advanceUntilIdle()
+            assertEquals("AAPL", harness.viewModel.uiState.value.symbol)
+            assertEquals("AAPL", harness.viewModel.uiState.value.signalsReport?.symbol)
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `signalsRefreshJob cancels cleanly on switchTicker after onScreenResumed`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val rthNoonMs = ZonedDateTime.of(2026, 11, 20, 12, 0, 0, 0, nyZone).toInstant().toEpochMilli()
+            val bars = buildRecoveryTwoYearCandles(endDate = java.time.LocalDate.of(2026, 11, 19))
+            val fetchCounts = mutableMapOf("NVDA" to 0, "AAPL" to 0)
+            val harness = createHarness(
+                symbol = "NVDA",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                initialExecutionMode = ExecutionMode.LIVE,
+                nowEpochMs = rthNoonMs,
+                twoYearFetcher = { sym, _, _, _ ->
+                    fetchCounts[sym] = (fetchCounts[sym] ?: 0) + 1
+                    Result.success(
+                        TwoYearBarsResult(
+                            symbol = sym,
+                            bars = bars,
+                            origin = MarketDataOrigin.LIVE,
+                            tradingDateIso = "2026-11-20"
+                        )
+                    )
+                },
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+            harness.viewModel.selectTab(MarketDetailTab.SIGNALS)
+            testScheduler.advanceUntilIdle()
+            assertEquals(1, fetchCounts["NVDA"])
+            assertEquals(0, fetchCounts["AAPL"])
+
+            // Screen resumes during RTH (starts polling/refresh loops — do NOT call advanceUntilIdle while visible).
+            harness.viewModel.onScreenResumed()
+            testScheduler.runCurrent()
+
+            // Switch ticker to AAPL -> cancels prior signalsRefreshJob and starts AAPL refresh loop.
+            harness.viewModel.switchTicker("AAPL")
+            testScheduler.runCurrent()
+            assertEquals("AAPL", harness.viewModel.uiState.value.symbol)
+            assertEquals("AAPL", harness.viewModel.uiState.value.signalsReport?.symbol)
+            assertEquals(1, fetchCounts["NVDA"])
+            assertEquals(1, fetchCounts["AAPL"])
+
+            // Advance virtual time 15m + 1s -> only AAPL's RTH refresh fires; NVDA never refreshes again.
+            advanceTimeBy(15 * 60_000L + 1_000L)
+            runCurrent()
+            assertEquals(1, fetchCounts["NVDA"])
+            assertEquals(2, fetchCounts["AAPL"])
+
+            // Pause screen -> stops refresh loop cleanly.
+            harness.viewModel.onScreenPaused()
+            advanceTimeBy(16 * 60_000L)
+            runCurrent()
+            assertEquals(1, fetchCounts["NVDA"])
+            assertEquals(2, fetchCounts["AAPL"])
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    private fun buildRecoveryTwoYearCandles(endDate: java.time.LocalDate): List<ChartCandle> {
+        val closes = buildList {
+            repeat(28) { add(120.0 + (it % 3) * 0.4) }
+            addAll(listOf(116.0, 112.0, 108.0, 104.0, 100.0, 96.0, 93.0, 90.0))
+            addAll(listOf(92.0, 95.0, 101.0)) // Above EMA8/SMA10/SMA20 on settled close
+        }
+        val dates = mutableListOf<java.time.LocalDate>()
+        var cur = endDate
+        repeat(closes.size) {
+            dates.add(cur)
+            cur = cur.minusDays(1)
+            while (cur.dayOfWeek == java.time.DayOfWeek.SATURDAY || cur.dayOfWeek == java.time.DayOfWeek.SUNDAY) {
+                cur = cur.minusDays(1)
+            }
+        }
+        dates.reverse()
+        return closes.mapIndexed { idx, c ->
+            val epoch = dates[idx].atTime(16, 0).atZone(nyZone).toEpochSecond()
+            ChartCandle(
+                epochSeconds = epoch,
+                open = c - 0.5,
+                high = c + 1.0,
+                low = c - 1.0,
+                close = c,
+                volume = 2_000_000L + idx * 10_000L
+            )
+        }
+    }
+
     private fun nvdaOptionPos(
         symbol: String,
         qty: String,
@@ -915,31 +1321,12 @@ class MarketDetailViewModelTest {
         )
     )
 
-    private suspend fun awaitInitialLoad(viewModel: MarketDetailViewModel) {
-        withContext(Dispatchers.Default) {
-            withTimeout(5_000) {
-                viewModel.uiState.first {
-                    !it.isLoadingChart && !it.isLoadingChain && !it.isComputingOptimizer
-                }
-            }
-        }
-    }
-
-    private suspend fun awaitInitialLoadOnDispatcher(
-        viewModel: MarketDetailViewModel,
-        scheduler: kotlinx.coroutines.test.TestCoroutineScheduler
-    ) {
-        withContext(Dispatchers.Default) {
-            withTimeout(5_000) {
-                while (true) {
-                    scheduler.advanceUntilIdle()
-                    val s = viewModel.uiState.value
-                    if (!s.isLoadingChart && !s.isLoadingChain && !s.isComputingOptimizer) break
-                    kotlinx.coroutines.delay(5)
-                }
-            }
-        }
-        scheduler.advanceUntilIdle()
+    private fun TestScope.awaitInitialLoad(viewModel: MarketDetailViewModel) {
+        testScheduler.advanceUntilIdle()
+        val state = viewModel.uiState.value
+        assertFalse(state.isLoadingChart, "Expected chart load to complete")
+        assertFalse(state.isLoadingChain, "Expected chain load to complete")
+        assertFalse(state.isComputingOptimizer, "Expected optimizer compute to complete")
     }
 
     private data class Harness(
@@ -961,13 +1348,26 @@ class MarketDetailViewModelTest {
         chainResult: Result<com.schwabquant.app.data.remote.dto.OptionChainResponseDto> = Result.failure(RuntimeException("skip")),
         initialExecutionMode: ExecutionMode = ExecutionMode.SHADOW,
         pmccLedgerRepository: PmccLedgerRepository? = null,
-        chainFetcher: (suspend (String, Boolean) -> Result<com.schwabquant.app.data.remote.dto.OptionChainResponseDto>)? = null
+        chainFetcher: (suspend (String, Boolean) -> Result<com.schwabquant.app.data.remote.dto.OptionChainResponseDto>)? = null,
+        nowEpochMs: Long = 1_795_120_000_000L,
+        twoYearFetcher: (suspend (String, ExecutionMode, Boolean, Boolean) -> Result<TwoYearBarsResult>)? = null,
+        fundamentalsResult: Result<FundamentalSummary?> = Result.success(null),
+        defaultDispatcher: CoroutineDispatcher = mainDispatcher
     ): Harness {
         val equityQuotesFlow = MutableSharedFlow<LiveEquityQuote>(extraBufferCapacity = 16)
         val executionModeFlow = MutableStateFlow(initialExecutionMode)
         val marketDataRepository = mockk<MarketDataRepository>(relaxed = true) {
             coEvery { getChartCandles(any(), any(), any()) } returns Result.success(liveCandles)
             coEvery { getQuotes(any(), any()) } returns Result.success(liveQuotes)
+            coEvery { getFundamentalSummary(any(), any()) } returns fundamentalsResult
+            if (twoYearFetcher != null) {
+                coEvery { getTwoYearDailyBars(any(), any(), any(), any()) } coAnswers {
+                    twoYearFetcher.invoke(firstArg(), secondArg(), thirdArg(), arg(3))
+                }
+            } else {
+                coEvery { getTwoYearDailyBars(any(), any(), any(), any()) } returns
+                    Result.failure(RuntimeException("no 2y bars"))
+            }
             if (chainFetcher != null) {
                 coEvery { getSingleTickerOptionChain(any(), any()) } coAnswers {
                     chainFetcher.invoke(firstArg(), secondArg())
@@ -998,6 +1398,28 @@ class MarketDetailViewModelTest {
             every { executionMode } returns executionModeFlow
         }
         val stagedOrderHolder = StagedOrderHolder()
+        val stockAnalyzerEngine = StockAnalyzerEngine(
+            zoneDetector = SupportResistanceZoneDetector(),
+            ladderStateMachine = LadderStateMachine()
+        )
+        val oddsProvider = object : LadderOddsProvider {
+            override suspend fun load(): LadderOddsTable = LadderOddsTable(
+                schemaVersion = 1,
+                methodology = "Unit test table",
+                groups = listOf(
+                    SectorOddsGroup(groupId = "ALL_STOCKS", displayName = "All Stocks", rows = emptyList())
+                )
+            )
+        }
+        val loadSignalsUseCase = LoadStockAnalyzerSignalsUseCase(
+            marketDataRepository = marketDataRepository,
+            authRepository = authRepository,
+            stockAnalyzerEngine = stockAnalyzerEngine,
+            ladderOddsProvider = oddsProvider,
+            marketSessionResolver = MarketSessionResolver(),
+            nowEpochMsProvider = { nowEpochMs },
+            defaultDispatcher = defaultDispatcher
+        )
 
         val viewModel = MarketDetailViewModel(
             savedStateHandle = SavedStateHandle(mapOf(NavRoutes.MARKET_DETAIL_ARG_SYMBOL to symbol)),
@@ -1020,7 +1442,11 @@ class MarketDetailViewModelTest {
             regimeStateHolder = RegimeStateHolder(),
             stagedOrderHolder = stagedOrderHolder,
             preferences = preferences,
-            pmccLedgerRepository = pmccLedgerRepository
+            pmccLedgerRepository = pmccLedgerRepository,
+            loadStockAnalyzerSignalsUseCase = loadSignalsUseCase,
+            stockAnalyzerEngine = stockAnalyzerEngine,
+            nowEpochMsProvider = { nowEpochMs },
+            defaultDispatcher = defaultDispatcher
         )
         createdViewModels += viewModel
         return Harness(
