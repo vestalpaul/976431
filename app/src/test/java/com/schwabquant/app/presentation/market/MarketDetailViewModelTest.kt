@@ -7,6 +7,7 @@ import com.schwabquant.app.core.handoff.OptimizerDeepAnalysisFormatter
 import com.schwabquant.app.core.quant.ChartCandle
 import com.schwabquant.app.core.quant.ChartIndicatorCalculator
 import com.schwabquant.app.core.quant.ChartTimeframe
+import com.schwabquant.app.core.quant.ChartTimezoneCatalog
 import com.schwabquant.app.core.quant.OptionChainParser
 import com.schwabquant.app.core.quant.OptionsChainBoardBuilder
 import com.schwabquant.app.core.quant.SpreadDraftAssembler
@@ -20,6 +21,7 @@ import com.schwabquant.app.data.remote.streamer.StreamerConnectionState
 import com.schwabquant.app.data.repository.DemoChartCandleProvider
 import com.schwabquant.app.data.repository.DemoOptionChainProvider
 import com.schwabquant.app.core.quant.analyzer.ActiveLadderType
+import com.schwabquant.app.core.quant.analyzer.AnalyzerChartOverlayBuilder
 import com.schwabquant.app.core.quant.analyzer.LadderOddsProvider
 import com.schwabquant.app.core.quant.analyzer.LadderOddsTable
 import com.schwabquant.app.core.quant.analyzer.LadderStateMachine
@@ -47,6 +49,8 @@ import com.schwabquant.app.domain.repository.SentinelRepository
 import com.schwabquant.app.domain.usecase.AnalyzeSingleTickerStrategiesUseCase
 import com.schwabquant.app.domain.usecase.LoadStockAnalyzerSignalsUseCase
 import com.schwabquant.app.domain.usecase.MarketSessionResolver
+import com.schwabquant.app.presentation.market.chart.JsPriceLine
+import com.schwabquant.app.presentation.market.chart.resolveEffectiveBasePriceLines
 import com.schwabquant.app.presentation.navigation.NavRoutes
 import io.mockk.coEvery
 import io.mockk.every
@@ -1235,6 +1239,441 @@ class MarketDetailViewModelTest {
         }
     }
 
+    @Test
+    fun `V2-4 chart timezone preference updates uiState and persists via AppPreferencesDataStore`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val harness = createHarness(
+                authStatus = OAuthStatus.NOT_CONFIGURED,
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+
+            assertTrue(harness.viewModel.uiState.value.chartTimezone.isSystemDefault)
+
+            harness.viewModel.setChartTimezone("America/New_York")
+            testScheduler.advanceUntilIdle()
+            assertEquals("America/New_York", harness.chartTimezoneFlow.value)
+            assertFalse(harness.viewModel.uiState.value.chartTimezone.isSystemDefault)
+            assertEquals("America/New_York", harness.viewModel.uiState.value.chartTimezone.ianaId)
+
+            harness.viewModel.setChartTimezone("")
+            testScheduler.advanceUntilIdle()
+            assertEquals("", harness.chartTimezoneFlow.value)
+            assertTrue(harness.viewModel.uiState.value.chartTimezone.isSystemDefault)
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `V2-4 analyzer overlay toggles lazy-load 2Y signals adapt intraday vs daily AVWAP purge DEMO on SHADOW to LIVE and clear on switchTicker`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val endDate = java.time.LocalDate.of(2026, 11, 19)
+            val recoveryBars = buildRecoveryTwoYearCandles(endDate)
+            val fetchCounts = mutableMapOf<String, Int>()
+            val harness = createHarness(
+                symbol = "NVDA",
+                authStatus = OAuthStatus.NOT_CONFIGURED,
+                initialExecutionMode = ExecutionMode.SHADOW,
+                nowEpochMs = endDate.atTime(20, 0).atZone(nyZone).toInstant().toEpochMilli(),
+                twoYearFetcher = { sym, mode, _, _ ->
+                    fetchCounts[sym] = (fetchCounts[sym] ?: 0) + 1
+                    if (mode == ExecutionMode.LIVE) {
+                        Result.failure(RuntimeException("live 2y unavailable"))
+                    } else {
+                        Result.success(
+                            TwoYearBarsResult(
+                                symbol = sym,
+                                bars = recoveryBars,
+                                origin = MarketDataOrigin.DEMO,
+                                tradingDateIso = endDate.toString()
+                            )
+                        )
+                    }
+                },
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+
+            assertEquals(0, fetchCounts["NVDA"] ?: 0)
+            assertNull(harness.viewModel.uiState.value.analyzerChartOverlays)
+
+            // Enabling S/R Zones lazily fetches 2Y signals and surfaces DEMO overlay provenance
+            harness.viewModel.toggleAnalyzerZones()
+            testScheduler.advanceUntilIdle()
+            assertEquals(1, fetchCounts["NVDA"] ?: 0)
+            val zonesOnly = harness.viewModel.uiState.value.analyzerChartOverlays
+            assertNotNull(zonesOnly)
+            assertEquals(MarketDataOrigin.DEMO, harness.viewModel.uiState.value.analyzerOverlayOrigin)
+            assertTrue(harness.viewModel.uiState.value.isShowingDemoData)
+
+            // Enabling AVWAP on D1 emits daily curves without re-fetching 2Y bars
+            harness.viewModel.toggleAnalyzerAvwap()
+            testScheduler.advanceUntilIdle()
+            assertEquals(1, fetchCounts["NVDA"] ?: 0)
+            val dailyOverlays = harness.viewModel.uiState.value.analyzerChartOverlays
+            assertNotNull(dailyOverlays)
+            assertFalse(dailyOverlays!!.isIntradayTimeframe)
+            assertTrue(dailyOverlays.avwapCurves.isNotEmpty())
+            assertTrue(dailyOverlays.keyLevels.none { it.style == AnalyzerChartOverlayBuilder.STYLE_AVWAP_REF })
+
+            // Switching to M5 suppresses multi-day curves and emits AVWAP_REF lines instead
+            harness.viewModel.selectTimeframe(ChartTimeframe.M5)
+            testScheduler.advanceUntilIdle()
+            val intradayOverlays = harness.viewModel.uiState.value.analyzerChartOverlays
+            assertNotNull(intradayOverlays)
+            assertTrue(intradayOverlays!!.isIntradayTimeframe)
+            assertTrue(intradayOverlays.avwapCurves.isEmpty())
+            assertTrue(intradayOverlays.keyLevels.any { it.style == AnalyzerChartOverlayBuilder.STYLE_AVWAP_REF })
+
+            // SHADOW -> LIVE transition purges DEMO overlays fail-closed
+            harness.executionModeFlow.value = ExecutionMode.LIVE
+            testScheduler.advanceUntilIdle()
+            assertNull(harness.viewModel.uiState.value.analyzerChartOverlays)
+            assertEquals(MarketDataOrigin.NONE, harness.viewModel.uiState.value.analyzerOverlayOrigin)
+            assertFalse(harness.viewModel.uiState.value.isShowingDemoData)
+
+            // Switching back to SHADOW and switching ticker clears stale overlays before reloading
+            harness.executionModeFlow.value = ExecutionMode.SHADOW
+            testScheduler.advanceUntilIdle()
+            harness.viewModel.switchTicker("AAPL")
+            testScheduler.runCurrent()
+            assertEquals("AAPL", harness.viewModel.uiState.value.symbol)
+            testScheduler.advanceUntilIdle()
+            assertEquals("AAPL", harness.viewModel.uiState.value.analyzerChartOverlays?.symbol)
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `V2-4 LIVE mode with SHADOW_PAPER account or shadow equity position strictly blocks POSITION_COST and AVG lines`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val endDate = java.time.LocalDate.of(2026, 11, 19)
+            val recoveryBars = buildRecoveryTwoYearCandles(endDate)
+            val shadowPosition = Position(
+                symbol = "NVDA",
+                underlyingSymbol = "NVDA",
+                category = AssetCategory.EQUITY,
+                quantity = java.math.BigDecimal("25"),
+                averageCost = java.math.BigDecimal("98.50"),
+                markPrice = java.math.BigDecimal("101.00"),
+                marketValue = java.math.BigDecimal("2525.00"),
+                unrealizedPnl = java.math.BigDecimal("62.50"),
+                unrealizedPnlPercent = 2.54,
+                isShadowPosition = true
+            )
+            val liveHarness = createHarness(
+                symbol = "NVDA",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                liveCandles = recoveryBars,
+                positions = listOf(shadowPosition),
+                accountSummary = com.schwabquant.app.domain.model.AccountSummary(
+                    accountHash = "SHADOW_PAPER",
+                    maskedAccountNumber = "SHADOW",
+                    executionMode = ExecutionMode.LIVE,
+                    netLiquidationValue = java.math.BigDecimal("12525"),
+                    cashBalance = java.math.BigDecimal("10000"),
+                    buyingPower = java.math.BigDecimal("10000"),
+                    optionBuyingPower = java.math.BigDecimal("10000"),
+                    dayPnl = java.math.BigDecimal.ZERO,
+                    dayPnlPercent = 0.0,
+                    portfolioSpyBetaWeightedDelta = 0.0,
+                    updatedAtEpochMs = 1L
+                ),
+                initialExecutionMode = ExecutionMode.LIVE,
+                nowEpochMs = endDate.atTime(20, 0).atZone(nyZone).toInstant().toEpochMilli(),
+                twoYearFetcher = { sym, _, _, _ ->
+                    Result.success(
+                        TwoYearBarsResult(
+                            symbol = sym,
+                            bars = recoveryBars,
+                            origin = MarketDataOrigin.LIVE,
+                            tradingDateIso = endDate.toString()
+                        )
+                    )
+                },
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(liveHarness.viewModel)
+            liveHarness.viewModel.toggleAnalyzerLevels()
+            testScheduler.advanceUntilIdle()
+
+            val state = liveHarness.viewModel.uiState.value
+            val overlays = state.analyzerChartOverlays
+            assertNotNull(overlays)
+            assertTrue(
+                overlays!!.keyLevels.any { it.style == AnalyzerChartOverlayBuilder.STYLE_WRONG_IF },
+                "Expected WRONG_IF line from active LIVE bottom ladder"
+            )
+            assertTrue(
+                overlays.keyLevels.none { it.style == AnalyzerChartOverlayBuilder.STYLE_POSITION_COST },
+                "LIVE mode must never render SHADOW_PAPER position cost line"
+            )
+            assertTrue(
+                state.baseOverlayPriceLines.none { it.title == "AVG" },
+                "LIVE mode must never render SHADOW_PAPER AVG base price line"
+            )
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `V2-4 LIVE non-shadow equity position deduplicates AVG when Levels is ON and restores AVG when OFF`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val endDate = java.time.LocalDate.of(2026, 11, 19)
+            val recoveryBars = buildRecoveryTwoYearCandles(endDate)
+            val liveEquityPosition = Position(
+                symbol = "NVDA",
+                underlyingSymbol = "NVDA",
+                category = AssetCategory.EQUITY,
+                quantity = java.math.BigDecimal("25"),
+                averageCost = java.math.BigDecimal("98.50"),
+                markPrice = java.math.BigDecimal("101.00"),
+                marketValue = java.math.BigDecimal("2525.00"),
+                unrealizedPnl = java.math.BigDecimal("62.50"),
+                unrealizedPnlPercent = 2.54,
+                isShadowPosition = false
+            )
+            val harness = createHarness(
+                symbol = "NVDA",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                liveCandles = recoveryBars,
+                positions = listOf(liveEquityPosition),
+                accountSummary = com.schwabquant.app.domain.model.AccountSummary(
+                    accountHash = "LIVE_HASH_01",
+                    maskedAccountNumber = "...4321",
+                    executionMode = ExecutionMode.LIVE,
+                    netLiquidationValue = java.math.BigDecimal("25000"),
+                    cashBalance = java.math.BigDecimal("20000"),
+                    buyingPower = java.math.BigDecimal("20000"),
+                    optionBuyingPower = java.math.BigDecimal("20000"),
+                    dayPnl = java.math.BigDecimal.ZERO,
+                    dayPnlPercent = 0.0,
+                    portfolioSpyBetaWeightedDelta = 0.0,
+                    updatedAtEpochMs = 1L
+                ),
+                initialExecutionMode = ExecutionMode.LIVE,
+                nowEpochMs = endDate.atTime(20, 0).atZone(nyZone).toInstant().toEpochMilli(),
+                twoYearFetcher = { sym, _, _, _ ->
+                    Result.success(
+                        TwoYearBarsResult(
+                            symbol = sym,
+                            bars = recoveryBars,
+                            origin = MarketDataOrigin.LIVE,
+                            tradingDateIso = endDate.toString()
+                        )
+                    )
+                },
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+
+            // Levels OFF initially: base AVG line is preserved
+            val initialState = harness.viewModel.uiState.value
+            assertTrue(initialState.baseOverlayPriceLines.any { it.title == "AVG" })
+            val baseWithTrigger = initialState.baseOverlayPriceLines + JsPriceLine(
+                price = 95.0,
+                color = "#FF5252",
+                lineWidth = 2,
+                dashed = true,
+                title = "SL"
+            )
+            assertTrue(
+                resolveEffectiveBasePriceLines(baseWithTrigger, initialState.analyzerChartOverlays)
+                    .any { it.title == "AVG" }
+            )
+
+            // Toggle Levels ON: analyzer emits POSITION_COST ("AVG COST") and base "AVG" is stripped
+            harness.viewModel.toggleAnalyzerLevels()
+            testScheduler.advanceUntilIdle()
+
+            val stateLevelsOn = harness.viewModel.uiState.value
+            val overlaysOn = stateLevelsOn.analyzerChartOverlays
+            assertNotNull(overlaysOn)
+            assertTrue(
+                overlaysOn!!.keyLevels.any {
+                    it.style == AnalyzerChartOverlayBuilder.STYLE_POSITION_COST && it.label == "AVG COST"
+                }
+            )
+            val filteredWithTrigger = resolveEffectiveBasePriceLines(
+                baseLines = stateLevelsOn.baseOverlayPriceLines + JsPriceLine(
+                    price = 95.0,
+                    color = "#FF5252",
+                    lineWidth = 2,
+                    dashed = true,
+                    title = "SL"
+                ),
+                analyzerOverlays = overlaysOn
+            )
+            assertTrue(filteredWithTrigger.none { it.title == "AVG" })
+            assertTrue(filteredWithTrigger.any { it.title == "SL" })
+
+            // Toggle Levels back OFF: base "AVG" is restored
+            harness.viewModel.toggleAnalyzerLevels()
+            testScheduler.advanceUntilIdle()
+
+            val stateLevelsOff = harness.viewModel.uiState.value
+            assertTrue(
+                resolveEffectiveBasePriceLines(
+                    baseLines = stateLevelsOff.baseOverlayPriceLines,
+                    analyzerOverlays = stateLevelsOff.analyzerChartOverlays
+                ).any { it.title == "AVG" }
+            )
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `V2-4 gated switchTicker clears candles chartDataOrigin and analyzerChartOverlays before new fetch completes`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val endDate = java.time.LocalDate.of(2026, 11, 19)
+            val recoveryBars = buildRecoveryTwoYearCandles(endDate)
+            val aaplCandlesGate = CompletableDeferred<Result<List<ChartCandle>>>()
+            val aaplSignalsGate = CompletableDeferred<Result<TwoYearBarsResult>>()
+
+            val harness = createHarness(
+                symbol = "NVDA",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                liveCandles = recoveryBars,
+                initialExecutionMode = ExecutionMode.SHADOW,
+                nowEpochMs = endDate.atTime(20, 0).atZone(nyZone).toInstant().toEpochMilli(),
+                candlesFetcher = { sym, _, _ ->
+                    if (sym == "AAPL") {
+                        aaplCandlesGate.await()
+                    } else {
+                        Result.success(recoveryBars)
+                    }
+                },
+                twoYearFetcher = { sym, _, _, _ ->
+                    if (sym == "AAPL") {
+                        aaplSignalsGate.await()
+                    } else {
+                        Result.success(
+                            TwoYearBarsResult(
+                                symbol = sym,
+                                bars = recoveryBars,
+                                origin = MarketDataOrigin.DEMO,
+                                tradingDateIso = endDate.toString()
+                            )
+                        )
+                    }
+                },
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+            harness.viewModel.toggleAnalyzerZones()
+            testScheduler.advanceUntilIdle()
+
+            val nvdaState = harness.viewModel.uiState.value
+            assertTrue(nvdaState.candles.isNotEmpty())
+            assertEquals(MarketDataOrigin.LIVE, nvdaState.chartDataOrigin)
+            assertEquals("NVDA", nvdaState.analyzerChartOverlays?.symbol)
+
+            // Switch ticker while AAPL candle and signal fetches are suspended
+            harness.viewModel.switchTicker("AAPL")
+            testScheduler.runCurrent()
+
+            val pendingAaplState = harness.viewModel.uiState.value
+            assertEquals("AAPL", pendingAaplState.symbol)
+            assertTrue(pendingAaplState.candles.isEmpty())
+            assertEquals(MarketDataOrigin.NONE, pendingAaplState.chartDataOrigin)
+            assertNull(pendingAaplState.analyzerChartOverlays)
+            assertEquals(MarketDataOrigin.NONE, pendingAaplState.analyzerOverlayOrigin)
+
+            // Release gates and verify AAPL populates cleanly
+            aaplCandlesGate.complete(Result.success(recoveryBars))
+            aaplSignalsGate.complete(
+                Result.success(
+                    TwoYearBarsResult(
+                        symbol = "AAPL",
+                        bars = recoveryBars,
+                        origin = MarketDataOrigin.DEMO,
+                        tradingDateIso = endDate.toString()
+                    )
+                )
+            )
+            testScheduler.advanceUntilIdle()
+
+            val loadedAaplState = harness.viewModel.uiState.value
+            assertEquals("AAPL", loadedAaplState.symbol)
+            assertTrue(loadedAaplState.candles.isNotEmpty())
+            assertEquals(MarketDataOrigin.LIVE, loadedAaplState.chartDataOrigin)
+            assertEquals("AAPL", loadedAaplState.analyzerChartOverlays?.symbol)
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `V2-4 SHADOW to LIVE DEMO purge with failing LIVE candle fetch clears candles origin and overlays for empty canvas reset`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val endDate = java.time.LocalDate.of(2026, 11, 19)
+            val recoveryBars = buildRecoveryTwoYearCandles(endDate)
+
+            val harness = createHarness(
+                symbol = "NVDA",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                initialExecutionMode = ExecutionMode.SHADOW,
+                nowEpochMs = endDate.atTime(20, 0).atZone(nyZone).toInstant().toEpochMilli(),
+                candlesFetcher = { _, _, _ ->
+                    Result.failure(RuntimeException("live candles unavailable"))
+                },
+                twoYearFetcher = { sym, mode, _, _ ->
+                    if (mode == ExecutionMode.LIVE) {
+                        Result.failure(RuntimeException("live 2y unavailable"))
+                    } else {
+                        Result.success(
+                            TwoYearBarsResult(
+                                symbol = sym,
+                                bars = recoveryBars,
+                                origin = MarketDataOrigin.DEMO,
+                                tradingDateIso = endDate.toString()
+                            )
+                        )
+                    }
+                },
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+            harness.viewModel.toggleAnalyzerZones()
+            testScheduler.advanceUntilIdle()
+
+            val shadowState = harness.viewModel.uiState.value
+            assertTrue(shadowState.candles.isNotEmpty())
+            assertEquals(MarketDataOrigin.DEMO, shadowState.chartDataOrigin)
+            assertTrue(shadowState.isShowingDemoData)
+            assertNotNull(shadowState.analyzerChartOverlays)
+
+            // Transition SHADOW -> LIVE while LIVE candle & 2Y fetches fail
+            harness.executionModeFlow.value = ExecutionMode.LIVE
+            testScheduler.advanceUntilIdle()
+
+            val liveState = harness.viewModel.uiState.value
+            assertTrue(liveState.candles.isEmpty())
+            assertEquals(MarketDataOrigin.NONE, liveState.chartDataOrigin)
+            assertFalse(liveState.isShowingDemoData)
+            assertNull(liveState.analyzerChartOverlays)
+            assertEquals(MarketDataOrigin.NONE, liveState.analyzerOverlayOrigin)
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
     private fun buildRecoveryTwoYearCandles(endDate: java.time.LocalDate): List<ChartCandle> {
         val closes = buildList {
             repeat(28) { add(120.0 + (it % 3) * 0.4) }
@@ -1335,7 +1774,8 @@ class MarketDetailViewModelTest {
         val sentinelRepository: SentinelRepository,
         val stagedOrderHolder: StagedOrderHolder,
         val marketDataRepository: MarketDataRepository,
-        val executionModeFlow: MutableStateFlow<ExecutionMode>
+        val executionModeFlow: MutableStateFlow<ExecutionMode>,
+        val chartTimezoneFlow: MutableStateFlow<String>
     )
 
     private fun createHarness(
@@ -1350,14 +1790,22 @@ class MarketDetailViewModelTest {
         pmccLedgerRepository: PmccLedgerRepository? = null,
         chainFetcher: (suspend (String, Boolean) -> Result<com.schwabquant.app.data.remote.dto.OptionChainResponseDto>)? = null,
         nowEpochMs: Long = 1_795_120_000_000L,
+        candlesFetcher: (suspend (String, ChartTimeframe, Boolean) -> Result<List<ChartCandle>>)? = null,
         twoYearFetcher: (suspend (String, ExecutionMode, Boolean, Boolean) -> Result<TwoYearBarsResult>)? = null,
         fundamentalsResult: Result<FundamentalSummary?> = Result.success(null),
         defaultDispatcher: CoroutineDispatcher = mainDispatcher
     ): Harness {
         val equityQuotesFlow = MutableSharedFlow<LiveEquityQuote>(extraBufferCapacity = 16)
         val executionModeFlow = MutableStateFlow(initialExecutionMode)
+        val chartTimezoneFlow = MutableStateFlow(ChartTimezoneCatalog.SYSTEM_DEFAULT_TIMEZONE_ID)
         val marketDataRepository = mockk<MarketDataRepository>(relaxed = true) {
-            coEvery { getChartCandles(any(), any(), any()) } returns Result.success(liveCandles)
+            if (candlesFetcher != null) {
+                coEvery { getChartCandles(any(), any(), any()) } coAnswers {
+                    candlesFetcher.invoke(firstArg(), secondArg(), thirdArg())
+                }
+            } else {
+                coEvery { getChartCandles(any(), any(), any()) } returns Result.success(liveCandles)
+            }
             coEvery { getQuotes(any(), any()) } returns Result.success(liveQuotes)
             coEvery { getFundamentalSummary(any(), any()) } returns fundamentalsResult
             if (twoYearFetcher != null) {
@@ -1396,6 +1844,10 @@ class MarketDetailViewModelTest {
         }
         val preferences = mockk<AppPreferencesDataStore>(relaxed = true) {
             every { executionMode } returns executionModeFlow
+            every { chartTimezoneId } returns chartTimezoneFlow
+            coEvery { setChartTimezoneId(any()) } coAnswers {
+                chartTimezoneFlow.value = firstArg<String>().trim()
+            }
         }
         val stagedOrderHolder = StagedOrderHolder()
         val stockAnalyzerEngine = StockAnalyzerEngine(
@@ -1455,7 +1907,8 @@ class MarketDetailViewModelTest {
             sentinelRepository = sentinelRepository,
             stagedOrderHolder = stagedOrderHolder,
             marketDataRepository = marketDataRepository,
-            executionModeFlow = executionModeFlow
+            executionModeFlow = executionModeFlow,
+            chartTimezoneFlow = chartTimezoneFlow
         )
     }
 }

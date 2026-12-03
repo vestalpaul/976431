@@ -94,14 +94,123 @@
 
       let rsiGuideLines = [];
       let activePriceLines = [];
+      let analyzerPriceLines = [];
+      let analyzerSeries = [];
+      let lastOverlayPayloadJson = null;
+      let activeTimeZone = null;
+      let activeIsIntraday = false;
+      let formatterCache = {};
       let lastCandleTime = null;
       let barLookup = new Map();
+      let candleDateToTime = new Map();
+      let sortedCandleDates = [];
       let indLookup = {
         ema9: new Map(), ema21: new Map(), sma50: new Map(), sma200: new Map(),
         rmaFast: new Map(), rmaSlow: new Map(), vwap: new Map(), rsi: new Map()
       };
       let lastTelemetryMs = 0;
       let isSyncingRange = false;
+
+      function ZoneBandPrimitive() {
+        this._series = null;
+        this._requestUpdate = null;
+        this._zones = [];
+      }
+      ZoneBandPrimitive.prototype.attached = function (param) {
+        this._series = param.series;
+        this._requestUpdate = param.requestUpdate;
+      };
+      ZoneBandPrimitive.prototype.detached = function () {
+        this._series = null;
+        this._requestUpdate = null;
+      };
+      ZoneBandPrimitive.prototype.setZones = function (zones) {
+        this._zones = zones || [];
+        if (this._requestUpdate) {
+          try { this._requestUpdate(); } catch (e) {}
+        }
+      };
+      ZoneBandPrimitive.prototype.paneViews = function () {
+        const self = this;
+        return [{
+          zOrder: function () { return 'bottom'; },
+          renderer: function () {
+            return {
+              draw: function (target) {
+                if (!self._series || !self._zones || self._zones.length === 0) return;
+                target.useMediaCoordinateSpace(function (scope) {
+                  const ctx = scope.context;
+                  const width = scope.mediaSize.width;
+                  const height = scope.mediaSize.height;
+                  for (let i = 0; i < self._zones.length; i++) {
+                    const z = self._zones[i];
+                    const yHigh = self._series.priceToCoordinate(z.highPrice);
+                    const yLow = self._series.priceToCoordinate(z.lowPrice);
+                    if (yHigh === null || yLow === null || !isFinite(yHigh) || !isFinite(yLow)) continue;
+                    const top = Math.min(yHigh, yLow);
+                    const rawH = Math.abs(yLow - yHigh);
+                    const bandH = Math.max(2, rawH);
+                    if (top + bandH < 0 || top > height) continue;
+                    ctx.fillStyle = z.fillColor;
+                    ctx.fillRect(0, top, width, bandH);
+                  }
+                });
+              }
+            };
+          }
+        }];
+      };
+
+      let zoneBandPrimitive = null;
+      try {
+        if (typeof candleSeries.attachPrimitive === 'function') {
+          zoneBandPrimitive = new ZoneBandPrimitive();
+          candleSeries.attachPrimitive(zoneBandPrimitive);
+        }
+      } catch (e) {
+        zoneBandPrimitive = null;
+      }
+
+      function timeToUtcIsoDate(timeVal) {
+        if (timeVal && typeof timeVal === 'object' && typeof timeVal.year === 'number') {
+          const mm = String(timeVal.month).padStart(2, '0');
+          const dd = String(timeVal.day).padStart(2, '0');
+          return String(timeVal.year) + '-' + mm + '-' + dd;
+        }
+        const sec = Number(timeVal);
+        if (!isFinite(sec)) return '';
+        return new Date(sec * 1000).toISOString().slice(0, 10);
+      }
+
+      function timeToDate(timeVal) {
+        if (timeVal && typeof timeVal === 'object' && typeof timeVal.year === 'number') {
+          return new Date(Date.UTC(timeVal.year, timeVal.month - 1, timeVal.day, 12, 0, 0));
+        }
+        return new Date(Number(timeVal) * 1000);
+      }
+
+      function getCachedFormatter(key, opts) {
+        if (formatterCache[key]) return formatterCache[key];
+        try {
+          const fmt = new Intl.DateTimeFormat('en-US', opts);
+          formatterCache[key] = fmt;
+          return fmt;
+        } catch (e) {
+          const fallbackOpts = Object.assign({}, opts);
+          delete fallbackOpts.timeZone;
+          const fallbackFmt = new Intl.DateTimeFormat('en-US', fallbackOpts);
+          formatterCache[key] = fallbackFmt;
+          return fallbackFmt;
+        }
+      }
+
+      function formatChartTime(timeVal, opts) {
+        const d = timeToDate(timeVal);
+        if (isNaN(d.getTime())) return '';
+        const key = (opts.timeZone || 'LOCAL') + '|' + (opts.year || '') + '|' + (opts.month || '') + '|' +
+          (opts.day || '') + '|' + (opts.hour || '') + '|' + (opts.minute || '') + '|' + (opts.second || '');
+        return getCachedFormatter(key, opts).format(d);
+      }
 
       function syncRsiGuides(rsiMode) {
         rsiGuideLines.forEach(function (pl) {
@@ -224,19 +333,26 @@
 
       window.sqSetChartData = function (payloadJsonStr) {
         try {
-          const data = JSON.parse(payloadJsonStr);
-          candleSeries.setData(data.candles || []);
-          volumeSeries.setData(data.volume || []);
-
-          barLookup = new Map();
+          const data = JSON.parse(payloadJsonStr) || {};
           const cArr = data.candles || [];
-          lastCandleTime = cArr.length > 0 ? Number(cArr[cArr.length - 1].time) : null;
           const vArr = data.volume || [];
+          candleSeries.setData(cArr);
+          volumeSeries.setData(vArr);
+
+          barLookup.clear();
+          candleDateToTime.clear();
+          sortedCandleDates = [];
+          lastCandleTime = cArr.length > 0 ? Number(cArr[cArr.length - 1].time) : null;
           const vByTime = new Map();
           for (let i = 0; i < vArr.length; i++) vByTime.set(vArr[i].time, Math.round(vArr[i].value));
           for (let i = 0; i < cArr.length; i++) {
             const c = cArr[i];
             barLookup.set(c.time, { open: c.open, high: c.high, low: c.low, close: c.close, volume: vByTime.get(c.time) || 0 });
+            const iso = timeToUtcIsoDate(c.time);
+            if (iso) {
+              candleDateToTime.set(iso, c.time);
+              sortedCandleDates.push({ isoDate: iso, time: c.time });
+            }
           }
 
           ema9Series.setData(data.ema9 || []);
@@ -262,11 +378,32 @@
             rsiSeries.setData(data.rsi);
             syncRsiGuides(data.rsiMode);
           } else {
+            rsiGuideLines.forEach(function (pl) {
+              try { rsiSeries.removePriceLine(pl); } catch (e) {}
+            });
+            rsiGuideLines = [];
             rsiSeries.setData([]);
           }
           resizeCharts();
 
-          if (data.fitContent) {
+          if (cArr.length === 0) {
+            if (typeof candleSeries.setMarkers === 'function') {
+              try { candleSeries.setMarkers([]); } catch (e) {}
+            }
+            if (typeof mainChart.clearCrosshairPosition === 'function') {
+              try { mainChart.clearCrosshairPosition(); } catch (e) {}
+            }
+            if (typeof rsiChart.clearCrosshairPosition === 'function') {
+              try { rsiChart.clearCrosshairPosition(); } catch (e) {}
+            }
+            if (window.SchwabQuantChartBridge && window.SchwabQuantChartBridge.onCrosshairMove) {
+              try { window.SchwabQuantChartBridge.onCrosshairMove(JSON.stringify({ active: false })); } catch (e) {}
+            }
+            lastOverlayPayloadJson = null;
+            clearAnalyzerOverlays();
+          }
+
+          if (data.fitContent && cArr.length > 0) {
             mainChart.timeScale().fitContent();
           }
           if (hasRsi) {
@@ -277,11 +414,17 @@
               isSyncingRange = false;
             }
           }
+          if (cArr.length > 0 && lastOverlayPayloadJson !== null) {
+            window.sqSetAnalyzerOverlays(lastOverlayPayloadJson);
+          }
         } catch (e) {}
       };
 
       window.sqUpdateLiveBar = function (barJsonStr) {
         try {
+          if (lastCandleTime === null) {
+            return;
+          }
           const update = JSON.parse(barJsonStr);
           if (update.candle) {
             const c = update.candle;
@@ -329,6 +472,281 @@
               title: item.title || ''
             });
             activePriceLines.push(created);
+          }
+        } catch (e) {}
+      };
+
+      window.sqSetChartTimezone = function (ianaZoneId, isIntraday) {
+        try {
+          let validatedZone = null;
+          if (ianaZoneId && typeof ianaZoneId === 'string') {
+            try {
+              new Intl.DateTimeFormat('en-US', { timeZone: ianaZoneId });
+              validatedZone = ianaZoneId;
+            } catch (err) {
+              validatedZone = null;
+            }
+          }
+          activeTimeZone = validatedZone;
+          activeIsIntraday = !!isIntraday;
+          formatterCache = {};
+
+          const axisTz = activeIsIntraday ? activeTimeZone : 'UTC';
+          mainChart.applyOptions({
+            localization: {
+              timeFormatter: function (time) {
+                if (activeIsIntraday) {
+                  const opts = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false };
+                  if (activeTimeZone) opts.timeZone = activeTimeZone;
+                  return formatChartTime(time, opts);
+                }
+                return formatChartTime(time, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
+              }
+            },
+            timeScale: {
+              timeVisible: activeIsIntraday,
+              secondsVisible: false,
+              tickMarkFormatter: function (time, tickMarkType) {
+                const opts = {};
+                if (axisTz) opts.timeZone = axisTz;
+                if (tickMarkType === 0) {
+                  opts.year = 'numeric';
+                } else if (tickMarkType === 1) {
+                  opts.month = 'short';
+                  opts.year = '2-digit';
+                } else if (tickMarkType === 2) {
+                  opts.month = 'short';
+                  opts.day = 'numeric';
+                } else if (tickMarkType === 3) {
+                  if (activeIsIntraday) {
+                    opts.hour = '2-digit';
+                    opts.minute = '2-digit';
+                    opts.hour12 = false;
+                  } else {
+                    opts.month = 'short';
+                    opts.day = 'numeric';
+                  }
+                } else if (tickMarkType === 4) {
+                  if (activeIsIntraday) {
+                    opts.hour = '2-digit';
+                    opts.minute = '2-digit';
+                    opts.second = '2-digit';
+                    opts.hour12 = false;
+                  } else {
+                    opts.month = 'short';
+                    opts.day = 'numeric';
+                  }
+                } else {
+                  opts.month = 'short';
+                  opts.day = 'numeric';
+                }
+                return formatChartTime(time, opts);
+              }
+            }
+          });
+        } catch (e) {}
+      };
+
+      function clearAnalyzerOverlays() {
+        if (zoneBandPrimitive) {
+          zoneBandPrimitive.setZones([]);
+        }
+        analyzerPriceLines.forEach(function (pl) {
+          try { candleSeries.removePriceLine(pl); } catch (e) {}
+        });
+        analyzerPriceLines = [];
+        analyzerSeries.forEach(function (s) {
+          try { mainChart.removeSeries(s); } catch (e) {}
+        });
+        analyzerSeries = [];
+      }
+
+      function snapIsoDateToCandleTime(isoDate) {
+        if (!isoDate || sortedCandleDates.length === 0) return null;
+        if (candleDateToTime.has(isoDate)) return candleDateToTime.get(isoDate);
+        const firstIso = sortedCandleDates[0].isoDate;
+        if (isoDate < firstIso) return null;
+        const targetMs = Date.parse(isoDate + 'T00:00:00Z');
+        if (!isFinite(targetMs)) return null;
+        for (let i = sortedCandleDates.length - 1; i >= 0; i--) {
+          const entry = sortedCandleDates[i];
+          if (entry.isoDate <= isoDate) {
+            const entryMs = Date.parse(entry.isoDate + 'T00:00:00Z');
+            if (isFinite(entryMs) && (targetMs - entryMs) <= 6 * 86400000) {
+              return entry.time;
+            }
+            return null;
+          }
+        }
+        return null;
+      }
+
+      window.sqSetAnalyzerOverlays = function (payloadJsonStr) {
+        try {
+          clearAnalyzerOverlays();
+          if (!payloadJsonStr) {
+            lastOverlayPayloadJson = null;
+            return;
+          }
+          const payload = JSON.parse(payloadJsonStr);
+          if (!payload) {
+            lastOverlayPayloadJson = null;
+            return;
+          }
+          lastOverlayPayloadJson = payloadJsonStr;
+
+          const zoneList = payload.zones || [];
+          const bandSpecs = [];
+          for (let i = 0; i < zoneList.length; i++) {
+            const z = zoneList[i];
+            if (!isFinite(z.lowPrice) || !isFinite(z.highPrice) || z.lowPrice <= 0 || z.highPrice <= 0) continue;
+            let fillColor = 'rgba(0, 230, 118, 0.13)';
+            let lineColor = '#00E67699';
+            if (z.isFormerPolarityFlip) {
+              fillColor = 'rgba(255, 179, 0, 0.16)';
+              lineColor = '#FFB300CC';
+            } else if (z.isSqueezeBand) {
+              fillColor = 'rgba(56, 189, 248, 0.14)';
+              lineColor = '#38BDF8CC';
+            } else if (z.isResistance) {
+              fillColor = 'rgba(255, 82, 82, 0.13)';
+              lineColor = '#FF525299';
+            }
+            bandSpecs.push({ lowPrice: z.lowPrice, highPrice: z.highPrice, fillColor: fillColor });
+            analyzerPriceLines.push(candleSeries.createPriceLine({
+              price: z.highPrice,
+              color: lineColor,
+              lineWidth: 1,
+              lineStyle: LightweightCharts.LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: z.label || ''
+            }));
+            if (Math.abs(z.highPrice - z.lowPrice) > 1e-6) {
+              analyzerPriceLines.push(candleSeries.createPriceLine({
+                price: z.lowPrice,
+                color: lineColor,
+                lineWidth: 1,
+                lineStyle: LightweightCharts.LineStyle.Dashed,
+                axisLabelVisible: false,
+                title: ''
+              }));
+            }
+          }
+          if (zoneBandPrimitive) {
+            zoneBandPrimitive.setZones(bandSpecs);
+          }
+
+          if (!payload.isIntradayTimeframe && sortedCandleDates.length > 0) {
+            const curves = payload.avwapCurves || [];
+            for (let cIdx = 0; cIdx < curves.length; cIdx++) {
+              const curve = curves[cIdx];
+              const pts = curve.points || [];
+              const snappedByTime = new Map();
+              for (let pIdx = 0; pIdx < pts.length; pIdx++) {
+                const pt = pts[pIdx];
+                if (!isFinite(pt.value) || pt.value <= 0) continue;
+                const snappedTime = snapIsoDateToCandleTime(pt.isoDate);
+                if (snappedTime !== null) {
+                  snappedByTime.set(snappedTime, pt.value);
+                }
+              }
+              const mapped = [];
+              snappedByTime.forEach(function (val, t) {
+                mapped.push({ time: t, value: val });
+              });
+              mapped.sort(function (a, b) { return Number(a.time) - Number(b.time); });
+              if (mapped.length >= 2) {
+                const color = cIdx === 0 ? '#A78BFA' : '#22D3EE';
+                const series = mainChart.addLineSeries({
+                  color: color,
+                  lineWidth: 1.5,
+                  lineStyle: LightweightCharts.LineStyle.Dashed,
+                  priceLineVisible: false,
+                  lastValueVisible: true,
+                  crosshairMarkerVisible: false,
+                  title: curve.label || 'AVWAP'
+                });
+                series.setData(mapped);
+                analyzerSeries.push(series);
+              }
+            }
+
+            const sq = payload.squeezeLines;
+            if (sq && sortedCandleDates.length >= 2 &&
+              isFinite(sq.upperStart) && isFinite(sq.upperNow) &&
+              isFinite(sq.lowerStart) && isFinite(sq.lowerNow)) {
+              let startTime = null;
+              for (let i = 0; i < sortedCandleDates.length; i++) {
+                if (sortedCandleDates[i].isoDate >= sq.startDate) {
+                  startTime = sortedCandleDates[i].time;
+                  break;
+                }
+              }
+              let endTime = null;
+              for (let i = sortedCandleDates.length - 1; i >= 0; i--) {
+                if (sortedCandleDates[i].isoDate <= sq.endDate) {
+                  endTime = sortedCandleDates[i].time;
+                  break;
+                }
+              }
+              if (startTime !== null && endTime !== null && Number(startTime) < Number(endTime)) {
+                const upperSeries = mainChart.addLineSeries({
+                  color: '#38BDF8',
+                  lineWidth: 1.5,
+                  lineStyle: LightweightCharts.LineStyle.Dashed,
+                  priceLineVisible: false,
+                  lastValueVisible: false,
+                  crosshairMarkerVisible: false,
+                  title: 'SQZ Hi'
+                });
+                upperSeries.setData([
+                  { time: startTime, value: sq.upperStart },
+                  { time: endTime, value: sq.upperNow }
+                ]);
+                analyzerSeries.push(upperSeries);
+
+                const lowerSeries = mainChart.addLineSeries({
+                  color: '#38BDF8',
+                  lineWidth: 1.5,
+                  lineStyle: LightweightCharts.LineStyle.Dashed,
+                  priceLineVisible: false,
+                  lastValueVisible: false,
+                  crosshairMarkerVisible: false,
+                  title: 'SQZ Lo'
+                });
+                lowerSeries.setData([
+                  { time: startTime, value: sq.lowerStart },
+                  { time: endTime, value: sq.lowerNow }
+                ]);
+                analyzerSeries.push(lowerSeries);
+              }
+            }
+          }
+
+          const levels = payload.keyLevels || [];
+          for (let i = 0; i < levels.length; i++) {
+            const lv = levels[i];
+            if (!isFinite(lv.price) || lv.price <= 0) continue;
+            let color = '#A78BFA';
+            let lineWidth = 1.5;
+            if (lv.style === 'WRONG_IF') {
+              color = '#FF5252';
+              lineWidth = 2;
+            } else if (lv.style === 'POSITION_COST') {
+              color = '#58A6FF';
+              lineWidth = 1.5;
+            } else if (lv.style === 'AVWAP_REF') {
+              color = '#A78BFA';
+              lineWidth = 1.5;
+            }
+            analyzerPriceLines.push(candleSeries.createPriceLine({
+              price: lv.price,
+              color: color,
+              lineWidth: lineWidth,
+              lineStyle: LightweightCharts.LineStyle.Dashed,
+              axisLabelVisible: true,
+              title: lv.label || ''
+            }));
           }
         } catch (e) {}
       };

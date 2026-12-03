@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.schwabquant.app.core.quant.ChartTimezoneCatalog
 import com.schwabquant.app.core.security.TokenExpiryTier
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.PortfolioDataSource
@@ -71,6 +72,10 @@ class AppPreferencesDataStore @Inject constructor(
         prefs[KEY_ANTI_STOP_HUNT_SECONDS] ?: 15
     }
 
+    val chartTimezoneId: Flow<String> = dataStore.data.map { prefs ->
+        prefs[KEY_CHART_TIMEZONE_ID] ?: ChartTimezoneCatalog.SYSTEM_DEFAULT_TIMEZONE_ID
+    }
+
     suspend fun setSelectedTheme(theme: AppThemeType) {
         dataStore.edit { prefs ->
             prefs[KEY_SELECTED_THEME] = theme.name
@@ -108,6 +113,23 @@ class AppPreferencesDataStore @Inject constructor(
     suspend fun setAntiStopHuntDelaySeconds(seconds: Int) {
         dataStore.edit { prefs ->
             prefs[KEY_ANTI_STOP_HUNT_SECONDS] = seconds.coerceIn(0, 300)
+        }
+    }
+
+    suspend fun setChartTimezoneId(zoneId: String) {
+        val trimmed = zoneId.trim()
+        val persisted = if (trimmed.isEmpty() || trimmed.equals("SYSTEM", ignoreCase = true)) {
+            ChartTimezoneCatalog.SYSTEM_DEFAULT_TIMEZONE_ID
+        } else {
+            val resolved = ChartTimezoneCatalog.resolveOption(trimmed)
+            if (resolved.isSystemDefault) {
+                ChartTimezoneCatalog.SYSTEM_DEFAULT_TIMEZONE_ID
+            } else {
+                resolved.ianaId
+            }
+        }
+        dataStore.edit { prefs ->
+            prefs[KEY_CHART_TIMEZONE_ID] = persisted
         }
     }
 
@@ -152,5 +174,6 @@ class AppPreferencesDataStore @Inject constructor(
         private val KEY_LAST_ALERTED_REFRESH_ISSUED_AT =
             longPreferencesKey("last_alerted_refresh_issued_at_ms")
         private val KEY_LAST_ALERTED_TOKEN_TIER = stringPreferencesKey("last_alerted_token_tier")
+        private val KEY_CHART_TIMEZONE_ID = stringPreferencesKey("chart_timezone_id")
     }
 }

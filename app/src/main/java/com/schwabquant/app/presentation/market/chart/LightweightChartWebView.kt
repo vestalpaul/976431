@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
+import com.schwabquant.app.core.quant.analyzer.AnalyzerChartOverlaysPayload
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.ByteArrayInputStream
@@ -37,6 +38,12 @@ private val ChartBridgeJson = Json {
     isLenient = true
     encodeDefaults = true
 }
+
+private val EMPTY_CHART_DATA_PAYLOAD = ChartDataPayload(
+    candles = emptyList(),
+    volume = emptyList(),
+    fitContent = false
+)
 
 @Keep
 class SchwabQuantChartBridge(
@@ -73,6 +80,9 @@ fun LightweightChartWebView(
     chartDataPayload: ChartDataPayload?,
     priceLines: List<JsPriceLine>,
     liveBarUpdate: JsLiveBarUpdate?,
+    chartTimezoneIanaId: String = "UTC",
+    isIntradayTimeframe: Boolean = false,
+    analyzerOverlays: AnalyzerChartOverlaysPayload? = null,
     onCrosshairTelemetry: (CrosshairTelemetry) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -187,10 +197,32 @@ fun LightweightChartWebView(
         webView.evaluateJavascript("window.sqApplyTheme(${jsStringLiteral(json)});", null)
     }
 
+    LaunchedEffect(isChartReady, chartTimezoneIanaId, isIntradayTimeframe) {
+        if (!isChartReady) return@LaunchedEffect
+        webView.evaluateJavascript(
+            "window.sqSetChartTimezone(${jsStringLiteral(chartTimezoneIanaId)}, $isIntradayTimeframe);",
+            null
+        )
+    }
+
     LaunchedEffect(isChartReady, chartDataPayload) {
-        if (!isChartReady || chartDataPayload == null) return@LaunchedEffect
-        val json = ChartBridgeJson.encodeToString(ChartDataPayload.serializer(), chartDataPayload)
+        if (!isChartReady) return@LaunchedEffect
+        val effectivePayload = chartDataPayload ?: EMPTY_CHART_DATA_PAYLOAD
+        val json = ChartBridgeJson.encodeToString(ChartDataPayload.serializer(), effectivePayload)
         webView.evaluateJavascript("window.sqSetChartData(${jsStringLiteral(json)});", null)
+    }
+
+    LaunchedEffect(isChartReady, chartDataPayload, analyzerOverlays) {
+        if (!isChartReady) return@LaunchedEffect
+        if (chartDataPayload == null || analyzerOverlays == null) {
+            webView.evaluateJavascript("window.sqSetAnalyzerOverlays(null);", null)
+            return@LaunchedEffect
+        }
+        val json = ChartBridgeJson.encodeToString(
+            AnalyzerChartOverlaysPayload.serializer(),
+            analyzerOverlays
+        )
+        webView.evaluateJavascript("window.sqSetAnalyzerOverlays(${jsStringLiteral(json)});", null)
     }
 
     LaunchedEffect(isChartReady, chartDataPayload, priceLines) {

@@ -14,6 +14,8 @@ import com.schwabquant.app.core.quant.ChartIndicatorBundle
 import com.schwabquant.app.core.quant.ChartIndicatorCalculator
 import com.schwabquant.app.core.quant.ChartTimeframe
 import com.schwabquant.app.core.quant.ChartTimeframeMapper
+import com.schwabquant.app.core.quant.ChartTimezoneCatalog
+import com.schwabquant.app.core.quant.ChartTimezoneOption
 import com.schwabquant.app.core.quant.OptionChainParser
 import com.schwabquant.app.core.quant.OptionsChainBoard
 import com.schwabquant.app.core.quant.OptionsChainBoardBuilder
@@ -23,6 +25,8 @@ import com.schwabquant.app.core.quant.SelectedChainLeg
 import com.schwabquant.app.core.quant.SpreadDraftAssembler
 import com.schwabquant.app.core.quant.StrikeWindowFilter
 import com.schwabquant.app.core.quant.VolRankCalculator
+import com.schwabquant.app.core.quant.analyzer.AnalyzerChartOverlayBuilder
+import com.schwabquant.app.core.quant.analyzer.AnalyzerChartOverlaysPayload
 import com.schwabquant.app.core.quant.analyzer.StockAnalyzerEngine
 import com.schwabquant.app.core.security.DeepLinkIntentSanitizer
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
@@ -131,6 +135,11 @@ data class MarketDetailUiState(
     val chartResetCounter: Int = 0,
     val indicators: ChartIndicatorBundle = ChartIndicatorBundle(),
     val overlayToggles: ChartOverlayToggles = ChartOverlayToggles(),
+    val chartTimezone: ChartTimezoneOption = ChartTimezoneCatalog.resolveOption(
+        ChartTimezoneCatalog.SYSTEM_DEFAULT_TIMEZONE_ID
+    ),
+    val analyzerChartOverlays: AnalyzerChartOverlaysPayload? = null,
+    val analyzerOverlayOrigin: MarketDataOrigin = MarketDataOrigin.NONE,
     val crosshair: CrosshairTelemetry = CrosshairTelemetry(),
     val latestLiveBar: ChartCandle? = null,
     val previewStrategyLabel: String? = null,
@@ -159,7 +168,8 @@ data class MarketDetailUiState(
     val isShowingDemoData: Boolean
         get() = chainDataOrigin == MarketDataOrigin.DEMO ||
             chartDataOrigin == MarketDataOrigin.DEMO ||
-            signalsDataOrigin == MarketDataOrigin.DEMO
+            signalsDataOrigin == MarketDataOrigin.DEMO ||
+            analyzerOverlayOrigin == MarketDataOrigin.DEMO
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -298,6 +308,7 @@ class MarketDetailViewModel(
     private var isScreenVisible = false
 
     init {
+        observeChartTimezone()
         observeRuntimeOverlays()
         observeStreamerQuotes()
         observeRegimeChanges()
@@ -379,7 +390,9 @@ class MarketDetailViewModel(
                 hasUnhedgedLeapsForSymbol = false,
                 shortCallFinderState = null,
                 signalsReport = null,
-                signalsErrorMessage = null
+                signalsErrorMessage = null,
+                analyzerChartOverlays = null,
+                analyzerOverlayOrigin = MarketDataOrigin.NONE
             )
         }
         activeSymbolFlow.value = clean
@@ -389,8 +402,21 @@ class MarketDetailViewModel(
 
     fun selectTimeframe(timeframe: ChartTimeframe) {
         if (_state.value.timeframe == timeframe) return
-        _state.update { it.copy(timeframe = timeframe, crosshair = CrosshairTelemetry()) }
+        _state.update { cur ->
+            val updated = cur.copy(timeframe = timeframe, crosshair = CrosshairTelemetry())
+            val (overlays, origin) = rebuildAnalyzerOverlaysForState(updated)
+            updated.copy(
+                analyzerChartOverlays = overlays,
+                analyzerOverlayOrigin = origin
+            )
+        }
         loadCandles(_state.value.symbol, timeframe, forceRefresh = false)
+    }
+
+    fun setChartTimezone(storedId: String) {
+        viewModelScope.launch {
+            preferences.setChartTimezoneId(storedId)
+        }
     }
 
     fun refreshAll() {
@@ -403,6 +429,27 @@ class MarketDetailViewModel(
     fun toggleSma200() = updateToggles { copy(sma200 = !sma200) }
     fun toggleRma() = updateToggles { copy(rma = !rma) }
     fun toggleVwap() = updateToggles { copy(vwap = !vwap) }
+
+    fun toggleAnalyzerZones() {
+        updateToggles { copy(showAnalyzerZones = !showAnalyzerZones) }
+        if (_state.value.overlayToggles.anyAnalyzerOverlayEnabled) {
+            loadSignalsIfNeeded()
+        }
+    }
+
+    fun toggleAnalyzerAvwap() {
+        updateToggles { copy(showAnalyzerAvwap = !showAnalyzerAvwap) }
+        if (_state.value.overlayToggles.anyAnalyzerOverlayEnabled) {
+            loadSignalsIfNeeded()
+        }
+    }
+
+    fun toggleAnalyzerLevels() {
+        updateToggles { copy(showAnalyzerLevels = !showAnalyzerLevels) }
+        if (_state.value.overlayToggles.anyAnalyzerOverlayEnabled) {
+            loadSignalsIfNeeded()
+        }
+    }
 
     fun cycleRsiMode() {
         updateToggles {
@@ -1307,6 +1354,15 @@ class MarketDetailViewModel(
         }
     }
 
+    private fun observeChartTimezone() {
+        viewModelScope.launch {
+            preferences.chartTimezoneId.collect { rawId ->
+                val resolved = ChartTimezoneCatalog.resolveOption(rawId)
+                _state.update { it.copy(chartTimezone = resolved) }
+            }
+        }
+    }
+
     private fun observeRuntimeOverlays() {
         viewModelScope.launch {
             preferences.executionMode.flatMapLatest { mode ->
@@ -1328,7 +1384,14 @@ class MarketDetailViewModel(
                 }
                 val qtySuggestion = equityPos?.quantity?.toDouble()?.let { kotlin.math.abs(it).toInt() }
                     ?.takeIf { it > 0 } ?: 10
-                val lines = buildBasePriceLines(snap.symbol, snap.mode, snap.positions, snap.rules, snap.workingOrders)
+                val lines = buildBasePriceLines(
+                    symbol = snap.symbol,
+                    executionMode = snap.mode,
+                    accountHash = snap.accountSummary?.accountHash,
+                    positions = snap.positions,
+                    rules = snap.rules,
+                    orders = snap.workingOrders
+                )
                 val symPositions = snap.positions.filter {
                     SchwabSymbolNormalizer.toDisplaySymbol(it.underlyingSymbol) == normalizedSymbol
                 }
@@ -1433,7 +1496,7 @@ class MarketDetailViewModel(
                 val willReloadLiveChart = (transitionedShadowToLive || initialShadowToLiveRace) &&
                     (shouldPurgeDemoChart || cur.chartDataOrigin == MarketDataOrigin.NONE)
                 val willReloadLiveSignals = (transitionedShadowToLive || initialShadowToLiveRace) &&
-                    cur.activeTab == MarketDetailTab.SIGNALS &&
+                    (cur.activeTab == MarketDetailTab.SIGNALS || cur.overlayToggles.anyAnalyzerOverlayEnabled) &&
                     (shouldPurgeDemoSignals || cur.signalsDataOrigin == MarketDataOrigin.NONE)
 
                 _state.update { latest ->
@@ -1463,6 +1526,17 @@ class MarketDetailViewModel(
                         }
                         else -> latest.signalsReport
                     }
+                    val overlayStateInput = latest.copy(
+                        executionMode = snap.mode,
+                        signalsDataOrigin = if (purgeSignals) MarketDataOrigin.NONE else latest.signalsDataOrigin,
+                        signalsReport = updatedSignalsReport
+                    )
+                    val (nextOverlays, nextOverlayOrigin) = rebuildAnalyzerOverlaysForState(
+                        state = overlayStateInput,
+                        mode = snap.mode,
+                        accountHash = snap.accountSummary?.accountHash,
+                        positions = symPositions
+                    )
                     latest.copy(
                         executionMode = snap.mode,
                         baseOverlayPriceLines = lines,
@@ -1494,7 +1568,9 @@ class MarketDetailViewModel(
                             LIVE_SIGNALS_UNAVAILABLE_MSG
                         } else {
                             latest.signalsErrorMessage
-                        }
+                        },
+                        analyzerChartOverlays = nextOverlays,
+                        analyzerOverlayOrigin = nextOverlayOrigin
                     )
                 }
                 if (willReloadLiveChart) {
@@ -1528,26 +1604,33 @@ class MarketDetailViewModel(
     private fun buildBasePriceLines(
         symbol: String,
         executionMode: ExecutionMode,
+        accountHash: String?,
         positions: List<Position>,
         rules: List<SentinelRule>,
         orders: List<WorkingOrder>
     ): List<JsPriceLine> {
         val normalizedTarget = SchwabSymbolNormalizer.toDisplaySymbol(symbol)
         val out = mutableListOf<JsPriceLine>()
-        positions.firstOrNull {
-            SchwabSymbolNormalizer.toDisplaySymbol(it.underlyingSymbol) == normalizedTarget &&
-                it.category == AssetCategory.EQUITY &&
-                it.averageCost > BigDecimal.ZERO
-        }?.let { eq ->
-            out.add(
-                JsPriceLine(
-                    price = eq.averageCost.toDouble(),
-                    color = "#58A6FF",
-                    lineWidth = 1,
-                    dashed = true,
-                    title = "AVG"
+        val normalizedHash = accountHash?.trim().orEmpty()
+        val isShadowAccount = normalizedHash.equals("SHADOW_PAPER", ignoreCase = true) ||
+            normalizedHash.equals("SHADOW", ignoreCase = true)
+        if (executionMode == ExecutionMode.SHADOW || !isShadowAccount) {
+            positions.firstOrNull {
+                SchwabSymbolNormalizer.toDisplaySymbol(it.underlyingSymbol) == normalizedTarget &&
+                    it.category == AssetCategory.EQUITY &&
+                    it.averageCost > BigDecimal.ZERO &&
+                    (executionMode == ExecutionMode.SHADOW || !it.isShadowPosition)
+            }?.let { eq ->
+                out.add(
+                    JsPriceLine(
+                        price = eq.averageCost.toDouble(),
+                        color = "#58A6FF",
+                        lineWidth = 1,
+                        dashed = true,
+                        title = "AVG"
+                    )
                 )
-            )
+            }
         }
         rules.filter {
             it.executionMode == executionMode &&
@@ -1603,9 +1686,19 @@ class MarketDetailViewModel(
     private fun loadTicker(symbol: String, forceRefresh: Boolean) {
         loadCandles(symbol, _state.value.timeframe, forceRefresh)
         loadChainAndOptimizer(symbol, forceRefresh)
-        if (_state.value.activeTab == MarketDetailTab.SIGNALS) {
+        val snap = _state.value
+        if (snap.activeTab == MarketDetailTab.SIGNALS || snap.overlayToggles.anyAnalyzerOverlayEnabled) {
             loadSignals(symbol, forceRefresh)
-            startSignalsRefreshIfNeeded()
+            if (snap.activeTab == MarketDetailTab.SIGNALS) {
+                startSignalsRefreshIfNeeded()
+            }
+        }
+    }
+
+    private fun loadSignalsIfNeeded() {
+        val snap = _state.value
+        if (snap.signalsReport == null && signalsLoadJob?.isActive != true) {
+            loadSignals(snap.symbol, forceRefresh = false)
         }
     }
 
@@ -1656,14 +1749,24 @@ class MarketDetailViewModel(
                             isLoadingSignals = false,
                             signalsDataOrigin = MarketDataOrigin.NONE,
                             signalsReport = null,
-                            signalsErrorMessage = LIVE_SIGNALS_UNAVAILABLE_MSG
+                            signalsErrorMessage = LIVE_SIGNALS_UNAVAILABLE_MSG,
+                            analyzerChartOverlays = null,
+                            analyzerOverlayOrigin = MarketDataOrigin.NONE
                         )
                     } else if (report != null) {
-                        latest.copy(
+                        val updated = latest.copy(
                             isLoadingSignals = false,
                             signalsDataOrigin = report.origin,
                             signalsReport = report,
                             signalsErrorMessage = null
+                        )
+                        val (overlays, overlayOrigin) = rebuildAnalyzerOverlaysForState(
+                            state = updated,
+                            mode = commitMode
+                        )
+                        updated.copy(
+                            analyzerChartOverlays = overlays,
+                            analyzerOverlayOrigin = overlayOrigin
                         )
                     } else {
                         latest.copy(
@@ -2110,7 +2213,57 @@ class MarketDetailViewModel(
     }
 
     private fun updateToggles(transform: ChartOverlayToggles.() -> ChartOverlayToggles) {
-        _state.update { it.copy(overlayToggles = it.overlayToggles.transform()) }
+        _state.update { cur ->
+            val updated = cur.copy(overlayToggles = cur.overlayToggles.transform())
+            val (overlays, origin) = rebuildAnalyzerOverlaysForState(updated)
+            updated.copy(
+                analyzerChartOverlays = overlays,
+                analyzerOverlayOrigin = origin
+            )
+        }
+    }
+
+    private fun rebuildAnalyzerOverlaysForState(
+        state: MarketDetailUiState,
+        mode: ExecutionMode = state.executionMode,
+        accountHash: String? = latestAccountSummary?.accountHash,
+        positions: List<Position> = latestUnderlyingPositions
+    ): Pair<AnalyzerChartOverlaysPayload?, MarketDataOrigin> {
+        val toggles = state.overlayToggles
+        if (!toggles.anyAnalyzerOverlayEnabled) {
+            return null to MarketDataOrigin.NONE
+        }
+        val report = state.signalsReport ?: return null to MarketDataOrigin.NONE
+        if (!matchesSymbol(report.symbol, state.symbol)) {
+            return null to MarketDataOrigin.NONE
+        }
+        if (mode == ExecutionMode.LIVE && report.origin != MarketDataOrigin.LIVE) {
+            return null to MarketDataOrigin.NONE
+        }
+        val normalizedHash = accountHash?.trim().orEmpty()
+        val isShadowAccount = normalizedHash.equals("SHADOW_PAPER", ignoreCase = true) ||
+            normalizedHash.equals("SHADOW", ignoreCase = true)
+        val normalizedTarget = SchwabSymbolNormalizer.toDisplaySymbol(state.symbol)
+        val hasMatchingEquity = positions.any { pos ->
+            SchwabSymbolNormalizer.toDisplaySymbol(pos.underlyingSymbol)
+                .equals(normalizedTarget, ignoreCase = true) &&
+                pos.category == AssetCategory.EQUITY &&
+                pos.averageCost > BigDecimal.ZERO &&
+                (mode == ExecutionMode.SHADOW || !pos.isShadowPosition)
+        }
+        val allowPositionCostLine = report.origin != MarketDataOrigin.DEMO &&
+            hasMatchingEquity &&
+            (mode == ExecutionMode.SHADOW || !isShadowAccount)
+        val payload = AnalyzerChartOverlayBuilder.build(
+            symbol = state.symbol,
+            report = report,
+            isIntradayTimeframe = state.timeframe.isIntraday,
+            showZones = toggles.showAnalyzerZones,
+            showAvwaps = toggles.showAnalyzerAvwap,
+            showInvalidationLevels = toggles.showAnalyzerLevels,
+            allowPositionCostLine = allowPositionCostLine
+        )
+        return payload to report.origin
     }
 
     private fun postMessage(msg: String) {

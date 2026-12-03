@@ -3,6 +3,8 @@ package com.schwabquant.app.presentation.settings
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.schwabquant.app.core.quant.ChartTimezoneCatalog
+import com.schwabquant.app.core.quant.ChartTimezoneOption
 import com.schwabquant.app.core.security.BiometricAuthResult
 import com.schwabquant.app.core.security.BiometricGate
 import com.schwabquant.app.core.security.BiometricHardwareStatus
@@ -25,6 +27,9 @@ data class SettingsUiState(
     val selectedTheme: AppThemeType = AppThemeType.OLED_NIGHT,
     val executionMode: ExecutionMode = ExecutionMode.SHADOW,
     val antiStopHuntSeconds: Int = 15,
+    val chartTimezone: ChartTimezoneOption = ChartTimezoneCatalog.resolveOption(
+        ChartTimezoneCatalog.SYSTEM_DEFAULT_TIMEZONE_ID
+    ),
     val authSession: AuthSessionState = AuthSessionState(),
     val biometricStatus: BiometricHardwareStatus = BiometricHardwareStatus.UNAVAILABLE,
     val showLiveModeConfirmDialog: Boolean = false,
@@ -50,6 +55,7 @@ class SettingsViewModel @Inject constructor(
         preferences.selectedTheme,
         preferences.executionMode,
         preferences.antiStopHuntDelaySeconds,
+        preferences.chartTimezoneId,
         authRepository.observeAuthState(),
         biometricStatusState,
         showLiveDialogState,
@@ -61,12 +67,13 @@ class SettingsViewModel @Inject constructor(
             selectedTheme = values[0] as AppThemeType,
             executionMode = values[1] as ExecutionMode,
             antiStopHuntSeconds = values[2] as Int,
-            authSession = values[3] as AuthSessionState,
-            biometricStatus = values[4] as BiometricHardwareStatus,
-            showLiveModeConfirmDialog = values[5] as Boolean,
-            isBusy = values[6] as Boolean,
-            statusMessage = values[7] as String?,
-            errorMessage = values[8] as String?
+            chartTimezone = ChartTimezoneCatalog.resolveOption(values[3] as String),
+            authSession = values[4] as AuthSessionState,
+            biometricStatus = values[5] as BiometricHardwareStatus,
+            showLiveModeConfirmDialog = values[6] as Boolean,
+            isBusy = values[7] as Boolean,
+            statusMessage = values[8] as String?,
+            errorMessage = values[9] as String?
         )
     }.stateIn(
         scope = viewModelScope,
@@ -84,6 +91,16 @@ class SettingsViewModel @Inject constructor(
     fun selectTheme(theme: AppThemeType) {
         viewModelScope.launch {
             preferences.setSelectedTheme(theme)
+        }
+    }
+
+    fun selectChartTimezone(storedId: String) {
+        viewModelScope.launch {
+            preferences.setChartTimezoneId(storedId)
+            val resolved = ChartTimezoneCatalog.resolveOption(storedId)
+            errorMessageState.value = null
+            statusMessageState.value =
+                "Chart timezone set to ${resolved.displayLabel} (${resolved.utcOffsetLabel})."
         }
     }
 

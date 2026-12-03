@@ -48,13 +48,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -67,6 +70,7 @@ import com.schwabquant.app.BuildConfig
 import com.schwabquant.app.core.security.BiometricHardwareStatus
 import com.schwabquant.app.core.security.TokenExpiryTier
 import com.schwabquant.app.domain.model.ExecutionMode
+import com.schwabquant.app.presentation.components.ChartTimezonePickerSheet
 import com.schwabquant.app.presentation.theme.AppThemeType
 import com.schwabquant.app.presentation.theme.SchwabQuantPalettes
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
@@ -81,6 +85,7 @@ fun SettingsScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var readinessRefreshTick by remember { mutableIntStateOf(0) }
+    var showChartTimezoneSheet by rememberSaveable { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -222,6 +227,53 @@ fun SettingsScreen(
             onRequestBatteryExemption = { requestBatteryOptimizationExemption(context) },
             onOpenBiometricSettings = { openSecuritySettings(context) }
         )
+
+        // Chart Display Timezone Selector
+        Card(
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surface
+            ),
+            border = BorderStroke(1.dp, SchwabQuantTheme.colors.borderSubtle),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { showChartTimezoneSheet = true }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Chart Display Timezone",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = state.chartTimezone.displayLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Text(
+                        text = "${state.chartTimezone.shortBadge} · ${state.chartTimezone.utcOffsetLabel}",
+                        style = SchwabQuantTheme.numericTypography.badgeMono,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
 
         // 5-Theme Instant Hot-Swap Selector
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -371,6 +423,14 @@ fun SettingsScreen(
                     Text("Stay in Shadow")
                 }
             }
+        )
+    }
+
+    if (showChartTimezoneSheet) {
+        ChartTimezonePickerSheet(
+            selectedOption = state.chartTimezone,
+            onSelectTimezone = viewModel::selectChartTimezone,
+            onDismiss = { showChartTimezoneSheet = false }
         )
     }
 }

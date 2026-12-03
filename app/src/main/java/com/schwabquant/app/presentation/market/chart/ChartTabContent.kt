@@ -1,6 +1,7 @@
 package com.schwabquant.app.presentation.market.chart
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,6 +48,10 @@ fun ChartTabContent(
     onToggleRma: () -> Unit,
     onToggleVwap: () -> Unit,
     onCycleRsiMode: () -> Unit,
+    onToggleAnalyzerZones: () -> Unit,
+    onToggleAnalyzerAvwap: () -> Unit,
+    onToggleAnalyzerLevels: () -> Unit,
+    onOpenTimezonePicker: () -> Unit,
     onClearStrategyOverlay: () -> Unit,
     onCrosshairTelemetry: (CrosshairTelemetry) -> Unit,
     modifier: Modifier = Modifier
@@ -55,7 +60,13 @@ fun ChartTabContent(
     val themePayload = remember(themeType) { ChartThemeMapper.fromAppTheme(themeType) }
     val chartDataPayload = remember(
         state.chartResetCounter,
-        state.overlayToggles,
+        state.overlayToggles.ema9,
+        state.overlayToggles.ema21,
+        state.overlayToggles.sma50,
+        state.overlayToggles.sma200,
+        state.overlayToggles.rma,
+        state.overlayToggles.vwap,
+        state.overlayToggles.rsiMode,
         themePayload
     ) {
         if (state.candles.isEmpty()) {
@@ -75,7 +86,16 @@ fun ChartTabContent(
         state.latestLiveBar?.let { bar -> ChartThemeMapper.buildLiveBarUpdate(bar, themePayload) }
     }
 
-    val combinedPriceLines = remember(state.baseOverlayPriceLines, state.previewStrategyLines, themePayload) {
+    val combinedPriceLines = remember(
+        state.baseOverlayPriceLines,
+        state.analyzerChartOverlays,
+        state.previewStrategyLines,
+        themePayload
+    ) {
+        val effectiveBaseLines = resolveEffectiveBasePriceLines(
+            baseLines = state.baseOverlayPriceLines,
+            analyzerOverlays = state.analyzerChartOverlays
+        )
         val strategyLines = state.previewStrategyLines.map { line ->
             JsPriceLine(
                 price = line.price,
@@ -85,7 +105,7 @@ fun ChartTabContent(
                 title = line.label
             )
         }
-        state.baseOverlayPriceLines + strategyLines
+        effectiveBaseLines + strategyLines
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -123,6 +143,21 @@ fun ChartTabContent(
                 state.isChartStreamingLive || state.chartDataOrigin == MarketDataOrigin.LIVE -> SchwabQuantTheme.colors.profit
                 state.chartDataOrigin == MarketDataOrigin.DEMO -> SchwabQuantTheme.colors.warning
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Surface(
+                shape = RoundedCornerShape(4.dp),
+                color = SchwabQuantTheme.colors.surfaceElevated,
+                border = BorderStroke(1.dp, SchwabQuantTheme.colors.borderSubtle),
+                modifier = Modifier.clickable(onClick = onOpenTimezonePicker)
+            ) {
+                Text(
+                    text = state.chartTimezone.shortBadge,
+                    style = SchwabQuantTheme.numericTypography.badgeMono,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                )
             }
             Surface(
                 shape = RoundedCornerShape(4.dp),
@@ -204,6 +239,27 @@ fun ChartTabContent(
                     label = { Text(state.overlayToggles.rsiMode.label) }
                 )
             }
+            item {
+                FilterChip(
+                    selected = state.overlayToggles.showAnalyzerZones,
+                    onClick = onToggleAnalyzerZones,
+                    label = { Text("S/R Zones") }
+                )
+            }
+            item {
+                FilterChip(
+                    selected = state.overlayToggles.showAnalyzerAvwap,
+                    onClick = onToggleAnalyzerAvwap,
+                    label = { Text("AVWAP") }
+                )
+            }
+            item {
+                FilterChip(
+                    selected = state.overlayToggles.showAnalyzerLevels,
+                    onClick = onToggleAnalyzerLevels,
+                    label = { Text("Levels") }
+                )
+            }
         }
 
         HorizontalDivider(color = SchwabQuantTheme.colors.borderSubtle)
@@ -220,6 +276,9 @@ fun ChartTabContent(
                 chartDataPayload = chartDataPayload,
                 priceLines = combinedPriceLines,
                 liveBarUpdate = liveBarUpdate,
+                chartTimezoneIanaId = state.chartTimezone.ianaId,
+                isIntradayTimeframe = state.timeframe.isIntraday,
+                analyzerOverlays = state.analyzerChartOverlays,
                 onCrosshairTelemetry = onCrosshairTelemetry,
                 modifier = Modifier
                     .fillMaxSize()

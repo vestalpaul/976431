@@ -58,6 +58,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.schwabquant.app.domain.model.SentinelRuleType
+import com.schwabquant.app.presentation.components.ChartTimezonePickerSheet
 import com.schwabquant.app.presentation.dashboard.OptimalShortCallModalSheet
 import com.schwabquant.app.presentation.market.chain.OptionsChainTabContent
 import com.schwabquant.app.presentation.market.chart.ChartTabContent
@@ -77,6 +78,7 @@ fun MarketDetailScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     var showTickerSearch by rememberSaveable { mutableStateOf(false) }
     var showAddSentinelDialog by rememberSaveable { mutableStateOf(false) }
+    var showChartTimezoneSheet by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
@@ -160,6 +162,10 @@ fun MarketDetailScreen(
                     onToggleRma = viewModel::toggleRma,
                     onToggleVwap = viewModel::toggleVwap,
                     onCycleRsiMode = viewModel::cycleRsiMode,
+                    onToggleAnalyzerZones = viewModel::toggleAnalyzerZones,
+                    onToggleAnalyzerAvwap = viewModel::toggleAnalyzerAvwap,
+                    onToggleAnalyzerLevels = viewModel::toggleAnalyzerLevels,
+                    onOpenTimezonePicker = { showChartTimezoneSheet = true },
                     onClearStrategyOverlay = viewModel::clearStrategyOverlay,
                     onCrosshairTelemetry = viewModel::updateCrosshair,
                     modifier = Modifier.weight(1f)
@@ -224,6 +230,14 @@ fun MarketDetailScreen(
             onStageCandidate = viewModel::stageOptimalShortCall,
             onCopyAiPacket = viewModel::copyShortCallAiPacket,
             onDismiss = viewModel::dismissOptimalShortCallFinder
+        )
+    }
+
+    if (showChartTimezoneSheet) {
+        ChartTimezonePickerSheet(
+            selectedOption = state.chartTimezone,
+            onSelectTimezone = viewModel::setChartTimezone,
+            onDismiss = { showChartTimezoneSheet = false }
         )
     }
 }

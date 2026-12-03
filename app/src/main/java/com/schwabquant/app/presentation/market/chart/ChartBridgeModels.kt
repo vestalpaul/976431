@@ -5,6 +5,8 @@ import androidx.compose.ui.graphics.toArgb
 import com.schwabquant.app.core.quant.ChartCandle
 import com.schwabquant.app.core.quant.ChartIndicatorBundle
 import com.schwabquant.app.core.quant.IndicatorPoint
+import com.schwabquant.app.core.quant.analyzer.AnalyzerChartOverlayBuilder
+import com.schwabquant.app.core.quant.analyzer.AnalyzerChartOverlaysPayload
 import com.schwabquant.app.presentation.theme.AppThemeType
 import com.schwabquant.app.presentation.theme.SchwabQuantPalettes
 import kotlinx.serialization.Serializable
@@ -22,8 +24,14 @@ data class ChartOverlayToggles(
     val sma200: Boolean = false,
     val rma: Boolean = false,
     val vwap: Boolean = true,
-    val rsiMode: RsiPaneMode = RsiPaneMode.RSI_14
-)
+    val rsiMode: RsiPaneMode = RsiPaneMode.RSI_14,
+    val showAnalyzerZones: Boolean = false,
+    val showAnalyzerAvwap: Boolean = false,
+    val showAnalyzerLevels: Boolean = false
+) {
+    val anyAnalyzerOverlayEnabled: Boolean
+        get() = showAnalyzerZones || showAnalyzerAvwap || showAnalyzerLevels
+}
 
 @Serializable
 data class ChartThemePayload(
@@ -196,4 +204,15 @@ object ChartThemeMapper {
 
     fun Color.toHexRgb(): String =
         String.format("#%06X", 0xFFFFFF and toArgb())
+}
+
+fun resolveEffectiveBasePriceLines(
+    baseLines: List<JsPriceLine>,
+    analyzerOverlays: AnalyzerChartOverlaysPayload?
+): List<JsPriceLine> {
+    val hasAnalyzerPositionCost = analyzerOverlays?.keyLevels?.any {
+        it.style == AnalyzerChartOverlayBuilder.STYLE_POSITION_COST
+    } == true
+    if (!hasAnalyzerPositionCost) return baseLines
+    return baseLines.filterNot { it.title == "AVG" }
 }
