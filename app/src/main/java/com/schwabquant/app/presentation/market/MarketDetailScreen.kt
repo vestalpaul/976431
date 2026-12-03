@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddShoppingCart
+import androidx.compose.material.icons.filled.Newspaper
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Shield
@@ -62,6 +63,8 @@ import com.schwabquant.app.presentation.components.ChartTimezonePickerSheet
 import com.schwabquant.app.presentation.dashboard.OptimalShortCallModalSheet
 import com.schwabquant.app.presentation.market.chain.OptionsChainTabContent
 import com.schwabquant.app.presentation.market.chart.ChartTabContent
+import com.schwabquant.app.presentation.market.chart.StudiesManagerSheet
+import com.schwabquant.app.presentation.market.news.ChartNewsSheet
 import com.schwabquant.app.presentation.market.optimizer.StrategyOptimizerTabContent
 import com.schwabquant.app.presentation.market.signals.SignalsTabContent
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
@@ -79,6 +82,8 @@ fun MarketDetailScreen(
     var showTickerSearch by rememberSaveable { mutableStateOf(false) }
     var showAddSentinelDialog by rememberSaveable { mutableStateOf(false) }
     var showChartTimezoneSheet by rememberSaveable { mutableStateOf(false) }
+    var showStudiesManagerSheet by rememberSaveable { mutableStateOf(false) }
+    var showNewsSheet by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
@@ -114,6 +119,10 @@ fun MarketDetailScreen(
                 state = state,
                 onBack = onNavigateBack,
                 onSearchTicker = { showTickerSearch = true },
+                onOpenNews = {
+                    showNewsSheet = true
+                    viewModel.loadNewsForCurrentSymbol(forceRefresh = false)
+                },
                 onRefresh = viewModel::refreshAll,
                 onTradeStock = viewModel::stageEquityOrder,
                 onAddSentinelStop = { showAddSentinelDialog = true }
@@ -166,6 +175,7 @@ fun MarketDetailScreen(
                     onToggleAnalyzerAvwap = viewModel::toggleAnalyzerAvwap,
                     onToggleAnalyzerLevels = viewModel::toggleAnalyzerLevels,
                     onOpenTimezonePicker = { showChartTimezoneSheet = true },
+                    onOpenStudiesManager = { showStudiesManagerSheet = true },
                     onClearStrategyOverlay = viewModel::clearStrategyOverlay,
                     onCrosshairTelemetry = viewModel::updateCrosshair,
                     modifier = Modifier.weight(1f)
@@ -240,6 +250,38 @@ fun MarketDetailScreen(
             onDismiss = { showChartTimezoneSheet = false }
         )
     }
+
+    if (showStudiesManagerSheet) {
+        StudiesManagerSheet(
+            studySets = state.studySets,
+            activeStudySetId = state.activeStudySetId,
+            activeStudies = state.activeStudies,
+            isIntradayTimeframe = state.timeframe.isIntraday,
+            onSelectStudySet = viewModel::selectStudySet,
+            onSaveCurrentSet = viewModel::saveCurrentStudySet,
+            onSaveStudySetAs = viewModel::saveStudySetAs,
+            onDeleteStudySet = viewModel::deleteStudySet,
+            onResetStudySets = viewModel::resetStudySetsToDefaults,
+            onAddStudy = viewModel::addStudy,
+            onToggleStudyEnabled = viewModel::toggleStudyEnabled,
+            onUpdateStudy = viewModel::updateStudyInstance,
+            onRemoveStudy = viewModel::removeStudy,
+            onDismiss = { showStudiesManagerSheet = false }
+        )
+    }
+
+    if (showNewsSheet) {
+        ChartNewsSheet(
+            symbol = state.symbol,
+            newsFeed = state.newsFeed,
+            isLoading = state.isLoadingNews,
+            errorMessage = state.newsErrorMessage,
+            chartTimezone = state.chartTimezone,
+            onRefresh = { viewModel.loadNewsForCurrentSymbol(forceRefresh = true) },
+            onInvalidUrlBlocked = { msg -> viewModel.showSignalsMessage(msg) },
+            onDismiss = { showNewsSheet = false }
+        )
+    }
 }
 
 @Composable
@@ -247,6 +289,7 @@ private fun MarketDetailHeader(
     state: MarketDetailUiState,
     onBack: () -> Unit,
     onSearchTicker: () -> Unit,
+    onOpenNews: () -> Unit,
     onRefresh: () -> Unit,
     onTradeStock: () -> Unit,
     onAddSentinelStop: () -> Unit
@@ -299,6 +342,16 @@ private fun MarketDetailHeader(
                     Icon(
                         imageVector = Icons.Filled.Search,
                         contentDescription = "Switch Ticker",
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onOpenNews,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Newspaper,
+                        contentDescription = "Market News",
                         modifier = Modifier.size(20.dp)
                     )
                 }

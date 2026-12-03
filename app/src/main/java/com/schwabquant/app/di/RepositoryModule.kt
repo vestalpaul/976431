@@ -4,12 +4,14 @@ import com.schwabquant.app.core.quant.analyzer.AssetLadderOddsProvider
 import com.schwabquant.app.core.quant.analyzer.LadderOddsProvider
 import com.schwabquant.app.data.repository.AuthRepositoryImpl
 import com.schwabquant.app.data.repository.MarketDataRepositoryImpl
+import com.schwabquant.app.data.repository.MarketNewsRepositoryImpl
 import com.schwabquant.app.data.repository.OrderRepositoryImpl
 import com.schwabquant.app.data.repository.PmccLedgerRepositoryImpl
 import com.schwabquant.app.data.repository.PortfolioRepositoryImpl
 import com.schwabquant.app.data.repository.SentinelRepositoryImpl
 import com.schwabquant.app.domain.repository.AuthRepository
 import com.schwabquant.app.domain.repository.MarketDataRepository
+import com.schwabquant.app.domain.repository.MarketNewsRepository
 import com.schwabquant.app.domain.repository.OrderRepository
 import com.schwabquant.app.domain.repository.PmccLedgerRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
@@ -35,6 +37,10 @@ abstract class RepositoryModule {
     @Binds
     @Singleton
     abstract fun bindMarketDataRepository(impl: MarketDataRepositoryImpl): MarketDataRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindMarketNewsRepository(impl: MarketNewsRepositoryImpl): MarketNewsRepository
 
     @Binds
     @Singleton

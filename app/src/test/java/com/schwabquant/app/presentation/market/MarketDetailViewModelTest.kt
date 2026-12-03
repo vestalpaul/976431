@@ -28,9 +28,16 @@ import com.schwabquant.app.core.quant.analyzer.LadderStateMachine
 import com.schwabquant.app.core.quant.analyzer.SectorOddsGroup
 import com.schwabquant.app.core.quant.analyzer.StockAnalyzerEngine
 import com.schwabquant.app.core.quant.analyzer.SupportResistanceZoneDetector
+import com.schwabquant.app.core.quant.studies.StudyPane
+import com.schwabquant.app.core.quant.studies.StudyType
+import com.schwabquant.app.core.quant.studies.ToSStudyCatalog
+import com.schwabquant.app.core.quant.studies.ToSStudyEngine
 import com.schwabquant.app.domain.model.AssetCategory
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.FundamentalSummary
+import com.schwabquant.app.domain.model.MarketNewsFeedResult
+import com.schwabquant.app.domain.model.MarketNewsItem
+import com.schwabquant.app.domain.model.NewsSourceCategory
 import com.schwabquant.app.domain.model.OrderSide
 import com.schwabquant.app.domain.model.OptimizerRiskProfile
 import com.schwabquant.app.domain.model.Position
@@ -41,6 +48,7 @@ import com.schwabquant.app.domain.model.TwoYearBarsResult
 import com.schwabquant.app.domain.repository.AuthRepository
 import com.schwabquant.app.domain.repository.AuthSessionState
 import com.schwabquant.app.domain.repository.MarketDataRepository
+import com.schwabquant.app.domain.repository.MarketNewsRepository
 import com.schwabquant.app.domain.repository.OAuthStatus
 import com.schwabquant.app.domain.repository.OrderRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
@@ -1754,6 +1762,10 @@ class MarketDetailViewModelTest {
             )
             awaitInitialLoad(harness.viewModel)
 
+            harness.viewModel.uiState.value.activeStudies
+                .filter { it.type == StudyType.EMA || it.type == StudyType.RSI }
+                .forEach { harness.viewModel.toggleStudyEnabled(it.instanceId) }
+
             harness.viewModel.toggleSma50()
             harness.viewModel.toggleSma200()
             harness.viewModel.toggleRma()
@@ -1843,6 +1855,302 @@ class MarketDetailViewModelTest {
                 latestVwap in 735.0..737.0,
                 "Expected intraday VWAP unaffected by 685.0 wick, got $latestVwap"
             )
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `V2-5 study set switching and parameter updates recompute studies and update chart legend`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val endDate = java.time.LocalDate.of(2026, 11, 19)
+            val dailyBars = buildSpyMultiTouchTwoYearCandles(endDate)
+
+            val harness = createHarness(
+                symbol = "SPY",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                liveCandles = dailyBars,
+                initialExecutionMode = ExecutionMode.SHADOW,
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+
+            harness.viewModel.selectStudySet(ToSStudyCatalog.TREND_STRUCTURE_SET_ID)
+            testScheduler.advanceUntilIdle()
+
+            val state = harness.viewModel.uiState.value
+            assertEquals(ToSStudyCatalog.TREND_STRUCTURE_SET_ID, state.activeStudySetId)
+            assertTrue(state.computedStudies.any { it.type == StudyType.SUPERTREND })
+            assertTrue(state.computedStudies.any { it.type == StudyType.VOLUME_PROFILE && it.volumeProfile != null })
+            assertTrue(state.chartLegend.items.any { it.label == "VPOC" })
+
+            harness.viewModel.addStudy(StudyType.CCI)
+            testScheduler.advanceUntilIdle()
+            val cciStudy = harness.viewModel.uiState.value.activeStudies.first { it.type == StudyType.CCI }
+            harness.viewModel.updateStudyInstance(
+                cciStudy.copy(intParams = mapOf("period" to 14))
+            )
+            testScheduler.advanceUntilIdle()
+            val updatedCci = harness.viewModel.uiState.value.computedStudies.first { it.type == StudyType.CCI }
+            assertEquals("CCI(14)", updatedCci.title)
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `V2-5 enforces max 3 lower subgraph panes when adding a 4th lower study`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val endDate = java.time.LocalDate.of(2026, 11, 19)
+            val dailyBars = buildSpyMultiTouchTwoYearCandles(endDate)
+            val harness = createHarness(
+                symbol = "SPY",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                liveCandles = dailyBars,
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+
+            harness.viewModel.addStudy(StudyType.CCI)
+            testScheduler.advanceUntilIdle()
+            assertEquals(
+                3,
+                harness.viewModel.uiState.value.activeStudies.count { it.enabled && it.pane == StudyPane.LOWER }
+            )
+
+            harness.viewModel.addStudy(StudyType.MFI)
+            testScheduler.advanceUntilIdle()
+            assertEquals(
+                3,
+                harness.viewModel.uiState.value.activeStudies.count { it.enabled && it.pane == StudyPane.LOWER }
+            )
+            assertTrue(harness.viewModel.uiState.value.snackbarMessage.orEmpty().contains("Maximum 3 lower"))
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `V2-5 switchTicker cancels in-flight newsLoadJob and clears stale studies and news`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val spyGate = CompletableDeferred<MarketNewsFeedResult>()
+            var spyNewsCancelled = false
+
+            val newsRepo = object : MarketNewsRepository {
+                override suspend fun getNewsForSymbol(symbol: String, forceRefresh: Boolean): MarketNewsFeedResult {
+                    if (symbol == "SPY") {
+                        try {
+                            return spyGate.await()
+                        } catch (ce: kotlinx.coroutines.CancellationException) {
+                            spyNewsCancelled = true
+                            throw ce
+                        }
+                    }
+                    return MarketNewsFeedResult(
+                        symbol = symbol,
+                        items = listOf(
+                            MarketNewsItem(
+                                id = "n1",
+                                symbol = symbol,
+                                headline = "$symbol Q4 filing",
+                                summary = null,
+                                sourceName = "SEC EDGAR",
+                                category = NewsSourceCategory.SEC_EDGAR,
+                                publishedEpochMillis = 1_795_120_000_000L,
+                                url = "https://www.sec.gov/Archives/edgar/data/1/a/doc.htm",
+                                isTickerSpecific = true,
+                                filingFormType = "8-K"
+                            )
+                        ),
+                        finnhubConfigured = false,
+                        fetchedAtEpochMillis = 1_795_120_000_000L
+                    )
+                }
+            }
+
+            val harness = createHarness(
+                symbol = "SPY",
+                authStatus = OAuthStatus.NOT_CONFIGURED,
+                marketNewsRepository = newsRepo,
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+            val spyStudies = harness.viewModel.uiState.value.computedStudies
+            assertTrue(spyStudies.isNotEmpty())
+
+            harness.viewModel.loadNewsForCurrentSymbol(forceRefresh = true)
+            testScheduler.runCurrent()
+            assertTrue(harness.viewModel.uiState.value.isLoadingNews)
+
+            harness.viewModel.switchTicker("NVDA")
+            assertTrue(harness.viewModel.uiState.value.computedStudies.isEmpty())
+            testScheduler.runCurrent()
+            assertTrue(spyNewsCancelled, "Expected in-flight SPY newsLoadJob to cancel on switchTicker")
+            assertNull(harness.viewModel.uiState.value.newsFeed)
+            assertFalse(harness.viewModel.uiState.value.isLoadingNews)
+
+            testScheduler.advanceUntilIdle()
+            assertNotEquals(spyStudies, harness.viewModel.uiState.value.computedStudies)
+            harness.viewModel.loadNewsForCurrentSymbol(forceRefresh = false)
+            testScheduler.advanceUntilIdle()
+            assertEquals("NVDA", harness.viewModel.uiState.value.newsFeed?.symbol)
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `V2-5 SHADOW to LIVE transition purges demo computedStudies`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val harness = createHarness(
+                symbol = "SPY",
+                authStatus = OAuthStatus.NOT_CONFIGURED,
+                initialExecutionMode = ExecutionMode.SHADOW,
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+            assertEquals(MarketDataOrigin.DEMO, harness.viewModel.uiState.value.chartDataOrigin)
+            assertTrue(harness.viewModel.uiState.value.computedStudies.isNotEmpty())
+
+            harness.executionModeFlow.value = ExecutionMode.LIVE
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(MarketDataOrigin.NONE, harness.viewModel.uiState.value.chartDataOrigin)
+            assertTrue(harness.viewModel.uiState.value.candles.isEmpty())
+            assertTrue(harness.viewModel.uiState.value.computedStudies.isEmpty())
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `V2-5 ORB and VWAP_BANDS stay pinned to America_New_York regardless of display timezone`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val prevPostSec = ZonedDateTime.of(2026, 11, 18, 19, 30, 0, 0, nyZone).toEpochSecond()
+            val ny0930Sec = ZonedDateTime.of(2026, 11, 19, 9, 30, 0, 0, nyZone).toEpochSecond()
+            val ny0945Sec = ZonedDateTime.of(2026, 11, 19, 9, 45, 0, 0, nyZone).toEpochSecond()
+            val ny1000Sec = ZonedDateTime.of(2026, 11, 19, 10, 0, 0, 0, nyZone).toEpochSecond()
+            val ny1015Sec = ZonedDateTime.of(2026, 11, 19, 10, 15, 0, 0, nyZone).toEpochSecond()
+            val ny1030Sec = ZonedDateTime.of(2026, 11, 19, 10, 30, 0, 0, nyZone).toEpochSecond()
+            val ny1045Sec = ZonedDateTime.of(2026, 11, 19, 10, 45, 0, 0, nyZone).toEpochSecond()
+            val ny1230Sec = ZonedDateTime.of(2026, 11, 19, 12, 30, 0, 0, nyZone).toEpochSecond()
+            val ny1245Sec = ZonedDateTime.of(2026, 11, 19, 12, 45, 0, 0, nyZone).toEpochSecond()
+
+            val intradayBars = listOf(
+                ChartCandle(prevPostSec, open = 500.0, high = 501.0, low = 499.0, close = 500.0, volume = 10_000L),
+                ChartCandle(ny0930Sec, open = 502.0, high = 504.0, low = 501.0, close = 504.0, volume = 1_000L),
+                ChartCandle(ny0945Sec, open = 504.0, high = 506.0, low = 502.0, close = 504.0, volume = 1_000L),
+                ChartCandle(ny1000Sec, open = 504.0, high = 507.0, low = 503.0, close = 505.0, volume = 1_000L),
+                ChartCandle(ny1015Sec, open = 505.0, high = 508.0, low = 504.0, close = 506.0, volume = 1_000L),
+                ChartCandle(ny1030Sec, open = 508.0, high = 511.0, low = 507.0, close = 509.0, volume = 1_000L),
+                ChartCandle(ny1045Sec, open = 509.0, high = 512.0, low = 508.0, close = 510.0, volume = 1_000L),
+                ChartCandle(ny1230Sec, open = 514.0, high = 517.0, low = 513.0, close = 515.0, volume = 1_000L),
+                ChartCandle(ny1245Sec, open = 515.0, high = 518.0, low = 514.0, close = 516.0, volume = 1_000L)
+            )
+
+            val harness = createHarness(
+                symbol = "SPY",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                liveCandles = intradayBars,
+                initialExecutionMode = ExecutionMode.SHADOW,
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+
+            fun assertNySessionStudies(label: String) {
+                val computed = harness.viewModel.uiState.value.computedStudies
+                val orb = computed.first { it.type == StudyType.OPENING_RANGE_BREAKOUT }
+                val orbHigh = orb.priceLines.first { it.id.endsWith("_high") }.price
+                val orbLow = orb.priceLines.first { it.id.endsWith("_low") }.price
+                assertEquals(506.0, orbHigh, 1e-6, "[$label] ORB High must use 09:30-10:00 ET window")
+                assertEquals(501.0, orbLow, 1e-6, "[$label] ORB Low must use 09:30-10:00 ET window")
+
+                val vwapStudy = computed.first { it.type == StudyType.VWAP_BANDS }
+                val vwapSeries = vwapStudy.series.first { it.plotKey == "vwap" }.points
+                val openVwap = vwapSeries.first { it.epochSeconds == ny0930Sec }.value
+                val finalVwap = vwapSeries.first { it.epochSeconds == ny1245Sec }.value
+                assertEquals(503.0, openVwap, 1e-6, "[$label] VWAP must reset at NY midnight before 09:30 ET")
+                assertEquals(508.5, finalVwap, 1e-6, "[$label] VWAP at 12:45 ET must average NY RTH bars only")
+            }
+
+            // 1) America/Los_Angeles via loadCandles() + recomputeActiveStudies()
+            harness.chartTimezoneFlow.value = "America/Los_Angeles"
+            harness.viewModel.selectTimeframe(ChartTimeframe.M15)
+            testScheduler.advanceUntilIdle()
+            harness.viewModel.selectStudySet(ToSStudyCatalog.INTRADAY_SCALPER_SET_ID)
+            testScheduler.advanceUntilIdle()
+            assertNySessionStudies("America/Los_Angeles")
+
+            // 2) America/Chicago via recomputeActiveStudies()
+            harness.chartTimezoneFlow.value = "America/Chicago"
+            testScheduler.advanceUntilIdle()
+            harness.viewModel.selectStudySet(ToSStudyCatalog.INTRADAY_SCALPER_SET_ID)
+            testScheduler.advanceUntilIdle()
+            assertNySessionStudies("America/Chicago")
+
+            // 3) UTC via loadCandles() (ensures 2026-11-18 19:30 ET == 2026-11-19 00:30 UTC does not pollute NY VWAP)
+            harness.chartTimezoneFlow.value = "UTC"
+            harness.viewModel.selectTimeframe(ChartTimeframe.M5)
+            testScheduler.advanceUntilIdle()
+            assertNySessionStudies("UTC")
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `V2-5 buildChartLegend deduplicates legacy EMA and RSI chips when Default Swing ToS studies are active`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val endDate = java.time.LocalDate.of(2026, 11, 19)
+            val dailyBars = buildSpyMultiTouchTwoYearCandles(endDate)
+
+            val harness = createHarness(
+                symbol = "SPY",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                liveCandles = dailyBars,
+                initialExecutionMode = ExecutionMode.SHADOW,
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+
+            harness.viewModel.toggleSma50()
+            testScheduler.advanceUntilIdle()
+
+            val swingItems = harness.viewModel.uiState.value.chartLegend.items
+            val swingKeys = swingItems.map { it.key }
+            val swingLabels = swingItems.map { it.label }
+            assertTrue(swingKeys.any { it.startsWith("study_builtin_swing_ema_9_") })
+            assertTrue(swingKeys.any { it.startsWith("study_builtin_swing_ema_21_") })
+            assertTrue(swingKeys.any { it.startsWith("study_builtin_swing_rsi_14_") })
+            assertFalse("ema9" in swingKeys, "Expected legacy ema9 suppressed when ToS EMA active: $swingItems")
+            assertFalse("ema21" in swingKeys, "Expected legacy ema21 suppressed when ToS EMA active: $swingItems")
+            assertFalse("rsi" in swingKeys, "Expected legacy rsi suppressed when ToS RSI active: $swingItems")
+            assertFalse("EMA9" in swingLabels)
+            assertFalse("EMA21" in swingLabels)
+            assertFalse("RSI(14)" in swingLabels)
+            assertTrue("sma50" in swingKeys, "Non-overlapping legacy SMA50 must remain visible")
+            assertTrue("SMA50" in swingLabels)
+
+            harness.viewModel.selectStudySet(ToSStudyCatalog.TREND_STRUCTURE_SET_ID)
+            testScheduler.advanceUntilIdle()
+
+            val trendKeys = harness.viewModel.uiState.value.chartLegend.items.map { it.key }
+            assertTrue("ema9" in trendKeys, "Legacy ema9 should restore when ToS EMA is inactive")
+            assertTrue("ema21" in trendKeys, "Legacy ema21 should restore when ToS EMA is inactive")
+            assertTrue("sma50" in trendKeys)
+            assertTrue("rsi" in trendKeys, "Legacy rsi should restore when ToS RSI is inactive")
         } finally {
             Dispatchers.setMain(mainDispatcher)
         }
@@ -1999,6 +2307,7 @@ class MarketDetailViewModelTest {
         candlesFetcher: (suspend (String, ChartTimeframe, Boolean) -> Result<List<ChartCandle>>)? = null,
         twoYearFetcher: (suspend (String, ExecutionMode, Boolean, Boolean) -> Result<TwoYearBarsResult>)? = null,
         fundamentalsResult: Result<FundamentalSummary?> = Result.success(null),
+        marketNewsRepository: MarketNewsRepository? = null,
         defaultDispatcher: CoroutineDispatcher = mainDispatcher
     ): Harness {
         val equityQuotesFlow = MutableSharedFlow<LiveEquityQuote>(extraBufferCapacity = 16)
@@ -2103,6 +2412,8 @@ class MarketDetailViewModelTest {
             pmccLedgerRepository = pmccLedgerRepository,
             loadStockAnalyzerSignalsUseCase = loadSignalsUseCase,
             stockAnalyzerEngine = stockAnalyzerEngine,
+            toSStudyEngine = ToSStudyEngine(),
+            marketNewsRepository = marketNewsRepository,
             nowEpochMsProvider = { nowEpochMs },
             defaultDispatcher = defaultDispatcher
         )

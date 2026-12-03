@@ -34,6 +34,10 @@ annotation class StreamerOkHttp
 
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
+annotation class NewsOkHttpClient
+
+@Qualifier
+@Retention(AnnotationRetention.BINARY)
 annotation class AuthRetrofit
 
 @Qualifier
@@ -71,6 +75,7 @@ object NetworkModule {
                 HttpLoggingInterceptor.Level.NONE
             }
             redactHeader("Authorization")
+            redactHeader("X-Finnhub-Token")
         }
 
     /**
@@ -114,6 +119,22 @@ object NetworkModule {
         .addInterceptor(loggingInterceptor)
         .pingInterval(25, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .build()
+
+    /**
+     * Strictly isolated unauthenticated OkHttpClient for SEC EDGAR, curated RSS, and optional
+     * Finnhub market news. Deliberately omits SchwabAuthInterceptor and SchwabTokenAuthenticator.
+     */
+    @Provides
+    @Singleton
+    @NewsOkHttpClient
+    fun provideNewsOkHttpClient(
+        loggingInterceptor: HttpLoggingInterceptor
+    ): OkHttpClient = OkHttpClient.Builder()
+        .addInterceptor(loggingInterceptor)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(10, TimeUnit.SECONDS)
         .build()
 
     @Provides

@@ -40,6 +40,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -57,6 +58,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -275,6 +277,14 @@ fun SettingsScreen(
             }
         }
 
+        // Optional Finnhub Market News API Key Card (Keystore/Tink encrypted, isolated client)
+        FinnhubNewsKeyCard(
+            hasKey = state.hasFinnhubApiKey,
+            maskedKey = state.finnhubMaskedKey,
+            onSaveKey = viewModel::saveFinnhubApiKey,
+            onClearKey = viewModel::clearFinnhubApiKey
+        )
+
         // 5-Theme Instant Hot-Swap Selector
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
@@ -432,6 +442,105 @@ fun SettingsScreen(
             onSelectTimezone = viewModel::selectChartTimezone,
             onDismiss = { showChartTimezoneSheet = false }
         )
+    }
+}
+
+@Composable
+private fun FinnhubNewsKeyCard(
+    hasKey: Boolean,
+    maskedKey: String?,
+    onSaveKey: (String) -> Unit,
+    onClearKey: () -> Unit
+) {
+    var apiKeyInput by remember { mutableStateOf("") }
+    val statusBadge = if (hasKey) {
+        "Encrypted (${maskedKey ?: "••••"})"
+    } else {
+        "Optional (Not Set)"
+    }
+    val badgeColor = if (hasKey) SchwabQuantTheme.colors.profit else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Card(
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surface
+        ),
+        border = BorderStroke(1.dp, SchwabQuantTheme.colors.borderSubtle),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Market News API (Finnhub)",
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Text(
+                        text = "SEC EDGAR & RSS work with zero key. Add an optional Finnhub key for extra company headlines.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    color = badgeColor.copy(alpha = 0.14f),
+                    shape = MaterialTheme.shapes.small
+                ) {
+                    Text(
+                        text = statusBadge,
+                        style = SchwabQuantTheme.numericTypography.badgeMono,
+                        color = badgeColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            OutlinedTextField(
+                value = apiKeyInput,
+                onValueChange = { apiKeyInput = it },
+                label = { Text("Finnhub API Key") },
+                visualTransformation = PasswordVisualTransformation(),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    enabled = apiKeyInput.trim().isNotEmpty(),
+                    onClick = {
+                        val toSave = apiKeyInput.trim()
+                        apiKeyInput = ""
+                        onSaveKey(toSave)
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Save Key")
+                }
+                OutlinedButton(
+                    enabled = hasKey,
+                    onClick = {
+                        apiKeyInput = ""
+                        onClearKey()
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Clear")
+                }
+            }
+        }
     }
 }
 

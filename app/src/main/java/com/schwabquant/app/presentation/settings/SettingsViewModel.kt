@@ -8,6 +8,7 @@ import com.schwabquant.app.core.quant.ChartTimezoneOption
 import com.schwabquant.app.core.security.BiometricAuthResult
 import com.schwabquant.app.core.security.BiometricGate
 import com.schwabquant.app.core.security.BiometricHardwareStatus
+import com.schwabquant.app.core.security.CredentialVault
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.repository.AuthRepository
@@ -34,6 +35,8 @@ data class SettingsUiState(
     val biometricStatus: BiometricHardwareStatus = BiometricHardwareStatus.UNAVAILABLE,
     val showLiveModeConfirmDialog: Boolean = false,
     val isBusy: Boolean = false,
+    val hasFinnhubApiKey: Boolean = false,
+    val finnhubMaskedKey: String? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null
 )
@@ -42,15 +45,22 @@ data class SettingsUiState(
 class SettingsViewModel @Inject constructor(
     private val preferences: AppPreferencesDataStore,
     private val authRepository: AuthRepository,
-    private val biometricGate: BiometricGate
+    private val biometricGate: BiometricGate,
+    private val credentialVault: CredentialVault
 ) : ViewModel() {
 
     private val biometricStatusState = MutableStateFlow(biometricGate.getHardwareStatus())
     private val showLiveDialogState = MutableStateFlow(false)
     private val isBusyState = MutableStateFlow(false)
+    private val finnhubKeyStatusState = MutableStateFlow<Pair<Boolean, String?>>(false to null)
     private val statusMessageState = MutableStateFlow<String?>(null)
     private val errorMessageState = MutableStateFlow<String?>(null)
 
+    init {
+        refreshFinnhubStatus()
+    }
+
+    @Suppress("UNCHECKED_CAST")
     val uiState: StateFlow<SettingsUiState> = combine(
         preferences.selectedTheme,
         preferences.executionMode,
@@ -60,9 +70,11 @@ class SettingsViewModel @Inject constructor(
         biometricStatusState,
         showLiveDialogState,
         isBusyState,
+        finnhubKeyStatusState,
         statusMessageState,
         errorMessageState
     ) { values ->
+        val finnhubPair = values[8] as Pair<Boolean, String?>
         SettingsUiState(
             selectedTheme = values[0] as AppThemeType,
             executionMode = values[1] as ExecutionMode,
@@ -72,8 +84,10 @@ class SettingsViewModel @Inject constructor(
             biometricStatus = values[5] as BiometricHardwareStatus,
             showLiveModeConfirmDialog = values[6] as Boolean,
             isBusy = values[7] as Boolean,
-            statusMessage = values[8] as String?,
-            errorMessage = values[9] as String?
+            hasFinnhubApiKey = finnhubPair.first,
+            finnhubMaskedKey = finnhubPair.second,
+            statusMessage = values[9] as String?,
+            errorMessage = values[10] as String?
         )
     }.stateIn(
         scope = viewModelScope,
@@ -237,8 +251,51 @@ class SettingsViewModel @Inject constructor(
     fun wipeAllCredentials() {
         viewModelScope.launch {
             authRepository.wipeAllCredentials()
+            finnhubKeyStatusState.value = false to null
             errorMessageState.value = null
             statusMessageState.value = "All Schwab credentials and tokens wiped from Keystore vault."
+        }
+    }
+
+    fun saveFinnhubApiKey(rawKey: String) {
+        val clean = rawKey.trim()
+        if (clean.isEmpty()) {
+            errorMessageState.value = "Enter a Finnhub API key before saving."
+            return
+        }
+        viewModelScope.launch {
+            errorMessageState.value = null
+            statusMessageState.value = null
+            runCatching {
+                credentialVault.saveFinnhubApiKey(clean)
+                val masked = credentialVault.getFinnhubMaskedSuffix() ?: CredentialVault.maskFinnhubKey(clean)
+                finnhubKeyStatusState.value = true to masked
+            }.onSuccess {
+                statusMessageState.value = "Finnhub API key encrypted in Keystore Tink vault."
+            }.onFailure { err ->
+                errorMessageState.value = err.message ?: "Failed to encrypt Finnhub API key."
+            }
+        }
+    }
+
+    fun clearFinnhubApiKey() {
+        viewModelScope.launch {
+            errorMessageState.value = null
+            runCatching {
+                credentialVault.clearFinnhubApiKey()
+            }.onSuccess {
+                finnhubKeyStatusState.value = false to null
+                statusMessageState.value = "Finnhub API key cleared."
+            }.onFailure { err ->
+                errorMessageState.value = err.message ?: "Failed to clear Finnhub API key."
+            }
+        }
+    }
+
+    private fun refreshFinnhubStatus() {
+        viewModelScope.launch {
+            val masked = runCatching { credentialVault.getFinnhubMaskedSuffix() }.getOrNull()
+            finnhubKeyStatusState.value = (!masked.isNullOrBlank()) to masked
         }
     }
 

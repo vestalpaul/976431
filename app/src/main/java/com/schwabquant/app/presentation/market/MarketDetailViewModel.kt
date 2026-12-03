@@ -30,6 +30,15 @@ import com.schwabquant.app.core.quant.VolRankCalculator
 import com.schwabquant.app.core.quant.analyzer.AnalyzerChartOverlayBuilder
 import com.schwabquant.app.core.quant.analyzer.AnalyzerChartOverlaysPayload
 import com.schwabquant.app.core.quant.analyzer.StockAnalyzerEngine
+import com.schwabquant.app.core.quant.studies.ComputedStudyOutput
+import com.schwabquant.app.core.quant.studies.StudyBarInput
+import com.schwabquant.app.core.quant.studies.StudyInstance
+import com.schwabquant.app.core.quant.studies.StudyPane
+import com.schwabquant.app.core.quant.studies.StudyPoint
+import com.schwabquant.app.core.quant.studies.StudySet
+import com.schwabquant.app.core.quant.studies.StudyType
+import com.schwabquant.app.core.quant.studies.ToSStudyCatalog
+import com.schwabquant.app.core.quant.studies.ToSStudyEngine
 import com.schwabquant.app.core.security.DeepLinkIntentSanitizer
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
 import com.schwabquant.app.data.remote.dto.SchwabQuoteNormalizer
@@ -42,6 +51,7 @@ import com.schwabquant.app.domain.model.AccountSummary
 import com.schwabquant.app.domain.model.AssetCategory
 import com.schwabquant.app.domain.model.ChartStrategyOverlayLine
 import com.schwabquant.app.domain.model.ExecutionMode
+import com.schwabquant.app.domain.model.MarketNewsFeedResult
 import com.schwabquant.app.domain.model.MarketRegime
 import com.schwabquant.app.domain.model.OptimalShortCallCandidate
 import com.schwabquant.app.domain.model.OptimizedStrategyCandidate
@@ -64,6 +74,7 @@ import com.schwabquant.app.domain.model.TradingSession
 import com.schwabquant.app.domain.model.WorkingOrder
 import com.schwabquant.app.domain.repository.AuthRepository
 import com.schwabquant.app.domain.repository.MarketDataRepository
+import com.schwabquant.app.domain.repository.MarketNewsRepository
 import com.schwabquant.app.domain.repository.OAuthStatus
 import com.schwabquant.app.domain.repository.OrderRepository
 import com.schwabquant.app.domain.repository.PmccLedgerRepository
@@ -76,6 +87,7 @@ import com.schwabquant.app.domain.usecase.ValidatePmccStructureUseCase
 import com.schwabquant.app.presentation.dashboard.OptimalShortCallSheetState
 import com.schwabquant.app.presentation.market.chart.ChartLegendFormatter
 import com.schwabquant.app.presentation.market.chart.ChartLegendInput
+import com.schwabquant.app.presentation.market.chart.ChartLegendItem
 import com.schwabquant.app.presentation.market.chart.ChartLegendSnapshot
 import com.schwabquant.app.presentation.market.chart.ChartOverlayToggles
 import com.schwabquant.app.presentation.market.chart.CrosshairTelemetry
@@ -83,6 +95,7 @@ import com.schwabquant.app.presentation.market.chart.JsPriceLine
 import com.schwabquant.app.presentation.market.chart.RsiPaneMode
 import com.schwabquant.app.presentation.navigation.NavRoutes
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -100,6 +113,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
@@ -183,6 +198,13 @@ data class MarketDetailUiState(
     val shortCallFinderState: OptimalShortCallSheetState? = null,
     val signalsReport: StockAnalyzerReport? = null,
     val signalsErrorMessage: String? = null,
+    val studySets: List<StudySet> = ToSStudyCatalog.builtInStudySets(),
+    val activeStudySetId: String = ToSStudyCatalog.DEFAULT_SWING_SET_ID,
+    val activeStudies: List<StudyInstance> = ToSStudyCatalog.defaultSwingStudies(),
+    val computedStudies: List<ComputedStudyOutput> = emptyList(),
+    val newsFeed: MarketNewsFeedResult? = null,
+    val isLoadingNews: Boolean = false,
+    val newsErrorMessage: String? = null,
     val snackbarMessage: String? = null
 ) {
     val isShowingDemoData: Boolean
@@ -221,6 +243,8 @@ class MarketDetailViewModel(
     private val pmccLedgerRepository: PmccLedgerRepository? = null,
     private val loadStockAnalyzerSignalsUseCase: LoadStockAnalyzerSignalsUseCase? = null,
     private val stockAnalyzerEngine: StockAnalyzerEngine? = null,
+    private val toSStudyEngine: ToSStudyEngine = ToSStudyEngine(),
+    private val marketNewsRepository: MarketNewsRepository? = null,
     internal var nowEpochMsProvider: () -> Long = System::currentTimeMillis,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : ViewModel() {
@@ -252,7 +276,9 @@ class MarketDetailViewModel(
         pmccShortCallHandoffFormatter: PmccShortCallHandoffFormatter,
         pmccLedgerRepository: PmccLedgerRepository,
         loadStockAnalyzerSignalsUseCase: LoadStockAnalyzerSignalsUseCase,
-        stockAnalyzerEngine: StockAnalyzerEngine
+        stockAnalyzerEngine: StockAnalyzerEngine,
+        toSStudyEngine: ToSStudyEngine,
+        marketNewsRepository: MarketNewsRepository
     ) : this(
         savedStateHandle = savedStateHandle,
         marketDataRepository = marketDataRepository,
@@ -280,6 +306,8 @@ class MarketDetailViewModel(
         pmccLedgerRepository = pmccLedgerRepository as PmccLedgerRepository?,
         loadStockAnalyzerSignalsUseCase = loadStockAnalyzerSignalsUseCase as LoadStockAnalyzerSignalsUseCase?,
         stockAnalyzerEngine = stockAnalyzerEngine as StockAnalyzerEngine?,
+        toSStudyEngine = toSStudyEngine,
+        marketNewsRepository = marketNewsRepository as MarketNewsRepository?,
         nowEpochMsProvider = System::currentTimeMillis,
         defaultDispatcher = Dispatchers.Default
     )
@@ -325,10 +353,18 @@ class MarketDetailViewModel(
     private var signalsLoadJob: Job? = null
     private var signalsRefreshJob: Job? = null
     private var quotePollJob: Job? = null
+    private var studyComputeJob: Job? = null
+    private var newsLoadJob: Job? = null
     private var isScreenVisible = false
+    private val studySetsJsonCodec = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+        encodeDefaults = true
+    }
 
     init {
         observeChartTimezone()
+        observeStudySets()
         observeRuntimeOverlays()
         observeStreamerQuotes()
         observeRegimeChanges()
@@ -367,6 +403,8 @@ class MarketDetailViewModel(
         signalsLoadJob?.cancel()
         signalsRefreshJob?.cancel()
         signalsRefreshJob = null
+        studyComputeJob?.cancel()
+        newsLoadJob?.cancel()
         activeChainLoadMode = null
         activeCandleLoadMode = null
         activeSignalsLoadMode = null
@@ -395,6 +433,7 @@ class MarketDetailViewModel(
                 sma50 = null,
                 candles = emptyList(),
                 indicators = ChartIndicatorBundle(),
+                computedStudies = emptyList(),
                 latestLiveBar = null,
                 chartResetCounter = cur.chartResetCounter + 1,
                 chainBoard = null,
@@ -411,6 +450,9 @@ class MarketDetailViewModel(
                 shortCallFinderState = null,
                 signalsReport = null,
                 signalsErrorMessage = null,
+                newsFeed = null,
+                isLoadingNews = false,
+                newsErrorMessage = null,
                 analyzerChartOverlays = null,
                 analyzerOverlayOrigin = MarketDataOrigin.NONE
             ).withUpdatedLegend()
@@ -436,6 +478,189 @@ class MarketDetailViewModel(
     fun setChartTimezone(storedId: String) {
         viewModelScope.launch {
             preferences.setChartTimezoneId(storedId)
+        }
+    }
+
+    fun selectStudySet(setId: String) {
+        val targetSet = _state.value.studySets.firstOrNull { it.id == setId } ?: return
+        val capped = ToSStudyCatalog.enforceLowerPaneCap(targetSet.studies)
+        _state.update { cur ->
+            cur.copy(
+                activeStudySetId = targetSet.id,
+                activeStudies = capped
+            )
+        }
+        recomputeActiveStudies()
+        viewModelScope.launch {
+            preferences.setActiveStudySetId(targetSet.id)
+        }
+    }
+
+    fun addStudy(type: StudyType) {
+        val meta = ToSStudyCatalog.metadataFor(type)
+        val curStudies = _state.value.activeStudies
+        if (meta.defaultPane == StudyPane.LOWER &&
+            curStudies.count { it.enabled && it.pane == StudyPane.LOWER } >= MAX_LOWER_PANES
+        ) {
+            postMessage("Maximum $MAX_LOWER_PANES lower subgraph panes allowed (3/3 active).")
+            return
+        }
+        val instanceId = "study_${type.name.lowercase(Locale.US)}_${nowEpochMsProvider()}_${curStudies.size}"
+        val nextStudy = ToSStudyCatalog.createDefaultInstance(type = type, instanceId = instanceId)
+        val updatedStudies = ToSStudyCatalog.enforceLowerPaneCap(curStudies + nextStudy, MAX_LOWER_PANES)
+        applyActiveStudiesMutation(updatedStudies)
+    }
+
+    fun toggleStudyEnabled(instanceId: String) {
+        val curStudies = _state.value.activeStudies
+        val target = curStudies.firstOrNull { it.instanceId == instanceId } ?: return
+        if (!target.enabled &&
+            target.pane == StudyPane.LOWER &&
+            curStudies.count { it.enabled && it.pane == StudyPane.LOWER } >= MAX_LOWER_PANES
+        ) {
+            postMessage("Maximum $MAX_LOWER_PANES lower subgraph panes allowed (3/3 active).")
+            return
+        }
+        val updatedStudies = ToSStudyCatalog.enforceLowerPaneCap(
+            curStudies.map { if (it.instanceId == instanceId) it.copy(enabled = !it.enabled) else it },
+            MAX_LOWER_PANES
+        )
+        applyActiveStudiesMutation(updatedStudies)
+    }
+
+    fun updateStudyInstance(updated: StudyInstance) {
+        val curStudies = _state.value.activeStudies
+        val replaced = curStudies.map { if (it.instanceId == updated.instanceId) updated else it }
+        val capped = ToSStudyCatalog.enforceLowerPaneCap(replaced, MAX_LOWER_PANES)
+        applyActiveStudiesMutation(capped)
+    }
+
+    fun removeStudy(instanceId: String) {
+        val updatedStudies = _state.value.activeStudies.filterNot { it.instanceId == instanceId }
+        applyActiveStudiesMutation(updatedStudies)
+    }
+
+    fun saveCurrentStudySet() {
+        val cur = _state.value
+        val activeId = cur.activeStudySetId
+        val activeSet = cur.studySets.firstOrNull { it.id == activeId } ?: return
+        val updatedSet = activeSet.copy(studies = cur.activeStudies)
+        val updatedSets = cur.studySets.map { if (it.id == activeId) updatedSet else it }
+        _state.update { it.copy(studySets = updatedSets) }
+        persistCustomStudySets(updatedSets, activeId)
+        postMessage("Saved study set \"${updatedSet.name}\".")
+    }
+
+    fun saveStudySetAs(name: String) {
+        val cleanName = name.trim()
+        if (cleanName.isEmpty()) return
+        val cur = _state.value
+        val newId = "custom_${nowEpochMsProvider()}"
+        val newSet = StudySet(
+            id = newId,
+            name = cleanName,
+            isBuiltIn = false,
+            studies = cur.activeStudies
+        )
+        val updatedSets = cur.studySets + newSet
+        _state.update {
+            it.copy(
+                studySets = updatedSets,
+                activeStudySetId = newId
+            )
+        }
+        persistCustomStudySets(updatedSets, newId)
+        postMessage("Saved new study set \"$cleanName\".")
+    }
+
+    fun deleteStudySet(setId: String) {
+        val cur = _state.value
+        val target = cur.studySets.firstOrNull { it.id == setId } ?: return
+        if (target.isBuiltIn) {
+            postMessage("Built-in presets cannot be deleted. Use Reset to restore defaults.")
+            return
+        }
+        val remaining = cur.studySets.filterNot { it.id == setId }
+        val nextActive = if (cur.activeStudySetId == setId) {
+            remaining.firstOrNull { it.id == ToSStudyCatalog.DEFAULT_SWING_SET_ID } ?: remaining.first()
+        } else {
+            remaining.firstOrNull { it.id == cur.activeStudySetId } ?: remaining.first()
+        }
+        val capped = ToSStudyCatalog.enforceLowerPaneCap(nextActive.studies, MAX_LOWER_PANES)
+        _state.update {
+            it.copy(
+                studySets = remaining,
+                activeStudySetId = nextActive.id,
+                activeStudies = capped
+            )
+        }
+        recomputeActiveStudies()
+        persistCustomStudySets(remaining, nextActive.id)
+    }
+
+    fun resetStudySetsToDefaults() {
+        val builtIns = ToSStudyCatalog.builtInStudySets()
+        val defaultSet = builtIns.first()
+        _state.update {
+            it.copy(
+                studySets = builtIns,
+                activeStudySetId = defaultSet.id,
+                activeStudies = ToSStudyCatalog.enforceLowerPaneCap(defaultSet.studies, MAX_LOWER_PANES)
+            )
+        }
+        recomputeActiveStudies()
+        persistCustomStudySets(builtIns, defaultSet.id)
+        postMessage("Study sets reset to ThinkorSwim defaults.")
+    }
+
+    fun loadNewsForCurrentSymbol(forceRefresh: Boolean = false) {
+        val repo = marketNewsRepository ?: run {
+            _state.update {
+                it.copy(
+                    isLoadingNews = false,
+                    newsErrorMessage = "Market news service unavailable."
+                )
+            }
+            return
+        }
+        val targetSymbol = _state.value.symbol
+        val loadGen = tickerLoadGeneration.get()
+        newsLoadJob?.cancel()
+        newsLoadJob = viewModelScope.launch {
+            _state.update { it.copy(isLoadingNews = true, newsErrorMessage = null) }
+            try {
+                val result = repo.getNewsForSymbol(targetSymbol, forceRefresh = forceRefresh)
+                if (loadGen != tickerLoadGeneration.get() || !matchesSymbol(_state.value.symbol, targetSymbol)) {
+                    return@launch
+                }
+                _state.update { latest ->
+                    if (loadGen != tickerLoadGeneration.get() || !matchesSymbol(latest.symbol, targetSymbol)) {
+                        latest
+                    } else {
+                        latest.copy(
+                            newsFeed = result,
+                            isLoadingNews = false,
+                            newsErrorMessage = null
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (loadGen != tickerLoadGeneration.get() || !matchesSymbol(_state.value.symbol, targetSymbol)) {
+                    return@launch
+                }
+                _state.update { latest ->
+                    if (loadGen != tickerLoadGeneration.get() || !matchesSymbol(latest.symbol, targetSymbol)) {
+                        latest
+                    } else {
+                        latest.copy(
+                            isLoadingNews = false,
+                            newsErrorMessage = t.message ?: "Unable to load news for $targetSymbol."
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -1269,6 +1494,8 @@ class MarketDetailViewModel(
         streamerClient.setChartOverlaySymbol(null)
         quotePollJob?.cancel()
         signalsRefreshJob?.cancel()
+        studyComputeJob?.cancel()
+        newsLoadJob?.cancel()
     }
 
     private fun updateOverlaySubscriptionState() {
@@ -1381,6 +1608,137 @@ class MarketDetailViewModel(
                 _state.update { it.copy(chartTimezone = resolved).withUpdatedLegend() }
             }
         }
+    }
+
+    private fun observeStudySets() {
+        viewModelScope.launch {
+            combine(
+                preferences.customStudySetsJson,
+                preferences.activeStudySetId
+            ) { customJson, activeId ->
+                customJson to activeId
+            }.collect { (customJson, activeId) ->
+                val builtIns = ToSStudyCatalog.builtInStudySets()
+                val parsed = if (customJson.isNullOrBlank()) {
+                    emptyList()
+                } else {
+                    runCatching {
+                        studySetsJsonCodec.decodeFromString(
+                            ListSerializer(StudySet.serializer()),
+                            customJson
+                        )
+                    }.getOrDefault(emptyList())
+                }
+                val parsedById = parsed.associateBy { it.id }
+                val mergedBuiltIns = builtIns.map { preset ->
+                    parsedById[preset.id]?.copy(isBuiltIn = true, name = preset.name) ?: preset
+                }
+                val builtInIds = builtIns.mapTo(HashSet()) { it.id }
+                val customOnly = parsed.filter { it.id !in builtInIds }.map { it.copy(isBuiltIn = false) }
+                val mergedSets = mergedBuiltIns + customOnly
+                val resolvedActive = mergedSets.firstOrNull { it.id == activeId } ?: mergedSets.first()
+                val cappedStudies = ToSStudyCatalog.enforceLowerPaneCap(resolvedActive.studies, MAX_LOWER_PANES)
+
+                _state.update { cur ->
+                    cur.copy(
+                        studySets = mergedSets,
+                        activeStudySetId = resolvedActive.id,
+                        activeStudies = cappedStudies
+                    )
+                }
+                recomputeActiveStudies()
+            }
+        }
+    }
+
+    private fun applyActiveStudiesMutation(updatedStudies: List<StudyInstance>) {
+        val cur = _state.value
+        val activeId = cur.activeStudySetId
+        val updatedSets = cur.studySets.map { set ->
+            if (set.id == activeId) set.copy(studies = updatedStudies) else set
+        }
+        _state.update { latest ->
+            latest.copy(
+                studySets = updatedSets,
+                activeStudies = updatedStudies
+            )
+        }
+        recomputeActiveStudies()
+        persistCustomStudySets(updatedSets, activeId)
+    }
+
+    private fun persistCustomStudySets(sets: List<StudySet>, activeSetId: String) {
+        val defaultMap = ToSStudyCatalog.builtInStudySets().associateBy { it.id }
+        val toPersist = sets.filter { set ->
+            !set.isBuiltIn || defaultMap[set.id] != set
+        }
+        val encoded = runCatching {
+            studySetsJsonCodec.encodeToString(ListSerializer(StudySet.serializer()), toPersist)
+        }.getOrNull() ?: return
+        viewModelScope.launch {
+            preferences.saveStudySets(customSetsJson = encoded, activeSetId = activeSetId)
+        }
+    }
+
+    private fun recomputeActiveStudies() {
+        val snap = _state.value
+        if (snap.candles.isEmpty()) {
+            _state.update { it.copy(computedStudies = emptyList()).withUpdatedLegend() }
+            return
+        }
+        val targetSymbol = snap.symbol
+        val targetResetCounter = snap.chartResetCounter
+        val targetTimeframe = snap.timeframe
+        val studiesToCompute = snap.activeStudies
+        val candlesSnapshot = snap.candles
+        val zoneId = ChartTimeframeMapper.NEW_YORK_ZONE
+        val gen = tickerLoadGeneration.get()
+
+        studyComputeJob?.cancel()
+        studyComputeJob = viewModelScope.launch {
+            val studyBars = withContext(defaultDispatcher) {
+                val bars = toStudyBarInputs(candlesSnapshot, targetTimeframe.isIntraday, zoneId)
+                toSStudyEngine.computeAll(
+                    bars = bars,
+                    studies = studiesToCompute,
+                    isIntradayTimeframe = targetTimeframe.isIntraday,
+                    zoneId = zoneId
+                )
+            }
+            if (gen != tickerLoadGeneration.get()) return@launch
+            _state.update { latest ->
+                if (gen != tickerLoadGeneration.get() ||
+                    !matchesSymbol(latest.symbol, targetSymbol) ||
+                    latest.timeframe != targetTimeframe ||
+                    latest.chartResetCounter != targetResetCounter
+                ) {
+                    latest
+                } else {
+                    latest.copy(computedStudies = studyBars).withUpdatedLegend()
+                }
+            }
+        }
+    }
+
+    private fun toStudyBarInputs(
+        candles: List<ChartCandle>,
+        isIntraday: Boolean,
+        zoneId: ZoneId
+    ): List<StudyBarInput> = candles.map { bar ->
+        val dateStr = if (isIntraday) {
+            Instant.ofEpochSecond(bar.epochSeconds).atZone(zoneId).toLocalDate().toString()
+        } else {
+            Instant.ofEpochSecond(bar.epochSeconds).atZone(ZoneOffset.UTC).toLocalDate().toString()
+        }
+        StudyBarInput(
+            epochSeconds = bar.epochSeconds,
+            isoDate = dateStr,
+            open = bar.open,
+            high = bar.high,
+            low = bar.low,
+            close = bar.close,
+            volume = bar.volume
+        )
     }
 
     private fun observeRuntimeOverlays() {
@@ -1576,6 +1934,7 @@ class MarketDetailViewModel(
                         sma50 = if (shouldPurgeDemoChain) null else latest.sma50,
                         candles = if (shouldPurgeDemoChart) emptyList() else latest.candles,
                         indicators = if (shouldPurgeDemoChart) ChartIndicatorBundle() else latest.indicators,
+                        computedStudies = if (shouldPurgeDemoChart) emptyList() else latest.computedStudies,
                         latestLiveBar = if (shouldPurgeDemoChart) null else latest.latestLiveBar,
                         chartResetCounter = if (shouldPurgeDemoChart) latest.chartResetCounter + 1 else latest.chartResetCounter,
                         chainBoard = if (shouldPurgeDemoChain) null else latest.chainBoard,
@@ -1900,6 +2259,20 @@ class MarketDetailViewModel(
                 val failClosedLiveChart = !liveOk && commitMode == ExecutionMode.LIVE
                 val finalCandles = if (failClosedLiveChart) emptyList() else candles
                 val finalIndicators = if (failClosedLiveChart) ChartIndicatorBundle() else indicators
+                val computedStudiesNow = if (finalCandles.isEmpty()) {
+                    emptyList()
+                } else {
+                    val studyZone = ChartTimeframeMapper.NEW_YORK_ZONE
+                    val activeStudiesSnap = _state.value.activeStudies
+                    withContext(defaultDispatcher) {
+                        toSStudyEngine.computeAll(
+                            bars = toStudyBarInputs(finalCandles, timeframe.isIntraday, studyZone),
+                            studies = activeStudiesSnap,
+                            isIntradayTimeframe = timeframe.isIntraday,
+                            zoneId = studyZone
+                        )
+                    }
+                }
                 val finalChartOrigin = when {
                     liveOk -> MarketDataOrigin.LIVE
                     finalCandles.isNotEmpty() -> MarketDataOrigin.DEMO
@@ -1920,6 +2293,7 @@ class MarketDetailViewModel(
                             chartDataOrigin = finalChartOrigin,
                             candles = finalCandles,
                             indicators = finalIndicators,
+                            computedStudies = computedStudiesNow,
                             chartResetCounter = latest.chartResetCounter + 1,
                             latestLiveBar = null,
                             spotPrice = nextSpot,
@@ -2367,6 +2741,19 @@ class MarketDetailViewModel(
             it.style == AnalyzerChartOverlayBuilder.STYLE_POSITION_COST
         }?.price ?: state.baseOverlayPriceLines.firstOrNull { it.title == "AVG" }?.price
 
+        val studyLegendItems = buildStudyLegendItems(
+            computedStudies = state.computedStudies,
+            hovering = hovering,
+            hoveredEpoch = hoveredEpoch
+        )
+
+        val activeUpperStudyTypes = state.computedStudies
+            .filter { !it.intradayOnlySkipped && it.pane == StudyPane.UPPER }
+            .mapTo(HashSet()) { it.type }
+        val hasToSRsi = state.computedStudies.any {
+            !it.intradayOnlySkipped && it.pane == StudyPane.LOWER && it.type == StudyType.RSI
+        }
+
         return ChartLegendFormatter.buildLegend(
             ChartLegendInput(
                 isHovering = hovering,
@@ -2376,21 +2763,21 @@ class MarketDetailViewModel(
                 low = low,
                 close = close,
                 volume = volume,
-                showEma9 = toggles.ema9,
+                showEma9 = toggles.ema9 && StudyType.EMA !in activeUpperStudyTypes,
                 ema9 = ema9Val,
-                showEma21 = toggles.ema21,
+                showEma21 = toggles.ema21 && StudyType.EMA !in activeUpperStudyTypes,
                 ema21 = ema21Val,
-                showSma50 = toggles.sma50,
+                showSma50 = toggles.sma50 && StudyType.SMA !in activeUpperStudyTypes,
                 sma50 = sma50Val,
-                showSma200 = toggles.sma200,
+                showSma200 = toggles.sma200 && StudyType.SMA !in activeUpperStudyTypes,
                 sma200 = sma200Val,
-                showRma = toggles.rma,
+                showRma = toggles.rma && StudyType.RMA !in activeUpperStudyTypes,
                 rmaFast = rmaFastVal,
                 rmaSlow = rmaSlowVal,
-                showVwap = toggles.vwap,
+                showVwap = toggles.vwap && StudyType.VWAP_BANDS !in activeUpperStudyTypes,
                 isIntradayTimeframe = isIntraday,
                 vwap = vwapVal,
-                showRsi = toggles.rsiMode != RsiPaneMode.OFF,
+                showRsi = toggles.rsiMode != RsiPaneMode.OFF && !hasToSRsi,
                 rsi14 = rsiVal,
                 showAvwap = toggles.showAnalyzerAvwap,
                 avwapLevels = avwapLevels,
@@ -2398,9 +2785,71 @@ class MarketDetailViewModel(
                 wrongIfPrice = wrongIfPrice,
                 positionAvgCost = positionAvgCost,
                 rsiLabel = toggles.rsiMode.label,
-                wrongIfLabel = wrongIfLabel
+                wrongIfLabel = wrongIfLabel,
+                studyItems = studyLegendItems
             )
         )
+    }
+
+    private fun buildStudyLegendItems(
+        computedStudies: List<ComputedStudyOutput>,
+        hovering: Boolean,
+        hoveredEpoch: Long?
+    ): List<ChartLegendItem> {
+        if (computedStudies.isEmpty()) return emptyList()
+        val items = mutableListOf<ChartLegendItem>()
+        for (study in computedStudies) {
+            if (study.intradayOnlySkipped) continue
+            val meta = ToSStudyCatalog.metadataFor(study.type)
+            val singleSeries = study.series.size == 1
+            for (series in study.series) {
+                val pt = if (hovering && hoveredEpoch != null) {
+                    findStudyPointAt(series.points, hoveredEpoch)
+                } else {
+                    series.points.lastOrNull()
+                }
+                val valNum = pt?.value?.takeIf { it.isFinite() } ?: continue
+                val formatted = when (meta.yAxisFormat) {
+                    "volume" -> formatCompactStudyNumber(valNum)
+                    "percent" -> String.format(Locale.US, "%.1f", valNum)
+                    else -> String.format(Locale.US, "%.2f", valNum)
+                }
+                val label = if (singleSeries) study.title else series.label
+                items += ChartLegendItem(
+                    key = "study_${study.instanceId}_${series.plotKey}",
+                    label = label,
+                    formattedValue = formatted,
+                    colorHex = pt.colorHex ?: series.colorHex
+                )
+            }
+            study.volumeProfile?.let { vp ->
+                if (vp.vpocPrice.isFinite() && vp.vpocPrice > 0.0) {
+                    items += ChartLegendItem(
+                        key = "study_${study.instanceId}_vpoc",
+                        label = "VPOC",
+                        formattedValue = String.format(Locale.US, "%.2f", vp.vpocPrice),
+                        colorHex = "#FFCA28"
+                    )
+                }
+            }
+        }
+        return items
+    }
+
+    private fun findStudyPointAt(points: List<StudyPoint>, epochSeconds: Long): StudyPoint? {
+        if (points.isEmpty()) return null
+        val idx = points.binarySearchBy(epochSeconds) { it.time }
+        return if (idx >= 0) points[idx] else null
+    }
+
+    private fun formatCompactStudyNumber(value: Double): String {
+        val absVal = kotlin.math.abs(value)
+        return when {
+            absVal >= 1_000_000_000.0 -> String.format(Locale.US, "%.2fB", value / 1_000_000_000.0)
+            absVal >= 1_000_000.0 -> String.format(Locale.US, "%.2fM", value / 1_000_000.0)
+            absVal >= 1_000.0 -> String.format(Locale.US, "%.1fK", value / 1_000.0)
+            else -> String.format(Locale.US, "%.0f", value)
+        }
     }
 
     private fun findCandleByEpoch(candles: List<ChartCandle>, epochSeconds: Long): ChartCandle? {
@@ -2499,6 +2948,7 @@ class MarketDetailViewModel(
             "Live staging blocked: demo option data is active. Reload live data or switch to Shadow Mode."
         private const val QUOTE_POLL_INTERVAL_MS = 5_000L
         private const val SIGNALS_RTH_REFRESH_INTERVAL_MS = 15 * 60_000L
+        private const val MAX_LOWER_PANES = 3
         private val TICKER_REGEX = Regex("""^[A-Z0-9](?:[A-Z0-9.\-]{0,14}[A-Z0-9])?$""")
         private val INTRADAY_LEGEND_FMT = DateTimeFormatter.ofPattern("MMM d HH:mm", Locale.US)
         private val DAILY_LEGEND_FMT = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)

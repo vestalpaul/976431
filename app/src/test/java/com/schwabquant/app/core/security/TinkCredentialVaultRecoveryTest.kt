@@ -424,6 +424,39 @@ class TinkCredentialVaultRecoveryTest {
         assertEquals("appKey2", reloaded.getAppKey())
     }
 
+    @Test
+    fun `V2-5 TinkCredentialVault encrypts and masks optional Finnhub API key without plaintext storage`() = runTest {
+        val prefs = InMemorySharedPreferences()
+        val context = mockContextReturning(prefs)
+        val workingAead = FakeXorAead()
+        val factory = object : TinkAeadFactory {
+            override fun loadOrCreateInitialAead(): TinkAeadState = TinkAeadState(
+                aead = workingAead,
+                keystoreResetOccurred = false,
+                vaultUnavailableTransient = false
+            )
+
+            override fun resetAndCreateFreshAead(): TinkAeadState = loadOrCreateInitialAead()
+        }
+
+        val vault = TinkCredentialVault(context, factory)
+        assertFalse(vault.hasFinnhubApiKey())
+        assertNull(vault.getFinnhubMaskedSuffix())
+
+        val secret = "live_finnhub_token_4321"
+        vault.saveFinnhubApiKey(secret)
+
+        assertTrue(vault.hasFinnhubApiKey())
+        assertEquals(secret, vault.getFinnhubApiKey())
+        assertEquals("••••4321", vault.getFinnhubMaskedSuffix())
+        assertFalse(prefs.all.values.any { it.toString().contains(secret) })
+
+        vault.clearFinnhubApiKey()
+        assertFalse(vault.hasFinnhubApiKey())
+        assertNull(vault.getFinnhubApiKey())
+        assertNull(vault.getFinnhubMaskedSuffix())
+    }
+
     private fun mockContextReturning(prefs: SharedPreferences): Context = mockk {
         every { getSharedPreferences(any(), any()) } returns prefs
     }

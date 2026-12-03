@@ -48,5 +48,6 @@ data class ChartLegendInput(
     val wrongIfPrice: Double?,
     val positionAvgCost: Double?,
     val rsiLabel: String = "RSI(14)",
-    val wrongIfLabel: String = "Wrong If"
+    val wrongIfLabel: String = "Wrong If",
+    val studyItems: List<ChartLegendItem> = emptyList()
 )

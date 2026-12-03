@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.schwabquant.app.core.quant.ChartTimezoneCatalog
+import com.schwabquant.app.core.quant.studies.ToSStudyCatalog
 import com.schwabquant.app.core.security.TokenExpiryTier
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.PortfolioDataSource
@@ -74,6 +75,15 @@ class AppPreferencesDataStore @Inject constructor(
 
     val chartTimezoneId: Flow<String> = dataStore.data.map { prefs ->
         prefs[KEY_CHART_TIMEZONE_ID] ?: ChartTimezoneCatalog.SYSTEM_DEFAULT_TIMEZONE_ID
+    }
+
+    val customStudySetsJson: Flow<String?> = dataStore.data.map { prefs ->
+        prefs[KEY_STUDY_SETS_JSON]
+    }
+
+    val activeStudySetId: Flow<String> = dataStore.data.map { prefs ->
+        prefs[KEY_ACTIVE_STUDY_SET_ID]?.takeIf { it.isNotBlank() }
+            ?: ToSStudyCatalog.DEFAULT_SWING_SET_ID
     }
 
     suspend fun setSelectedTheme(theme: AppThemeType) {
@@ -160,6 +170,22 @@ class AppPreferencesDataStore @Inject constructor(
         }
     }
 
+    suspend fun saveStudySets(customSetsJson: String, activeSetId: String? = null) {
+        dataStore.edit { prefs ->
+            prefs[KEY_STUDY_SETS_JSON] = customSetsJson
+            if (!activeSetId.isNullOrBlank()) {
+                prefs[KEY_ACTIVE_STUDY_SET_ID] = activeSetId
+            }
+        }
+    }
+
+    suspend fun setActiveStudySetId(setId: String) {
+        val clean = setId.trim().ifEmpty { ToSStudyCatalog.DEFAULT_SWING_SET_ID }
+        dataStore.edit { prefs ->
+            prefs[KEY_ACTIVE_STUDY_SET_ID] = clean
+        }
+    }
+
     companion object {
         private val KEY_SELECTED_THEME = stringPreferencesKey("selected_theme")
         private val KEY_IS_LIVE_MODE = booleanPreferencesKey("is_live_mode")
@@ -175,5 +201,7 @@ class AppPreferencesDataStore @Inject constructor(
             longPreferencesKey("last_alerted_refresh_issued_at_ms")
         private val KEY_LAST_ALERTED_TOKEN_TIER = stringPreferencesKey("last_alerted_token_tier")
         private val KEY_CHART_TIMEZONE_ID = stringPreferencesKey("chart_timezone_id")
+        private val KEY_STUDY_SETS_JSON = stringPreferencesKey("chart_study_sets_json")
+        private val KEY_ACTIVE_STUDY_SET_ID = stringPreferencesKey("chart_active_study_set_id")
     }
 }

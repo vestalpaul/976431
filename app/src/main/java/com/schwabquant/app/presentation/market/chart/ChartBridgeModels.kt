@@ -7,6 +7,12 @@ import com.schwabquant.app.core.quant.ChartIndicatorBundle
 import com.schwabquant.app.core.quant.IndicatorPoint
 import com.schwabquant.app.core.quant.analyzer.AnalyzerChartOverlayBuilder
 import com.schwabquant.app.core.quant.analyzer.AnalyzerChartOverlaysPayload
+import com.schwabquant.app.core.quant.studies.ComputedStudyOutput
+import com.schwabquant.app.core.quant.studies.StudyLineStyle
+import com.schwabquant.app.core.quant.studies.StudyPane
+import com.schwabquant.app.core.quant.studies.StudySeriesOutput
+import com.schwabquant.app.core.quant.studies.StudyType
+import com.schwabquant.app.core.quant.studies.ToSStudyCatalog
 import com.schwabquant.app.presentation.theme.AppThemeType
 import com.schwabquant.app.presentation.theme.SchwabQuantPalettes
 import kotlinx.serialization.Serializable
@@ -116,6 +122,249 @@ data class CrosshairTelemetry(
     val rsi: Double? = null,
     val active: Boolean = false
 )
+
+@Serializable
+data class JsStudyPoint(
+    val time: Long,
+    val value: Double,
+    val color: String? = null
+)
+
+@Serializable
+data class JsStudySeries(
+    val id: String,
+    val plotKey: String,
+    val label: String,
+    val color: String,
+    val lineWidth: Int = 2,
+    val style: String = StudyLineStyle.SOLID.name,
+    val points: List<JsStudyPoint>
+)
+
+@Serializable
+data class JsStudyCloudPoint(
+    val time: Long,
+    val upper: Double,
+    val lower: Double
+)
+
+@Serializable
+data class JsStudyCloud(
+    val id: String,
+    val bullishFillColor: String,
+    val bearishFillColor: String,
+    val points: List<JsStudyCloudPoint>
+)
+
+@Serializable
+data class JsGuideLine(
+    val price: Double,
+    val label: String,
+    val color: String,
+    val dashed: Boolean = true
+)
+
+@Serializable
+data class JsVolumeProfileBin(
+    val lowPrice: Double,
+    val highPrice: Double,
+    val volume: Double
+)
+
+@Serializable
+data class JsVolumeProfile(
+    val bins: List<JsVolumeProfileBin>,
+    val vpocPrice: Double,
+    val vahPrice: Double,
+    val valPrice: Double
+)
+
+@Serializable
+data class LowerSubgraphPanePayload(
+    val paneId: String,
+    val title: String,
+    val yAxisFormat: String = "price",
+    val series: List<JsStudySeries>,
+    val guideLines: List<JsGuideLine> = emptyList()
+)
+
+@Serializable
+data class ChartStudiesBridgePayload(
+    val upperSeries: List<JsStudySeries> = emptyList(),
+    val upperClouds: List<JsStudyCloud> = emptyList(),
+    val upperPriceLines: List<JsPriceLine> = emptyList(),
+    val volumeProfile: JsVolumeProfile? = null,
+    val lowerPanes: List<LowerSubgraphPanePayload> = emptyList()
+)
+
+object ChartStudiesBridgeMapper {
+
+    const val MAX_LOWER_PANES = 3
+
+    fun buildPayload(
+        computedStudies: List<ComputedStudyOutput>,
+        legacyRsiPoints: List<IndicatorPoint> = emptyList(),
+        legacyRsiMode: RsiPaneMode = RsiPaneMode.OFF,
+        accentColor: String = "#58A6FF"
+    ): ChartStudiesBridgePayload {
+        val upperSeries = mutableListOf<JsStudySeries>()
+        val upperClouds = mutableListOf<JsStudyCloud>()
+        val upperPriceLines = mutableListOf<JsPriceLine>()
+        var volumeProfile: JsVolumeProfile? = null
+        val lowerPanes = mutableListOf<LowerSubgraphPanePayload>()
+
+        for (study in computedStudies) {
+            if (study.intradayOnlySkipped) continue
+            if (study.pane == StudyPane.UPPER) {
+                study.series.forEach { s ->
+                    val js = s.toJsSeries(study.instanceId)
+                    if (js.points.isNotEmpty()) {
+                        upperSeries += js
+                    }
+                }
+                study.clouds.forEach { c ->
+                    val pts = c.points.mapNotNull { pt ->
+                        if (pt.upper.isFinite() && pt.lower.isFinite()) {
+                            JsStudyCloudPoint(time = pt.time, upper = pt.upper, lower = pt.lower)
+                        } else {
+                            null
+                        }
+                    }
+                    if (pts.size >= 2) {
+                        upperClouds += JsStudyCloud(
+                            id = "${study.instanceId}_${c.id}",
+                            bullishFillColor = hexToRgba(c.bullishFillHex, 0.16),
+                            bearishFillColor = hexToRgba(c.bearishFillHex, 0.16),
+                            points = pts
+                        )
+                    }
+                }
+                study.priceLines.forEach { pl ->
+                    if (pl.price.isFinite() && pl.price > 0.0) {
+                        upperPriceLines += JsPriceLine(
+                            price = pl.price,
+                            color = pl.colorHex,
+                            lineWidth = 1,
+                            dashed = pl.dashed,
+                            title = pl.label
+                        )
+                    }
+                }
+                if (volumeProfile == null && study.volumeProfile != null && study.volumeProfile.bins.isNotEmpty()) {
+                    val vp = study.volumeProfile
+                    volumeProfile = JsVolumeProfile(
+                        bins = vp.bins.map { b ->
+                            JsVolumeProfileBin(
+                                lowPrice = b.lowPrice,
+                                highPrice = b.highPrice,
+                                volume = b.volume
+                            )
+                        },
+                        vpocPrice = vp.vpocPrice,
+                        vahPrice = vp.vahPrice,
+                        valPrice = vp.valPrice
+                    )
+                }
+            } else if (lowerPanes.size < MAX_LOWER_PANES) {
+                val paneSeries = study.series.mapNotNull { s ->
+                    s.toJsSeries(study.instanceId).takeIf { it.points.isNotEmpty() }
+                }
+                if (paneSeries.isNotEmpty()) {
+                    val meta = ToSStudyCatalog.metadataFor(study.type)
+                    lowerPanes += LowerSubgraphPanePayload(
+                        paneId = study.instanceId,
+                        title = study.title,
+                        yAxisFormat = meta.yAxisFormat,
+                        series = paneSeries,
+                        guideLines = study.guideLines.mapNotNull { gl ->
+                            if (gl.price.isFinite()) {
+                                JsGuideLine(
+                                    price = gl.price,
+                                    label = gl.label,
+                                    color = gl.colorHex,
+                                    dashed = gl.dashed
+                                )
+                            } else {
+                                null
+                            }
+                        }
+                    )
+                }
+            }
+        }
+
+        val hasToSRsi = computedStudies.any {
+            !it.intradayOnlySkipped && it.pane == StudyPane.LOWER && it.type == StudyType.RSI
+        }
+        if (lowerPanes.size < MAX_LOWER_PANES &&
+            !hasToSRsi &&
+            legacyRsiMode != RsiPaneMode.OFF &&
+            legacyRsiPoints.isNotEmpty()
+        ) {
+            val lowLevel = if (legacyRsiMode == RsiPaneMode.RSI_2) 10.0 else 30.0
+            val highLevel = if (legacyRsiMode == RsiPaneMode.RSI_2) 90.0 else 70.0
+            lowerPanes += LowerSubgraphPanePayload(
+                paneId = "legacy_rsi_${legacyRsiMode.name}",
+                title = legacyRsiMode.label,
+                yAxisFormat = "percent",
+                series = listOf(
+                    JsStudySeries(
+                        id = "legacy_rsi_line",
+                        plotKey = "rsi",
+                        label = legacyRsiMode.label,
+                        color = accentColor,
+                        lineWidth = 2,
+                        style = StudyLineStyle.SOLID.name,
+                        points = legacyRsiPoints.mapNotNull { pt ->
+                            if (pt.value.isFinite()) JsStudyPoint(time = pt.epochSeconds, value = pt.value) else null
+                        }
+                    )
+                ),
+                guideLines = listOf(
+                    JsGuideLine(price = highLevel, label = highLevel.toInt().toString(), color = "#FF525288", dashed = true),
+                    JsGuideLine(price = lowLevel, label = lowLevel.toInt().toString(), color = "#00E67688", dashed = true)
+                )
+            )
+        }
+
+        return ChartStudiesBridgePayload(
+            upperSeries = upperSeries,
+            upperClouds = upperClouds,
+            upperPriceLines = upperPriceLines,
+            volumeProfile = volumeProfile,
+            lowerPanes = lowerPanes.take(MAX_LOWER_PANES)
+        )
+    }
+
+    private fun StudySeriesOutput.toJsSeries(instanceId: String): JsStudySeries = JsStudySeries(
+        id = "${instanceId}_${plotKey}",
+        plotKey = plotKey,
+        label = label,
+        color = colorHex,
+        lineWidth = lineWidth.coerceIn(1, 4),
+        style = style.name,
+        points = points.mapNotNull { pt ->
+            if (pt.value.isFinite()) {
+                JsStudyPoint(time = pt.time, value = pt.value, color = pt.colorHex)
+            } else {
+                null
+            }
+        }
+    )
+
+    private fun hexToRgba(hex: String, alpha: Double): String {
+        val clean = hex.trim().removePrefix("#")
+        val rgb = when (clean.length) {
+            6 -> clean
+            8 -> clean.substring(2)
+            else -> return "rgba(56, 189, 248, $alpha)"
+        }
+        val r = rgb.substring(0, 2).toIntOrNull(16) ?: return "rgba(56, 189, 248, $alpha)"
+        val g = rgb.substring(2, 4).toIntOrNull(16) ?: return "rgba(56, 189, 248, $alpha)"
+        val b = rgb.substring(4, 6).toIntOrNull(16) ?: return "rgba(56, 189, 248, $alpha)"
+        return "rgba($r, $g, $b, $alpha)"
+    }
+}
 
 object ChartThemeMapper {
 

@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -33,6 +34,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.schwabquant.app.core.quant.ChartTimeframe
 import com.schwabquant.app.core.quant.ChartTimeframeMapper
+import com.schwabquant.app.core.quant.studies.StudyPane
+import com.schwabquant.app.core.quant.studies.StudyType
 import com.schwabquant.app.presentation.market.MarketDataOrigin
 import com.schwabquant.app.presentation.market.MarketDetailUiState
 import com.schwabquant.app.presentation.theme.LocalAppThemeType
@@ -54,22 +57,32 @@ fun ChartTabContent(
     onToggleAnalyzerAvwap: () -> Unit,
     onToggleAnalyzerLevels: () -> Unit,
     onOpenTimezonePicker: () -> Unit,
+    onOpenStudiesManager: () -> Unit,
     onClearStrategyOverlay: () -> Unit,
     onCrosshairTelemetry: (CrosshairTelemetry) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val themeType = LocalAppThemeType.current
     val themePayload = remember(themeType) { ChartThemeMapper.fromAppTheme(themeType) }
+    val activeUpperStudyTypes = remember(state.computedStudies) {
+        state.computedStudies
+            .filter { !it.intradayOnlySkipped && it.pane == StudyPane.UPPER }
+            .mapTo(HashSet()) { it.type }
+    }
+    val effectiveCanvasToggles = remember(state.overlayToggles, activeUpperStudyTypes) {
+        state.overlayToggles.copy(
+            ema9 = state.overlayToggles.ema9 && StudyType.EMA !in activeUpperStudyTypes,
+            ema21 = state.overlayToggles.ema21 && StudyType.EMA !in activeUpperStudyTypes,
+            sma50 = state.overlayToggles.sma50 && StudyType.SMA !in activeUpperStudyTypes,
+            sma200 = state.overlayToggles.sma200 && StudyType.SMA !in activeUpperStudyTypes,
+            rma = state.overlayToggles.rma && StudyType.RMA !in activeUpperStudyTypes,
+            vwap = state.overlayToggles.vwap && StudyType.VWAP_BANDS !in activeUpperStudyTypes
+        )
+    }
     val chartDataPayload = remember(
         state.chartResetCounter,
         state.timeframe,
-        state.overlayToggles.ema9,
-        state.overlayToggles.ema21,
-        state.overlayToggles.sma50,
-        state.overlayToggles.sma200,
-        state.overlayToggles.rma,
-        state.overlayToggles.vwap,
-        state.overlayToggles.rsiMode,
+        effectiveCanvasToggles,
         themePayload
     ) {
         if (state.candles.isEmpty()) {
@@ -78,10 +91,35 @@ fun ChartTabContent(
             ChartThemeMapper.buildChartPayload(
                 candles = state.candles,
                 indicators = state.indicators,
-                toggles = state.overlayToggles,
+                toggles = effectiveCanvasToggles,
                 theme = themePayload,
                 fitContent = true,
                 initialVisibleBars = ChartTimeframeMapper.initialVisibleBars(state.timeframe)
+            )
+        }
+    }
+
+    val studiesPayload = remember(
+        state.chartResetCounter,
+        state.computedStudies,
+        state.indicators.rsi14,
+        state.indicators.rsi2,
+        state.overlayToggles.rsiMode,
+        themePayload
+    ) {
+        if (state.candles.isEmpty()) {
+            null
+        } else {
+            val legacyRsiPts = when (state.overlayToggles.rsiMode) {
+                RsiPaneMode.OFF -> emptyList()
+                RsiPaneMode.RSI_14 -> state.indicators.rsi14
+                RsiPaneMode.RSI_2 -> state.indicators.rsi2
+            }
+            ChartStudiesBridgeMapper.buildPayload(
+                computedStudies = state.computedStudies,
+                legacyRsiPoints = legacyRsiPts,
+                legacyRsiMode = state.overlayToggles.rsiMode,
+                accentColor = themePayload.accentColor
             )
         }
     }
@@ -177,11 +215,25 @@ fun ChartTabContent(
             }
         }
 
-        // 3. Technical Indicator Toggles + Clear Strategy Overlay chip
+        // 3. Technical Indicator Toggles + Studies Manager + Clear Strategy Overlay chip
         LazyRow(
             contentPadding = PaddingValues(horizontal = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
+            item(key = "open_studies_manager") {
+                val enabledCount = state.activeStudies.count { it.enabled }
+                FilterChip(
+                    selected = enabledCount > 0,
+                    onClick = onOpenStudiesManager,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Filled.Tune,
+                            contentDescription = "Manage Studies"
+                        )
+                    },
+                    label = { Text("Studies ($enabledCount)") }
+                )
+            }
             if (state.previewStrategyLines.isNotEmpty()) {
                 item(key = "clear_strategy_overlay") {
                     InputChip(
@@ -285,6 +337,7 @@ fun ChartTabContent(
                 chartTimezoneIanaId = state.chartTimezone.ianaId,
                 isIntradayTimeframe = state.timeframe.isIntraday,
                 analyzerOverlays = state.analyzerChartOverlays,
+                studiesPayload = studiesPayload,
                 onCrosshairTelemetry = onCrosshairTelemetry,
                 modifier = Modifier
                     .fillMaxSize()

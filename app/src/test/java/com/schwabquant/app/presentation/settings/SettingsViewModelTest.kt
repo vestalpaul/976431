@@ -4,6 +4,7 @@ import app.cash.turbine.test
 import com.schwabquant.app.core.quant.ChartTimezoneCatalog
 import com.schwabquant.app.core.security.BiometricGate
 import com.schwabquant.app.core.security.BiometricHardwareStatus
+import com.schwabquant.app.core.security.CredentialVault
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.repository.AuthRepository
@@ -23,6 +24,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -60,11 +62,15 @@ class SettingsViewModelTest {
         val biometricGate = mockk<BiometricGate>(relaxed = true) {
             every { getHardwareStatus() } returns BiometricHardwareStatus.READY
         }
+        val credentialVault = mockk<CredentialVault>(relaxed = true) {
+            coEvery { getFinnhubMaskedSuffix() } returns null
+        }
 
         val viewModel = SettingsViewModel(
             preferences = preferences,
             authRepository = authRepository,
-            biometricGate = biometricGate
+            biometricGate = biometricGate,
+            credentialVault = credentialVault
         )
 
         viewModel.uiState.test {
@@ -87,5 +93,63 @@ class SettingsViewModelTest {
 
         coVerify(exactly = 1) { preferences.setChartTimezoneId("America/New_York") }
         coVerify(exactly = 1) { preferences.setChartTimezoneId("") }
+    }
+
+    @Test
+    fun `finnhub API key save and clear encrypt via CredentialVault without leaking plaintext into state`() = runTest {
+        val preferences = mockk<AppPreferencesDataStore>(relaxed = true) {
+            every { selectedTheme } returns MutableStateFlow(AppThemeType.OLED_NIGHT)
+            every { executionMode } returns MutableStateFlow(ExecutionMode.SHADOW)
+            every { antiStopHuntDelaySeconds } returns MutableStateFlow(15)
+            every { chartTimezoneId } returns MutableStateFlow(ChartTimezoneCatalog.SYSTEM_DEFAULT_TIMEZONE_ID)
+        }
+        val authRepository = mockk<AuthRepository>(relaxed = true) {
+            every { observeAuthState() } returns MutableStateFlow(AuthSessionState())
+        }
+        val biometricGate = mockk<BiometricGate>(relaxed = true) {
+            every { getHardwareStatus() } returns BiometricHardwareStatus.READY
+        }
+        var storedKey: String? = null
+        val credentialVault = mockk<CredentialVault>(relaxed = true) {
+            coEvery { saveFinnhubApiKey(any()) } coAnswers {
+                storedKey = firstArg<String>().trim()
+            }
+            coEvery { clearFinnhubApiKey() } coAnswers {
+                storedKey = null
+            }
+            coEvery { getFinnhubMaskedSuffix() } coAnswers {
+                storedKey?.let { CredentialVault.maskFinnhubKey(it) }
+            }
+        }
+
+        val viewModel = SettingsViewModel(
+            preferences = preferences,
+            authRepository = authRepository,
+            biometricGate = biometricGate,
+            credentialVault = credentialVault
+        )
+
+        val secretKey = "finnhub_super_secret_9876"
+        viewModel.uiState.test {
+            val initial = awaitItem()
+            assertFalse(initial.hasFinnhubApiKey)
+            assertNull(initial.finnhubMaskedKey)
+
+            viewModel.saveFinnhubApiKey("  $secretKey  ")
+            val saved = expectMostRecentItem()
+            assertTrue(saved.hasFinnhubApiKey)
+            assertEquals("••••9876", saved.finnhubMaskedKey)
+            assertFalse(saved.toString().contains(secretKey))
+
+            viewModel.clearFinnhubApiKey()
+            val cleared = expectMostRecentItem()
+            assertFalse(cleared.hasFinnhubApiKey)
+            assertNull(cleared.finnhubMaskedKey)
+
+            cancelAndIgnoreRemainingEvents()
+        }
+
+        coVerify(exactly = 1) { credentialVault.saveFinnhubApiKey(secretKey) }
+        coVerify(exactly = 1) { credentialVault.clearFinnhubApiKey() }
     }
 }

@@ -83,6 +83,7 @@ fun LightweightChartWebView(
     chartTimezoneIanaId: String = "UTC",
     isIntradayTimeframe: Boolean = false,
     analyzerOverlays: AnalyzerChartOverlaysPayload? = null,
+    studiesPayload: ChartStudiesBridgePayload? = null,
     onCrosshairTelemetry: (CrosshairTelemetry) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -223,6 +224,19 @@ fun LightweightChartWebView(
             analyzerOverlays
         )
         webView.evaluateJavascript("window.sqSetAnalyzerOverlays(${jsStringLiteral(json)});", null)
+    }
+
+    LaunchedEffect(isChartReady, chartDataPayload, studiesPayload) {
+        if (!isChartReady) return@LaunchedEffect
+        if (chartDataPayload == null || studiesPayload == null) {
+            webView.evaluateJavascript("window.sqSetStudiesPayload(null);", null)
+            return@LaunchedEffect
+        }
+        val json = ChartBridgeJson.encodeToString(
+            ChartStudiesBridgePayload.serializer(),
+            studiesPayload
+        )
+        webView.evaluateJavascript("window.sqSetStudiesPayload(${jsStringLiteral(json)});", null)
     }
 
     LaunchedEffect(isChartReady, chartDataPayload, priceLines) {

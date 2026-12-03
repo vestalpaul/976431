@@ -77,3 +77,11 @@
 
 # V2.3 Stock Analyzer pure-JVM models & @Serializable LadderOddsTable / Chart Overlays
 -keep,includedescriptorclasses class com.schwabquant.app.core.quant.analyzer.** { *; }
+
+# V2.5 ToS Studies & Market News @Serializable models
+-keep,includedescriptorclasses class com.schwabquant.app.core.quant.studies.** { *; }
+-keep,includedescriptorclasses class com.schwabquant.app.domain.model.MarketNewsItem** { *; }
+-keep,includedescriptorclasses class com.schwabquant.app.domain.model.MarketNewsFeedResult** { *; }
+-keep,includedescriptorclasses class com.schwabquant.app.domain.model.NewsSourceCategory** { *; }
+-keep,includedescriptorclasses class com.schwabquant.app.data.remote.api.FinnhubNewsItemDto** { *; }
+-keep,includedescriptorclasses class com.schwabquant.app.core.network.SecEdgarParser** { *; }

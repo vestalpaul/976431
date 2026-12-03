@@ -64,8 +64,20 @@ interface CredentialVault {
     fun clearTokensOnly()
     fun wipeAllCredentials()
 
+    suspend fun saveFinnhubApiKey(apiKey: String) {}
+    suspend fun getFinnhubApiKey(): String? = null
+    suspend fun clearFinnhubApiKey() {}
+    suspend fun hasFinnhubApiKey(): Boolean = !getFinnhubApiKey().isNullOrBlank()
+    suspend fun getFinnhubMaskedSuffix(): String? =
+        getFinnhubApiKey()?.takeIf { it.isNotBlank() }?.let { maskFinnhubKey(it) }
+
     companion object {
         const val DEFAULT_CALLBACK_URL = "https://127.0.0.1"
+
+        fun maskFinnhubKey(rawKey: String): String {
+            val clean = rawKey.trim()
+            return if (clean.length <= 4) "••••" else "••••${clean.takeLast(4)}"
+        }
     }
 }
 
@@ -307,6 +319,33 @@ class TinkCredentialVault @Inject constructor(
     override fun getPrimaryAccountHash(): String? = decrypt(KEY_PRIMARY_ACCOUNT_HASH)
 
     override fun getMaskedAccountNumber(): String? = decrypt(KEY_MASKED_ACCOUNT_NUMBER)
+
+    override suspend fun saveFinnhubApiKey(apiKey: String) {
+        val clean = apiKey.trim()
+        if (clean.isEmpty()) {
+            clearFinnhubApiKey()
+            return
+        }
+        synchronized(aeadLock) {
+            val enc = encryptLocked(KEY_FINNHUB_API_KEY, clean)
+                ?: error("Android Keystore encryption unavailable; unable to save Finnhub API key.")
+            prefs.edit().putString(KEY_FINNHUB_API_KEY, enc).apply()
+        }
+    }
+
+    override suspend fun getFinnhubApiKey(): String? =
+        decrypt(KEY_FINNHUB_API_KEY)?.takeIf { it.isNotBlank() }
+
+    override suspend fun clearFinnhubApiKey() {
+        synchronized(aeadLock) {
+            prefs.edit().remove(KEY_FINNHUB_API_KEY).apply()
+        }
+    }
+
+    override suspend fun hasFinnhubApiKey(): Boolean = getFinnhubApiKey() != null
+
+    override suspend fun getFinnhubMaskedSuffix(): String? =
+        getFinnhubApiKey()?.let { CredentialVault.maskFinnhubKey(it) }
 
     override fun isVaultCorrupted(): Boolean = corruptionDetected
 
@@ -595,6 +634,7 @@ class TinkCredentialVault @Inject constructor(
         private const val KEY_REFRESH_ISSUED_AT = "refresh_token_issued_at_ms"
         private const val KEY_PRIMARY_ACCOUNT_HASH = "primary_account_hash"
         private const val KEY_MASKED_ACCOUNT_NUMBER = "masked_account_number"
+        private const val KEY_FINNHUB_API_KEY = "finnhub_api_key"
         private const val KEY_RECOVERY_PROBE = "recovery_probe"
     }
 }

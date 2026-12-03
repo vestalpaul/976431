@@ -58,6 +58,18 @@ object ChartLegendFormatter {
             addPriceItem(items, true, "avg_cost", "Avg Cost", input.positionAvgCost, "#58A6FF")
         }
 
+        if (input.studyItems.isNotEmpty()) {
+            val seenKeys = items.mapTo(HashSet(items.size + input.studyItems.size)) { it.key }
+            for (studyItem in input.studyItems) {
+                if (studyItem.label.isNotBlank() &&
+                    studyItem.formattedValue.isNotBlank() &&
+                    seenKeys.add(studyItem.key)
+                ) {
+                    items += studyItem
+                }
+            }
+        }
+
         return ChartLegendSnapshot(
             timestampLabel = input.timestampLabel,
             isHovering = input.isHovering,
