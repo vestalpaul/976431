@@ -56,8 +56,9 @@ class DemoChartCandleProvider @Inject constructor(
             ChartTimeframe.M15 -> 220 to 900L
             ChartTimeframe.M30 -> 200 to 1_800L
             ChartTimeframe.H1 -> 240 to 1_800L
-            ChartTimeframe.D1 -> 252 to 86_400L
-            ChartTimeframe.W1 -> 260 to 7L * 86_400L
+            ChartTimeframe.D1 -> 756 to 86_400L
+            ChartTimeframe.W1 -> 520 to 7L * 86_400L
+            ChartTimeframe.MO1 -> 180 to 30L * 86_400L
         }
 
         return buildBaseSeries(

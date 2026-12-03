@@ -461,4 +461,54 @@ class SupportResistanceZoneDetectorTest {
         assertTrue(band.distancePctFromClose < 0.0)
         assertEquals(-0.9900990099, band.distancePctFromClose, 1e-4)
     }
+
+    @Test
+    fun detectsDistinctBandsOnLowVolatilitySpyStyleEtf() {
+        val spyBars = buildPiecewiseBars(
+            totalBars = 90,
+            anchors = listOf(
+                0 to 734.0,
+                6 to 726.0,
+                16 to 741.0,
+                26 to 726.2,
+                36 to 741.2,
+                46 to 726.1,
+                56 to 752.0,
+                66 to 741.0,
+                76 to 752.2,
+                89 to 735.5
+            ),
+            barRangeHalf = 1.6,
+            highOverrides = mapOf(
+                16 to 741.3,
+                36 to 741.5,
+                56 to 752.4,
+                76 to 752.6
+            ),
+            lowOverrides = mapOf(
+                6 to 725.8,
+                26 to 726.0,
+                46 to 725.9
+            ),
+            closeOverrides = mapOf(
+                89 to 735.5
+            )
+        )
+
+        val result = detector.detect(spyBars, swingWindow = 4)
+        assertTrue(result.supportBands.isNotEmpty(), "Expected SPY support band near 726")
+        assertTrue(result.resistanceBands.size >= 2, "Expected distinct SPY resistance bands near 741 and 752")
+        assertTrue(
+            result.supportBands.any { it.lowPrice <= 726.2 && it.highPrice >= 725.8 },
+            "Expected support band around 726, got ${result.supportBands}"
+        )
+        assertTrue(
+            result.resistanceBands.any { it.lowPrice <= 741.5 && it.highPrice >= 741.0 },
+            "Expected resistance band around 741, got ${result.resistanceBands}"
+        )
+        assertTrue(
+            result.resistanceBands.any { it.lowPrice <= 752.6 && it.highPrice >= 752.0 },
+            "Expected resistance band around 752, got ${result.resistanceBands}"
+        )
+    }
 }

@@ -3,6 +3,7 @@ package com.schwabquant.app.core.quant
 import com.schwabquant.app.data.remote.dto.CandleDto
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.time.ZoneId
@@ -11,51 +12,89 @@ import java.time.ZonedDateTime
 class ChartTimeframeMapperTest {
 
     @Test
-    fun `maps all 7 timeframes accurately and never sends frequency 60 for H1`() {
-        val q1m = ChartTimeframeMapper.toSchwabQuery("spy", ChartTimeframe.M1)
+    fun `maps all 8 timeframes with full-history startDate and never sends frequency 60 for H1`() {
+        val nowMs = 1_795_120_000_000L
+        val dayMs = 86_400_000L
+
+        val q1m = ChartTimeframeMapper.toSchwabQuery("spy", ChartTimeframe.M1, nowEpochMs = nowMs)
         assertEquals("SPY", q1m.apiSymbol)
         assertEquals("day", q1m.periodType)
-        assertEquals(1, q1m.period)
+        assertNull(q1m.period)
+        assertEquals(nowMs - 45L * dayMs, q1m.startDateEpochMs)
+        assertEquals(nowMs, q1m.endDateEpochMs)
+        assertEquals(10, q1m.fallbackPeriod)
         assertEquals("minute", q1m.frequencyType)
         assertEquals(1, q1m.frequency)
         assertTrue(q1m.needExtendedHoursData)
+        assertEquals(120, ChartTimeframeMapper.initialVisibleBars(ChartTimeframe.M1))
 
-        val q5m = ChartTimeframeMapper.toSchwabQuery("BRK.B", ChartTimeframe.M5)
+        val q5m = ChartTimeframeMapper.toSchwabQuery("BRK.B", ChartTimeframe.M5, nowEpochMs = nowMs)
         assertEquals("BRK/B", q5m.apiSymbol)
-        assertEquals(5, q5m.period)
+        assertEquals("day", q5m.periodType)
+        assertNull(q5m.period)
+        assertEquals(nowMs - 270L * dayMs, q5m.startDateEpochMs)
+        assertEquals(nowMs, q5m.endDateEpochMs)
+        assertEquals(10, q5m.fallbackPeriod)
         assertEquals(5, q5m.frequency)
         assertTrue(q5m.needExtendedHoursData)
 
-        val q15m = ChartTimeframeMapper.toSchwabQuery("QQQ", ChartTimeframe.M15)
-        assertEquals(10, q15m.period)
+        val q15m = ChartTimeframeMapper.toSchwabQuery("QQQ", ChartTimeframe.M15, nowEpochMs = nowMs)
+        assertNull(q15m.period)
+        assertEquals(nowMs - 270L * dayMs, q15m.startDateEpochMs)
         assertEquals(15, q15m.frequency)
 
-        val q30m = ChartTimeframeMapper.toSchwabQuery("IWM", ChartTimeframe.M30)
-        assertEquals(10, q30m.period)
+        val q30m = ChartTimeframeMapper.toSchwabQuery("IWM", ChartTimeframe.M30, nowEpochMs = nowMs)
+        assertNull(q30m.period)
+        assertEquals(nowMs - 270L * dayMs, q30m.startDateEpochMs)
         assertEquals(30, q30m.frequency)
 
-        val q1h = ChartTimeframeMapper.toSchwabQuery("brk.b", ChartTimeframe.H1)
+        val q1h = ChartTimeframeMapper.toSchwabQuery("brk.b", ChartTimeframe.H1, nowEpochMs = nowMs)
         assertEquals("BRK/B", q1h.apiSymbol)
         assertEquals("day", q1h.periodType)
-        assertEquals(10, q1h.period)
+        assertNull(q1h.period)
+        assertEquals(nowMs - 270L * dayMs, q1h.startDateEpochMs)
         assertEquals("minute", q1h.frequencyType)
         assertEquals(30, q1h.frequency)
         assertTrue(q1h.frequency != 60)
         assertTrue(q1h.needExtendedHoursData)
 
-        val q1d = ChartTimeframeMapper.toSchwabQuery("AAPL", ChartTimeframe.D1)
+        val q1d = ChartTimeframeMapper.toSchwabQuery("AAPL", ChartTimeframe.D1, nowEpochMs = nowMs)
         assertEquals("year", q1d.periodType)
-        assertEquals(1, q1d.period)
+        assertNull(q1d.period)
+        assertEquals(0L, q1d.startDateEpochMs)
+        assertEquals(nowMs, q1d.endDateEpochMs)
+        assertEquals(20, q1d.fallbackPeriod)
         assertEquals("daily", q1d.frequencyType)
         assertEquals(1, q1d.frequency)
         assertFalse(q1d.needExtendedHoursData)
+        assertEquals(150, ChartTimeframeMapper.initialVisibleBars(ChartTimeframe.D1))
 
-        val q1w = ChartTimeframeMapper.toSchwabQuery("MSFT", ChartTimeframe.W1)
+        val q1w = ChartTimeframeMapper.toSchwabQuery("MSFT", ChartTimeframe.W1, nowEpochMs = nowMs)
         assertEquals("year", q1w.periodType)
-        assertEquals(5, q1w.period)
+        assertNull(q1w.period)
+        assertEquals(0L, q1w.startDateEpochMs)
+        assertEquals(nowMs, q1w.endDateEpochMs)
+        assertEquals(20, q1w.fallbackPeriod)
         assertEquals("weekly", q1w.frequencyType)
         assertEquals(1, q1w.frequency)
         assertFalse(q1w.needExtendedHoursData)
+        assertEquals(104, ChartTimeframeMapper.initialVisibleBars(ChartTimeframe.W1))
+
+        val q1mo = ChartTimeframeMapper.toSchwabQuery("NVDA", ChartTimeframe.MO1, nowEpochMs = nowMs)
+        assertEquals("year", q1mo.periodType)
+        assertNull(q1mo.period)
+        assertEquals(0L, q1mo.startDateEpochMs)
+        assertEquals(nowMs, q1mo.endDateEpochMs)
+        assertEquals(20, q1mo.fallbackPeriod)
+        assertEquals("monthly", q1mo.frequencyType)
+        assertEquals(1, q1mo.frequency)
+        assertFalse(q1mo.needExtendedHoursData)
+        assertEquals(120, ChartTimeframeMapper.initialVisibleBars(ChartTimeframe.MO1))
+
+        val ny = ZoneId.of("America/New_York")
+        val midMonth = ZonedDateTime.of(2026, 11, 19, 14, 30, 0, 0, ny).toEpochSecond()
+        val firstOfMonth = ZonedDateTime.of(2026, 11, 1, 0, 0, 0, 0, ny).toEpochSecond()
+        assertEquals(firstOfMonth, ChartTimeframeMapper.alignEpochSecondsToBucket(midMonth, ChartTimeframe.MO1, ny))
     }
 
     @Test

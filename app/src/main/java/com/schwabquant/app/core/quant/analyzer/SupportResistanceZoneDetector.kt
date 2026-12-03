@@ -70,6 +70,28 @@ class SupportResistanceZoneDetector @Inject constructor() {
         val pivots = collectSwingsAnd52WExtremes(recentBars, adaptedWindow)
         val clustered = clusterPivots(pivots, atr14)
             .filter { it.totalTouches >= 2 || it.has52WExtreme }
+            .toMutableList()
+
+        if (pivots.isNotEmpty() && adaptedWindow > 2) {
+            val hasResistance = clustered.any { it.highPrice >= currentClose }
+            val hasSupport = clustered.any { it.highPrice < currentClose }
+            if (!hasResistance || !hasSupport) {
+                val secondaryPivots = collectSwingsAnd52WExtremes(recentBars, window = 2)
+                val secondaryClusters = clusterPivots(secondaryPivots, atr14)
+                    .filter { it.totalTouches >= 2 }
+                for (candidate in secondaryClusters) {
+                    val isRes = candidate.highPrice >= currentClose
+                    if ((isRes && !hasResistance) || (!isRes && !hasSupport)) {
+                        val overlapsExisting = clustered.any { existing ->
+                            candidate.lowPrice <= existing.highPrice && candidate.highPrice >= existing.lowPrice
+                        }
+                        if (!overlapsExisting) {
+                            clustered.add(candidate)
+                        }
+                    }
+                }
+            }
+        }
 
         val squeeze = detectSqueeze(recentBars)
 
@@ -271,7 +293,11 @@ class SupportResistanceZoneDetector @Inject constructor() {
 
         for (i in 1 until sorted.size) {
             val pivot = sorted[i]
-            val tolerance = maxOf(0.75 * atr14, 0.015 * anchorPrice)
+            val tolerance = if (atr14 > 0.0) {
+                maxOf(0.75 * atr14, 0.0075 * anchorPrice)
+            } else {
+                0.015 * anchorPrice
+            }
             val safeTolerance = if (tolerance.isFinite() && tolerance >= 0.0) tolerance else 0.0
             if (pivot.price - anchorPrice <= safeTolerance) {
                 mergePivotIntoCluster(current, pivot)

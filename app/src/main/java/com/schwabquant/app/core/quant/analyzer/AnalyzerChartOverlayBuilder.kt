@@ -12,6 +12,7 @@ import java.time.ZoneId
 object AnalyzerChartOverlayBuilder {
 
     const val STYLE_WRONG_IF = "WRONG_IF"
+    const val STYLE_STRUCTURAL_LOW = "STRUCTURAL_LOW"
     const val STYLE_POSITION_COST = "POSITION_COST"
     const val STYLE_AVWAP_REF = "AVWAP_REF"
 
@@ -48,6 +49,7 @@ object AnalyzerChartOverlayBuilder {
         val keyLevels = ArrayList<ChartKeyLevelLine>()
         if (showInvalidationLevels) {
             val bottom = report.ladder.bottomLadder
+            val structuralLow = report.ladder.structuralInvalidationLow
             if (bottom != null && bottom.isActive && isPositiveFinite(bottom.wrongIfPrice)) {
                 keyLevels.add(
                     ChartKeyLevelLine(
@@ -55,6 +57,15 @@ object AnalyzerChartOverlayBuilder {
                         price = bottom.wrongIfPrice,
                         label = "WRONG IF",
                         style = STYLE_WRONG_IF
+                    )
+                )
+            } else if (structuralLow != null && isPositiveFinite(structuralLow)) {
+                keyLevels.add(
+                    ChartKeyLevelLine(
+                        id = "structural_low",
+                        price = structuralLow,
+                        label = "SWING LOW",
+                        style = STYLE_STRUCTURAL_LOW
                     )
                 )
             }
@@ -301,8 +312,9 @@ object AnalyzerChartOverlayBuilder {
     }
 
     private fun shortAvwapLabel(anchorType: String): String = when (anchorType.trim()) {
-        "Pullback Low" -> "AVWAP Low"
+        "Pullback Low", "Swing Low" -> "AVWAP Low"
         "Run Peak" -> "AVWAP Peak"
+        "Swing High" -> "AVWAP High"
         "Latest Catalyst Day" -> "AVWAP Cat"
         else -> {
             val trimmed = anchorType.trim()

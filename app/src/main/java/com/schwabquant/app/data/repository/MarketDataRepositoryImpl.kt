@@ -4,6 +4,7 @@ import com.schwabquant.app.core.network.TokenBucketRateLimiter
 import com.schwabquant.app.core.quant.ChartCandle
 import com.schwabquant.app.core.quant.ChartTimeframe
 import com.schwabquant.app.core.quant.ChartTimeframeMapper
+import com.schwabquant.app.core.quant.IntradayCandleSanitizer
 import com.schwabquant.app.data.local.dao.WatchlistDao
 import com.schwabquant.app.data.local.entity.WatchlistEntity
 import com.schwabquant.app.data.remote.api.SchwabMarketDataApi
@@ -305,34 +306,79 @@ class MarketDataRepositoryImpl(
         symbol: String,
         timeframe: ChartTimeframe,
         forceRefresh: Boolean
-    ): Result<List<ChartCandle>> = runCatching {
-        val query = ChartTimeframeMapper.toSchwabQuery(symbol, timeframe)
-        val cacheKey = "${query.apiSymbol}|${query.periodType}|${query.period}|" +
+    ): Result<List<ChartCandle>> = try {
+        val now = nowProvider()
+        val query = ChartTimeframeMapper.toSchwabQuery(
+            symbol = symbol,
+            timeframe = timeframe,
+            nowEpochMs = now
+        )
+        val cacheKey = "${query.apiSymbol}|${timeframe.name}|${query.periodType}|" +
             "${query.frequencyType}|${query.frequency}|ext=${query.needExtendedHoursData}"
         val ttlMs = if (timeframe.isIntraday) INTRADAY_CHART_CACHE_TTL_MS else DAILY_CHART_CACHE_TTL_MS
-        val now = nowProvider()
         val cached = if (!forceRefresh) priceHistoryCache[cacheKey] else null
         val dto = if (cached != null && (now - cached.fetchedAtEpochMs) < ttlMs) {
             cached.data
         } else {
-            val fresh = marketDataApi.getPriceHistory(
-                symbol = query.apiSymbol,
-                periodType = query.periodType,
-                period = query.period,
-                frequencyType = query.frequencyType,
-                frequency = query.frequency,
-                endDate = now,
-                needExtendedHoursData = query.needExtendedHoursData
-            )
-            priceHistoryCache[cacheKey] = CachedEntry(fresh, nowProvider())
+            rateLimiter.acquire()
+            val primaryAttempt = try {
+                Result.success(
+                    marketDataApi.getPriceHistory(
+                        symbol = query.apiSymbol,
+                        periodType = query.periodType,
+                        period = query.period,
+                        frequencyType = query.frequencyType,
+                        frequency = query.frequency,
+                        startDate = query.startDateEpochMs,
+                        endDate = query.endDateEpochMs ?: now,
+                        needExtendedHoursData = query.needExtendedHoursData
+                    )
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+
+            val primaryDto = primaryAttempt.getOrNull()
+            val fresh = if (primaryDto != null && primaryDto.candles.isNotEmpty()) {
+                primaryDto
+            } else if (query.fallbackPeriod != null) {
+                rateLimiter.acquire()
+                marketDataApi.getPriceHistory(
+                    symbol = query.apiSymbol,
+                    periodType = query.periodType,
+                    period = query.fallbackPeriod,
+                    frequencyType = query.frequencyType,
+                    frequency = query.frequency,
+                    startDate = null,
+                    endDate = now,
+                    needExtendedHoursData = query.needExtendedHoursData
+                )
+            } else {
+                primaryAttempt.getOrThrow()
+            }
+            if (fresh.candles.isNotEmpty()) {
+                priceHistoryCache[cacheKey] = CachedEntry(fresh, nowProvider())
+            }
             fresh
         }
         val normalized = ChartTimeframeMapper.normalizeCandles(dto.candles)
-        if (timeframe == ChartTimeframe.H1) {
-            ChartTimeframeMapper.aggregateToHourlyCandles(normalized)
+        val sanitized = if (timeframe.isIntraday) {
+            IntradayCandleSanitizer.sanitizeChartCandles(normalized).candles
         } else {
             normalized
         }
+        val resultCandles = if (timeframe == ChartTimeframe.H1) {
+            ChartTimeframeMapper.aggregateToHourlyCandles(sanitized)
+        } else {
+            sanitized
+        }
+        Result.success(resultCandles)
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 
     override suspend fun getPriceHistory(

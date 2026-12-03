@@ -151,8 +151,12 @@
                     const rawH = Math.abs(yLow - yHigh);
                     const bandH = Math.max(2, rawH);
                     if (top + bandH < 0 || top > height) continue;
+                    const drawTop = Math.max(0, top);
+                    const drawBottom = Math.min(height, top + bandH);
+                    const drawH = drawBottom - drawTop;
+                    if (drawH <= 0) continue;
                     ctx.fillStyle = z.fillColor;
-                    ctx.fillRect(0, top, width, bandH);
+                    ctx.fillRect(0, drawTop, width, drawH);
                   }
                 });
               }
@@ -404,7 +408,15 @@
           }
 
           if (data.fitContent && cArr.length > 0) {
-            mainChart.timeScale().fitContent();
+            const visBars = Number(data.initialVisibleBars);
+            if (isFinite(visBars) && visBars > 0 && cArr.length > visBars) {
+              mainChart.timeScale().setVisibleLogicalRange({
+                from: cArr.length - visBars,
+                to: cArr.length + 3
+              });
+            } else {
+              mainChart.timeScale().fitContent();
+            }
           }
           if (hasRsi) {
             const lr = mainChart.timeScale().getVisibleLogicalRange();
@@ -512,8 +524,15 @@
                 if (tickMarkType === 0) {
                   opts.year = 'numeric';
                 } else if (tickMarkType === 1) {
-                  opts.month = 'short';
-                  opts.year = '2-digit';
+                  const mOpts = { month: 'short' };
+                  const yOpts = { year: '2-digit' };
+                  if (axisTz) {
+                    mOpts.timeZone = axisTz;
+                    yOpts.timeZone = axisTz;
+                  }
+                  const mStr = formatChartTime(time, mOpts);
+                  const yStr = formatChartTime(time, yOpts);
+                  return mStr && yStr ? (mStr + " '" + yStr) : (mStr || yStr);
                 } else if (tickMarkType === 2) {
                   opts.month = 'short';
                   opts.day = 'numeric';
@@ -596,10 +615,22 @@
           lastOverlayPayloadJson = payloadJsonStr;
 
           const zoneList = payload.zones || [];
+          let minBarPx = Infinity;
+          let maxBarPx = -Infinity;
+          if (payload.isIntradayTimeframe && barLookup.size > 0) {
+            barLookup.forEach(function (b) {
+              if (isFinite(b.low) && b.low < minBarPx) minBarPx = b.low;
+              if (isFinite(b.high) && b.high > maxBarPx) maxBarPx = b.high;
+            });
+          }
+          const hasIntradayRange = payload.isIntradayTimeframe &&
+            isFinite(minBarPx) && isFinite(maxBarPx) && minBarPx > 0 && maxBarPx >= minBarPx;
+
           const bandSpecs = [];
           for (let i = 0; i < zoneList.length; i++) {
             const z = zoneList[i];
             if (!isFinite(z.lowPrice) || !isFinite(z.highPrice) || z.lowPrice <= 0 || z.highPrice <= 0) continue;
+            if (hasIntradayRange && (z.highPrice < minBarPx * 0.75 || z.lowPrice > maxBarPx * 1.25)) continue;
             let fillColor = 'rgba(0, 230, 118, 0.13)';
             let lineColor = '#00E67699';
             if (z.isFormerPolarityFlip) {
@@ -634,6 +665,13 @@
           }
           if (zoneBandPrimitive) {
             zoneBandPrimitive.setZones(bandSpecs);
+            if (typeof requestAnimationFrame === 'function') {
+              requestAnimationFrame(function () {
+                if (zoneBandPrimitive && zoneBandPrimitive._requestUpdate) {
+                  try { zoneBandPrimitive._requestUpdate(); } catch (e) {}
+                }
+              });
+            }
           }
 
           if (!payload.isIntradayTimeframe && sortedCandleDates.length > 0) {
@@ -656,7 +694,8 @@
               });
               mapped.sort(function (a, b) { return Number(a.time) - Number(b.time); });
               if (mapped.length >= 2) {
-                const color = cIdx === 0 ? '#A78BFA' : '#22D3EE';
+                const avwapPalette = ['#A78BFA', '#22D3EE', '#F472B6'];
+                const color = avwapPalette[cIdx % avwapPalette.length];
                 const series = mainChart.addLineSeries({
                   color: color,
                   lineWidth: 1.5,
@@ -732,6 +771,9 @@
             if (lv.style === 'WRONG_IF') {
               color = '#FF5252';
               lineWidth = 2;
+            } else if (lv.style === 'STRUCTURAL_LOW') {
+              color = '#F59E0B';
+              lineWidth = 1.5;
             } else if (lv.style === 'POSITION_COST') {
               color = '#58A6FF';
               lineWidth = 1.5;

@@ -88,7 +88,8 @@ data class ChartDataPayload(
     val vwap: List<JsLinePoint> = emptyList(),
     val rsi: List<JsLinePoint> = emptyList(),
     val rsiMode: String = RsiPaneMode.OFF.name,
-    val fitContent: Boolean = true
+    val fitContent: Boolean = true,
+    val initialVisibleBars: Int? = null
 )
 
 @Serializable
@@ -137,7 +138,8 @@ object ChartThemeMapper {
         indicators: ChartIndicatorBundle,
         toggles: ChartOverlayToggles,
         theme: ChartThemePayload,
-        fitContent: Boolean
+        fitContent: Boolean,
+        initialVisibleBars: Int? = null
     ): ChartDataPayload {
         val upVol = theme.upColor + "66"
         val downVol = theme.downColor + "66"
@@ -174,7 +176,8 @@ object ChartThemeMapper {
             vwap = if (toggles.vwap) indicators.sessionVwap.toJsPoints() else emptyList(),
             rsi = rsiPoints,
             rsiMode = toggles.rsiMode.name,
-            fitContent = fitContent
+            fitContent = fitContent,
+            initialVisibleBars = initialVisibleBars
         )
     }
 

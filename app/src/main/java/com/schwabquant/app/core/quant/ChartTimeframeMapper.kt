@@ -17,16 +17,20 @@ enum class ChartTimeframe(
     M30("30m", true),
     H1("1H", true),
     D1("1D", false),
-    W1("1W", false)
+    W1("1W", false),
+    MO1("1M", false)
 }
 
 data class SchwabPriceHistoryQuery(
     val apiSymbol: String,
     val periodType: String,
-    val period: Int,
+    val period: Int?,
     val frequencyType: String,
     val frequency: Int,
-    val needExtendedHoursData: Boolean
+    val needExtendedHoursData: Boolean,
+    val startDateEpochMs: Long? = null,
+    val endDateEpochMs: Long? = null,
+    val fallbackPeriod: Int? = null
 )
 
 data class ChartCandle(
@@ -46,70 +50,115 @@ data class ChartCandle(
 object ChartTimeframeMapper {
 
     val NEW_YORK_ZONE: ZoneId = ZoneId.of("America/New_York")
+    private const val DAY_MS = 86_400_000L
 
     fun toSchwabQuery(
         symbol: String,
-        timeframe: ChartTimeframe
+        timeframe: ChartTimeframe,
+        nowEpochMs: Long = System.currentTimeMillis()
     ): SchwabPriceHistoryQuery {
         val apiSymbol = SchwabSymbolNormalizer.toApiSymbol(symbol)
         return when (timeframe) {
             ChartTimeframe.M1 -> SchwabPriceHistoryQuery(
                 apiSymbol = apiSymbol,
                 periodType = "day",
-                period = 1,
+                period = null,
                 frequencyType = "minute",
                 frequency = 1,
-                needExtendedHoursData = true
+                needExtendedHoursData = true,
+                startDateEpochMs = (nowEpochMs - 45L * DAY_MS).coerceAtLeast(0L),
+                endDateEpochMs = nowEpochMs,
+                fallbackPeriod = 10
             )
             ChartTimeframe.M5 -> SchwabPriceHistoryQuery(
                 apiSymbol = apiSymbol,
                 periodType = "day",
-                period = 5,
+                period = null,
                 frequencyType = "minute",
                 frequency = 5,
-                needExtendedHoursData = true
+                needExtendedHoursData = true,
+                startDateEpochMs = (nowEpochMs - 270L * DAY_MS).coerceAtLeast(0L),
+                endDateEpochMs = nowEpochMs,
+                fallbackPeriod = 10
             )
             ChartTimeframe.M15 -> SchwabPriceHistoryQuery(
                 apiSymbol = apiSymbol,
                 periodType = "day",
-                period = 10,
+                period = null,
                 frequencyType = "minute",
                 frequency = 15,
-                needExtendedHoursData = true
+                needExtendedHoursData = true,
+                startDateEpochMs = (nowEpochMs - 270L * DAY_MS).coerceAtLeast(0L),
+                endDateEpochMs = nowEpochMs,
+                fallbackPeriod = 10
             )
             ChartTimeframe.M30 -> SchwabPriceHistoryQuery(
                 apiSymbol = apiSymbol,
                 periodType = "day",
-                period = 10,
+                period = null,
                 frequencyType = "minute",
                 frequency = 30,
-                needExtendedHoursData = true
+                needExtendedHoursData = true,
+                startDateEpochMs = (nowEpochMs - 270L * DAY_MS).coerceAtLeast(0L),
+                endDateEpochMs = nowEpochMs,
+                fallbackPeriod = 10
             )
             ChartTimeframe.H1 -> SchwabPriceHistoryQuery(
                 apiSymbol = apiSymbol,
                 periodType = "day",
-                period = 10,
+                period = null,
                 frequencyType = "minute",
                 frequency = 30,
-                needExtendedHoursData = true
+                needExtendedHoursData = true,
+                startDateEpochMs = (nowEpochMs - 270L * DAY_MS).coerceAtLeast(0L),
+                endDateEpochMs = nowEpochMs,
+                fallbackPeriod = 10
             )
             ChartTimeframe.D1 -> SchwabPriceHistoryQuery(
                 apiSymbol = apiSymbol,
                 periodType = "year",
-                period = 1,
+                period = null,
                 frequencyType = "daily",
                 frequency = 1,
-                needExtendedHoursData = false
+                needExtendedHoursData = false,
+                startDateEpochMs = 0L,
+                endDateEpochMs = nowEpochMs,
+                fallbackPeriod = 20
             )
             ChartTimeframe.W1 -> SchwabPriceHistoryQuery(
                 apiSymbol = apiSymbol,
                 periodType = "year",
-                period = 5,
+                period = null,
                 frequencyType = "weekly",
                 frequency = 1,
-                needExtendedHoursData = false
+                needExtendedHoursData = false,
+                startDateEpochMs = 0L,
+                endDateEpochMs = nowEpochMs,
+                fallbackPeriod = 20
+            )
+            ChartTimeframe.MO1 -> SchwabPriceHistoryQuery(
+                apiSymbol = apiSymbol,
+                periodType = "year",
+                period = null,
+                frequencyType = "monthly",
+                frequency = 1,
+                needExtendedHoursData = false,
+                startDateEpochMs = 0L,
+                endDateEpochMs = nowEpochMs,
+                fallbackPeriod = 20
             )
         }
+    }
+
+    fun initialVisibleBars(timeframe: ChartTimeframe): Int = when (timeframe) {
+        ChartTimeframe.D1 -> 150
+        ChartTimeframe.W1 -> 104
+        ChartTimeframe.MO1 -> 120
+        ChartTimeframe.M1,
+        ChartTimeframe.M5,
+        ChartTimeframe.M15,
+        ChartTimeframe.M30,
+        ChartTimeframe.H1 -> 120
     }
 
     fun normalizeCandles(dtos: List<CandleDto>): List<ChartCandle> {
@@ -200,6 +249,12 @@ object ChartTimeframeMapper {
             .atZone(zoneId)
             .toLocalDate()
             .with(DayOfWeek.MONDAY)
+            .atStartOfDay(zoneId)
+            .toEpochSecond()
+        ChartTimeframe.MO1 -> Instant.ofEpochSecond(epochSeconds)
+            .atZone(zoneId)
+            .toLocalDate()
+            .withDayOfMonth(1)
             .atStartOfDay(zoneId)
             .toEpochSecond()
     }

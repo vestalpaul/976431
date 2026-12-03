@@ -16,6 +16,8 @@ import com.schwabquant.app.core.quant.ChartTimeframe
 import com.schwabquant.app.core.quant.ChartTimeframeMapper
 import com.schwabquant.app.core.quant.ChartTimezoneCatalog
 import com.schwabquant.app.core.quant.ChartTimezoneOption
+import com.schwabquant.app.core.quant.IndicatorPoint
+import com.schwabquant.app.core.quant.IntradayCandleSanitizer
 import com.schwabquant.app.core.quant.OptionChainParser
 import com.schwabquant.app.core.quant.OptionsChainBoard
 import com.schwabquant.app.core.quant.OptionsChainBoardBuilder
@@ -72,6 +74,9 @@ import com.schwabquant.app.domain.usecase.EvaluateOptimalShortCallsUseCase
 import com.schwabquant.app.domain.usecase.LoadStockAnalyzerSignalsUseCase
 import com.schwabquant.app.domain.usecase.ValidatePmccStructureUseCase
 import com.schwabquant.app.presentation.dashboard.OptimalShortCallSheetState
+import com.schwabquant.app.presentation.market.chart.ChartLegendFormatter
+import com.schwabquant.app.presentation.market.chart.ChartLegendInput
+import com.schwabquant.app.presentation.market.chart.ChartLegendSnapshot
 import com.schwabquant.app.presentation.market.chart.ChartOverlayToggles
 import com.schwabquant.app.presentation.market.chart.CrosshairTelemetry
 import com.schwabquant.app.presentation.market.chart.JsPriceLine
@@ -96,7 +101,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.math.BigDecimal
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -141,6 +151,16 @@ data class MarketDetailUiState(
     val analyzerChartOverlays: AnalyzerChartOverlaysPayload? = null,
     val analyzerOverlayOrigin: MarketDataOrigin = MarketDataOrigin.NONE,
     val crosshair: CrosshairTelemetry = CrosshairTelemetry(),
+    val chartLegend: ChartLegendSnapshot = ChartLegendSnapshot(
+        timestampLabel = null,
+        isHovering = false,
+        open = null,
+        high = null,
+        low = null,
+        close = null,
+        volume = null,
+        items = emptyList()
+    ),
     val latestLiveBar: ChartCandle? = null,
     val previewStrategyLabel: String? = null,
     val previewStrategyLines: List<ChartStrategyOverlayLine> = emptyList(),
@@ -393,7 +413,7 @@ class MarketDetailViewModel(
                 signalsErrorMessage = null,
                 analyzerChartOverlays = null,
                 analyzerOverlayOrigin = MarketDataOrigin.NONE
-            )
+            ).withUpdatedLegend()
         }
         activeSymbolFlow.value = clean
         updateOverlaySubscriptionState()
@@ -408,7 +428,7 @@ class MarketDetailViewModel(
             updated.copy(
                 analyzerChartOverlays = overlays,
                 analyzerOverlayOrigin = origin
-            )
+            ).withUpdatedLegend()
         }
         loadCandles(_state.value.symbol, timeframe, forceRefresh = false)
     }
@@ -463,7 +483,7 @@ class MarketDetailViewModel(
     }
 
     fun updateCrosshair(telemetry: CrosshairTelemetry) {
-        _state.update { it.copy(crosshair = telemetry) }
+        _state.update { it.copy(crosshair = telemetry).withUpdatedLegend() }
     }
 
     fun clearStrategyOverlay() {
@@ -1358,7 +1378,7 @@ class MarketDetailViewModel(
         viewModelScope.launch {
             preferences.chartTimezoneId.collect { rawId ->
                 val resolved = ChartTimezoneCatalog.resolveOption(rawId)
-                _state.update { it.copy(chartTimezone = resolved) }
+                _state.update { it.copy(chartTimezone = resolved).withUpdatedLegend() }
             }
         }
     }
@@ -1571,7 +1591,7 @@ class MarketDetailViewModel(
                         },
                         analyzerChartOverlays = nextOverlays,
                         analyzerOverlayOrigin = nextOverlayOrigin
-                    )
+                    ).withUpdatedLegend()
                 }
                 if (willReloadLiveChart) {
                     loadCandles(_state.value.symbol, _state.value.timeframe, forceRefresh = true)
@@ -1697,7 +1717,8 @@ class MarketDetailViewModel(
 
     private fun loadSignalsIfNeeded() {
         val snap = _state.value
-        if (snap.signalsReport == null && signalsLoadJob?.isActive != true) {
+        val needsLoad = snap.signalsReport == null || !matchesSymbol(snap.signalsReport.symbol, snap.symbol)
+        if (needsLoad && signalsLoadJob?.isActive != true) {
             loadSignals(snap.symbol, forceRefresh = false)
         }
     }
@@ -1752,7 +1773,7 @@ class MarketDetailViewModel(
                             signalsErrorMessage = LIVE_SIGNALS_UNAVAILABLE_MSG,
                             analyzerChartOverlays = null,
                             analyzerOverlayOrigin = MarketDataOrigin.NONE
-                        )
+                        ).withUpdatedLegend()
                     } else if (report != null) {
                         val updated = latest.copy(
                             isLoadingSignals = false,
@@ -1767,7 +1788,7 @@ class MarketDetailViewModel(
                         updated.copy(
                             analyzerChartOverlays = overlays,
                             analyzerOverlayOrigin = overlayOrigin
-                        )
+                        ).withUpdatedLegend()
                     } else {
                         latest.copy(
                             isLoadingSignals = false,
@@ -1817,7 +1838,7 @@ class MarketDetailViewModel(
                     authState.status == OAuthStatus.REFRESH_EXPIRING_SOON
 
                 var liveOk = false
-                val candles = if (canUseLive) {
+                val rawCandles = if (canUseLive) {
                     val res = marketDataRepository.getChartCandles(symbol, timeframe, forceRefresh)
                     val data = res.getOrNull()
                     if (!data.isNullOrEmpty()) {
@@ -1832,6 +1853,14 @@ class MarketDetailViewModel(
                     emptyList()
                 } else {
                     demoChartCandleProvider.buildDemoCandles(symbol, timeframe)
+                }
+
+                val candles = if (timeframe.isIntraday && rawCandles.isNotEmpty()) {
+                    withContext(defaultDispatcher) {
+                        IntradayCandleSanitizer.sanitizeChartCandles(rawCandles).candles
+                    }
+                } else {
+                    rawCandles
                 }
 
                 if (canUseLive && isScreenVisible && liveOk) {
@@ -1896,7 +1925,7 @@ class MarketDetailViewModel(
                             spotPrice = nextSpot,
                             dayChangeDollar = if (canUseLive) (liveDayDollar ?: latest.dayChangeDollar) else null,
                             dayChangePct = if (canUseLive) (liveDayPct ?: latest.dayChangePct) else null
-                        )
+                        ).withUpdatedLegend()
                     }
                 }
             } finally {
@@ -2205,7 +2234,7 @@ class MarketDetailViewModel(
                 dayChangePct = dayChangePct ?: cur.dayChangePct,
                 candles = nextCandles,
                 latestLiveBar = updatedBar ?: cur.latestLiveBar
-            )
+            ).withUpdatedLegend()
         }
         if (applied) {
             hasLiveSpot = true
@@ -2219,7 +2248,183 @@ class MarketDetailViewModel(
             updated.copy(
                 analyzerChartOverlays = overlays,
                 analyzerOverlayOrigin = origin
+            ).withUpdatedLegend()
+        }
+    }
+
+    private fun MarketDetailUiState.withUpdatedLegend(): MarketDetailUiState =
+        copy(chartLegend = buildChartLegend(this))
+
+    private fun buildChartLegend(state: MarketDetailUiState): ChartLegendSnapshot {
+        val toggles = state.overlayToggles
+        val isIntraday = state.timeframe.isIntraday
+        val hovering = state.crosshair.active && state.crosshair.epochSeconds != null
+        val hoveredEpoch = if (hovering) state.crosshair.epochSeconds else null
+        val hoveredCandle = hoveredEpoch?.let { findCandleByEpoch(state.candles, it) }
+        val activeBar = hoveredCandle ?: state.candles.lastOrNull()
+        val displayEpoch = hoveredEpoch ?: activeBar?.epochSeconds
+
+        val open = if (hovering) state.crosshair.open ?: hoveredCandle?.open else activeBar?.open
+        val high = if (hovering) state.crosshair.high ?: hoveredCandle?.high else activeBar?.high
+        val low = if (hovering) state.crosshair.low ?: hoveredCandle?.low else activeBar?.low
+        val close = if (hovering) state.crosshair.close ?: hoveredCandle?.close else activeBar?.close
+        val volume = if (hovering) state.crosshair.volume ?: hoveredCandle?.volume else activeBar?.volume
+        val timestampLabel = displayEpoch?.let {
+            formatLegendTimestamp(
+                epochSeconds = it,
+                isIntraday = isIntraday,
+                zoneId = ChartTimezoneCatalog.resolveZoneId(state.chartTimezone.ianaId)
             )
+        }
+
+        val ema9Val = if (hovering && hoveredEpoch != null) {
+            state.crosshair.ema9 ?: findIndicatorAt(state.indicators.ema9, hoveredEpoch)
+        } else {
+            state.indicators.ema9.lastOrNull()?.value
+        }
+        val ema21Val = if (hovering && hoveredEpoch != null) {
+            state.crosshair.ema21 ?: findIndicatorAt(state.indicators.ema21, hoveredEpoch)
+        } else {
+            state.indicators.ema21.lastOrNull()?.value
+        }
+        val sma50Val = if (hovering && hoveredEpoch != null) {
+            state.crosshair.sma50 ?: findIndicatorAt(state.indicators.sma50, hoveredEpoch)
+        } else {
+            state.indicators.sma50.lastOrNull()?.value
+        }
+        val sma200Val = if (hovering && hoveredEpoch != null) {
+            state.crosshair.sma200 ?: findIndicatorAt(state.indicators.sma200, hoveredEpoch)
+        } else {
+            state.indicators.sma200.lastOrNull()?.value
+        }
+        val rmaFastVal = if (hovering && hoveredEpoch != null) {
+            state.crosshair.rmaFast ?: findIndicatorAt(state.indicators.rmaFast9, hoveredEpoch)
+        } else {
+            state.indicators.rmaFast9.lastOrNull()?.value
+        }
+        val rmaSlowVal = if (hovering && hoveredEpoch != null) {
+            state.crosshair.rmaSlow ?: findIndicatorAt(state.indicators.rmaSlow21, hoveredEpoch)
+        } else {
+            state.indicators.rmaSlow21.lastOrNull()?.value
+        }
+        val vwapVal = if (!isIntraday) {
+            null
+        } else if (hovering && hoveredEpoch != null) {
+            state.crosshair.vwap ?: findIndicatorAt(state.indicators.sessionVwap, hoveredEpoch)
+        } else {
+            state.indicators.sessionVwap.lastOrNull()?.value
+        }
+
+        val rsiSeries = when (toggles.rsiMode) {
+            RsiPaneMode.OFF -> emptyList()
+            RsiPaneMode.RSI_14 -> state.indicators.rsi14
+            RsiPaneMode.RSI_2 -> state.indicators.rsi2
+        }
+        val rsiVal = if (toggles.rsiMode == RsiPaneMode.OFF) {
+            null
+        } else if (hovering && hoveredEpoch != null) {
+            state.crosshair.rsi ?: findIndicatorAt(rsiSeries, hoveredEpoch)
+        } else {
+            rsiSeries.lastOrNull()?.value
+        }
+
+        val avwapLevels = if (!toggles.showAnalyzerAvwap) {
+            emptyList()
+        } else if (isIntraday) {
+            state.analyzerChartOverlays?.keyLevels.orEmpty()
+                .filter { it.style == AnalyzerChartOverlayBuilder.STYLE_AVWAP_REF }
+                .map { it.label to it.price }
+        } else if (hovering && hoveredEpoch != null) {
+            val hoveredDate = Instant.ofEpochSecond(hoveredEpoch).atZone(ZoneOffset.UTC).toLocalDate()
+            val hoveredIso = hoveredDate.toString()
+            state.analyzerChartOverlays?.avwapCurves.orEmpty().mapNotNull { curve ->
+                if (hoveredIso < curve.anchorDate) {
+                    null
+                } else {
+                    val exact = curve.points.firstOrNull { it.isoDate == hoveredIso }
+                    val resolved = exact ?: curve.points.lastOrNull { pt ->
+                        pt.isoDate <= hoveredIso && runCatching {
+                            ChronoUnit.DAYS.between(LocalDate.parse(pt.isoDate), hoveredDate) <= 6L
+                        }.getOrDefault(false)
+                    }
+                    resolved?.let { curve.label to it.value }
+                }
+            }
+        } else {
+            state.analyzerChartOverlays?.avwapCurves.orEmpty().map { it.label to it.latestValue }
+        }
+
+        val keyLevels = state.analyzerChartOverlays?.keyLevels.orEmpty()
+        val wrongIfLine = keyLevels.firstOrNull { it.style == AnalyzerChartOverlayBuilder.STYLE_WRONG_IF }
+        val structuralLowLine = keyLevels.firstOrNull { it.style == AnalyzerChartOverlayBuilder.STYLE_STRUCTURAL_LOW }
+        val wrongIfPrice = wrongIfLine?.price ?: structuralLowLine?.price
+        val wrongIfLabel = when {
+            wrongIfLine != null -> "Wrong If"
+            structuralLowLine != null -> "Swing Low"
+            else -> "Wrong If"
+        }
+        val positionAvgCost = keyLevels.firstOrNull {
+            it.style == AnalyzerChartOverlayBuilder.STYLE_POSITION_COST
+        }?.price ?: state.baseOverlayPriceLines.firstOrNull { it.title == "AVG" }?.price
+
+        return ChartLegendFormatter.buildLegend(
+            ChartLegendInput(
+                isHovering = hovering,
+                timestampLabel = timestampLabel,
+                open = open,
+                high = high,
+                low = low,
+                close = close,
+                volume = volume,
+                showEma9 = toggles.ema9,
+                ema9 = ema9Val,
+                showEma21 = toggles.ema21,
+                ema21 = ema21Val,
+                showSma50 = toggles.sma50,
+                sma50 = sma50Val,
+                showSma200 = toggles.sma200,
+                sma200 = sma200Val,
+                showRma = toggles.rma,
+                rmaFast = rmaFastVal,
+                rmaSlow = rmaSlowVal,
+                showVwap = toggles.vwap,
+                isIntradayTimeframe = isIntraday,
+                vwap = vwapVal,
+                showRsi = toggles.rsiMode != RsiPaneMode.OFF,
+                rsi14 = rsiVal,
+                showAvwap = toggles.showAnalyzerAvwap,
+                avwapLevels = avwapLevels,
+                showLevels = toggles.showAnalyzerLevels,
+                wrongIfPrice = wrongIfPrice,
+                positionAvgCost = positionAvgCost,
+                rsiLabel = toggles.rsiMode.label,
+                wrongIfLabel = wrongIfLabel
+            )
+        )
+    }
+
+    private fun findCandleByEpoch(candles: List<ChartCandle>, epochSeconds: Long): ChartCandle? {
+        if (candles.isEmpty()) return null
+        val idx = candles.binarySearchBy(epochSeconds) { it.epochSeconds }
+        return if (idx >= 0) candles[idx] else null
+    }
+
+    private fun findIndicatorAt(points: List<IndicatorPoint>, epochSeconds: Long): Double? {
+        if (points.isEmpty()) return null
+        val idx = points.binarySearchBy(epochSeconds) { it.epochSeconds }
+        return if (idx >= 0) points[idx].value.takeIf { it.isFinite() } else null
+    }
+
+    private fun formatLegendTimestamp(
+        epochSeconds: Long,
+        isIntraday: Boolean,
+        zoneId: ZoneId
+    ): String {
+        val instant = Instant.ofEpochSecond(epochSeconds)
+        return if (isIntraday) {
+            INTRADAY_LEGEND_FMT.withZone(zoneId).format(instant)
+        } else {
+            DAILY_LEGEND_FMT.format(instant)
         }
     }
 
@@ -2295,5 +2500,8 @@ class MarketDetailViewModel(
         private const val QUOTE_POLL_INTERVAL_MS = 5_000L
         private const val SIGNALS_RTH_REFRESH_INTERVAL_MS = 15 * 60_000L
         private val TICKER_REGEX = Regex("""^[A-Z0-9](?:[A-Z0-9.\-]{0,14}[A-Z0-9])?$""")
+        private val INTRADAY_LEGEND_FMT = DateTimeFormatter.ofPattern("MMM d HH:mm", Locale.US)
+        private val DAILY_LEGEND_FMT = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+            .withZone(ZoneOffset.UTC)
     }
 }

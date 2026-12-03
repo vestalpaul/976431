@@ -49,6 +49,7 @@ import com.schwabquant.app.domain.repository.SentinelRepository
 import com.schwabquant.app.domain.usecase.AnalyzeSingleTickerStrategiesUseCase
 import com.schwabquant.app.domain.usecase.LoadStockAnalyzerSignalsUseCase
 import com.schwabquant.app.domain.usecase.MarketSessionResolver
+import com.schwabquant.app.presentation.market.chart.CrosshairTelemetry
 import com.schwabquant.app.presentation.market.chart.JsPriceLine
 import com.schwabquant.app.presentation.market.chart.resolveEffectiveBasePriceLines
 import com.schwabquant.app.presentation.navigation.NavRoutes
@@ -1671,6 +1672,211 @@ class MarketDetailViewModelTest {
             assertEquals(MarketDataOrigin.NONE, liveState.analyzerOverlayOrigin)
         } finally {
             Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `V2-4-1 switchTicker while showAnalyzerZones is true triggers SPY signals load and populates S R zones`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val endDate = java.time.LocalDate.of(2026, 11, 19)
+            val nvdaBars = buildRecoveryTwoYearCandles(endDate)
+            val spyBars = buildSpyMultiTouchTwoYearCandles(endDate)
+            val fetchedSymbols = mutableListOf<String>()
+
+            val harness = createHarness(
+                symbol = "NVDA",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                liveCandles = spyBars,
+                initialExecutionMode = ExecutionMode.SHADOW,
+                nowEpochMs = endDate.atTime(20, 0).atZone(nyZone).toInstant().toEpochMilli(),
+                twoYearFetcher = { sym, _, _, _ ->
+                    fetchedSymbols.add(sym)
+                    val bars = if (sym == "SPY") spyBars else nvdaBars
+                    Result.success(
+                        TwoYearBarsResult(
+                            symbol = sym,
+                            bars = bars,
+                            origin = MarketDataOrigin.LIVE,
+                            tradingDateIso = endDate.toString()
+                        )
+                    )
+                },
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+
+            harness.viewModel.toggleAnalyzerZones()
+            testScheduler.advanceUntilIdle()
+            assertEquals(listOf("NVDA"), fetchedSymbols)
+            assertEquals("NVDA", harness.viewModel.uiState.value.analyzerChartOverlays?.symbol)
+
+            // Switch NVDA -> SPY while S/R Zones toggle stays ON
+            harness.viewModel.switchTicker("SPY")
+            testScheduler.advanceUntilIdle()
+
+            assertTrue(fetchedSymbols.contains("SPY"), "Expected SPY 2Y fetch on switchTicker")
+            val spyOverlays = harness.viewModel.uiState.value.analyzerChartOverlays
+            assertNotNull(spyOverlays)
+            assertEquals("SPY", spyOverlays!!.symbol)
+            assertTrue(spyOverlays.zones.isNotEmpty(), "Expected SPY S/R zones to populate after switchTicker")
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `V2-4-1 chartLegend shows all enabled indicators on latest bar and switches on crosshair hover`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val endDate = java.time.LocalDate.of(2026, 11, 19)
+            val dailyBars = buildSpyMultiTouchTwoYearCandles(endDate) // 250+ bars so SMA200 is populated
+
+            val harness = createHarness(
+                symbol = "SPY",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                liveCandles = dailyBars,
+                initialExecutionMode = ExecutionMode.SHADOW,
+                nowEpochMs = endDate.atTime(20, 0).atZone(nyZone).toInstant().toEpochMilli(),
+                twoYearFetcher = { sym, _, _, _ ->
+                    Result.success(
+                        TwoYearBarsResult(
+                            symbol = sym,
+                            bars = dailyBars,
+                            origin = MarketDataOrigin.LIVE,
+                            tradingDateIso = endDate.toString()
+                        )
+                    )
+                },
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+
+            harness.viewModel.toggleSma50()
+            harness.viewModel.toggleSma200()
+            harness.viewModel.toggleRma()
+            harness.viewModel.toggleAnalyzerAvwap()
+            harness.viewModel.toggleAnalyzerLevels()
+            testScheduler.advanceUntilIdle()
+
+            val latestLegend = harness.viewModel.uiState.value.chartLegend
+            assertFalse(latestLegend.isHovering)
+            val labels = latestLegend.items.map { it.label }
+            assertTrue(labels.contains("EMA9"), "Missing EMA9 in $labels")
+            assertTrue(labels.contains("EMA21"), "Missing EMA21 in $labels")
+            assertTrue(labels.contains("SMA50"), "Missing SMA50 in $labels")
+            assertTrue(labels.contains("SMA200"), "Missing SMA200 in $labels")
+            assertTrue(labels.contains("RMA9"), "Missing RMA9 in $labels")
+            assertTrue(labels.contains("RMA21"), "Missing RMA21 in $labels")
+            assertTrue(labels.contains("RSI(14)"), "Missing RSI(14) in $labels")
+            assertFalse(labels.contains("VWAP"), "Daily chart legend must omit intraday VWAP")
+            assertTrue(labels.any { it.startsWith("AVWAP") }, "Expected AVWAP in $labels")
+
+            // Hover an earlier settled bar and verify legend switches to hovered bar values & AVWAP
+            val targetIdx = dailyBars.size - 10
+            val targetBar = dailyBars[targetIdx]
+            val targetRsi = harness.viewModel.uiState.value.indicators.rsi14
+                .first { it.epochSeconds == targetBar.epochSeconds }.value
+            harness.viewModel.updateCrosshair(
+                CrosshairTelemetry(
+                    epochSeconds = targetBar.epochSeconds,
+                    open = targetBar.open,
+                    high = targetBar.high,
+                    low = targetBar.low,
+                    close = targetBar.close,
+                    volume = targetBar.volume,
+                    active = true
+                )
+            )
+            testScheduler.runCurrent()
+
+            val hoveredLegend = harness.viewModel.uiState.value.chartLegend
+            assertTrue(hoveredLegend.isHovering)
+            assertEquals(targetBar.close, hoveredLegend.close)
+            val hoveredRsiItem = hoveredLegend.items.first { it.key == "rsi" }
+            assertEquals(String.format(java.util.Locale.US, "%.1f", targetRsi), hoveredRsiItem.formattedValue)
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `V2-4-1 intraday sanitizer clamps SPY Form-T wick before session VWAP computation`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val baseSec = ZonedDateTime.of(2026, 11, 19, 9, 30, 0, 0, nyZone).toEpochSecond()
+            val badWickBars = (0 until 10).map { idx ->
+                val lowPx = if (idx == 5) 685.0 else 735.80
+                ChartCandle(
+                    epochSeconds = baseSec + idx * 300L,
+                    open = 736.0,
+                    high = 736.5,
+                    low = lowPx,
+                    close = 736.2,
+                    volume = if (idx == 5) 5_000_000L else 100_000L
+                )
+            }
+
+            val harness = createHarness(
+                symbol = "SPY",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                liveCandles = badWickBars,
+                initialExecutionMode = ExecutionMode.SHADOW,
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+
+            harness.viewModel.selectTimeframe(ChartTimeframe.M5)
+            testScheduler.advanceUntilIdle()
+
+            val state = harness.viewModel.uiState.value
+            val sanitizedBar5 = state.candles[5]
+            assertTrue(
+                sanitizedBar5.low in 734.0..736.0,
+                "Expected Form-T low wick 685.0 to be clamped near 735-736, got ${sanitizedBar5.low}"
+            )
+            val latestVwap = state.indicators.sessionVwap.last().value
+            assertTrue(
+                latestVwap in 735.0..737.0,
+                "Expected intraday VWAP unaffected by 685.0 wick, got $latestVwap"
+            )
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    private fun buildSpyMultiTouchTwoYearCandles(endDate: java.time.LocalDate): List<ChartCandle> {
+        val total = 260
+        val dates = mutableListOf<java.time.LocalDate>()
+        var cur = endDate
+        repeat(total) {
+            dates.add(cur)
+            cur = cur.minusDays(1)
+            while (cur.dayOfWeek == java.time.DayOfWeek.SATURDAY || cur.dayOfWeek == java.time.DayOfWeek.SUNDAY) {
+                cur = cur.minusDays(1)
+            }
+        }
+        dates.reverse()
+        // Oscillate between 726 support and 744 resistance, dipping to 685 at bar 220 then rebounding to 736
+        return dates.mapIndexed { idx, d ->
+            val close = when {
+                idx in 215..222 -> 726.0 - (idx - 214) * 5.0
+                idx in 223..235 -> 686.0 + (idx - 222) * 3.8
+                else -> 735.0 + kotlin.math.sin(idx * 0.35) * 9.0
+            }
+            val low = if (idx == 222) 685.0 else close - 1.5
+            val high = close + 1.5
+            ChartCandle(
+                epochSeconds = d.atTime(16, 0).atZone(nyZone).toEpochSecond(),
+                open = close - 0.3,
+                high = high,
+                low = low,
+                close = close,
+                volume = 40_000_000L
+            )
         }
     }
 

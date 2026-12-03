@@ -468,6 +468,107 @@ class AnalyzerChartOverlayBuilderTest {
         assertEquals(noZones, decoded)
     }
 
+    @Test
+    fun emitsStructuralLowWhenBottomLadderInactiveAndMapsSwingAvwapLabels() {
+        val rawRows = listOf(
+            rawRow("2026-11-05", 686.0, 690.0, 685.25, 689.0, 50_000_000L),
+            rawRow("2026-11-12", 720.0, 725.0, 718.0, 722.0, 45_000_000L),
+            rawRow("2026-11-18", 715.0, 718.0, 712.0, 716.0, 40_000_000L)
+        )
+        val graduatedReport = StockAnalyzerReport(
+            symbol = "SPY",
+            origin = MarketDataOrigin.LIVE,
+            currentClose = 716.0,
+            isProvisionalIntraday = false,
+            asOfDate = "2026-11-18",
+            computedAtEpochMs = 1_767_900_000_000L,
+            zones = ZoneDetectionResult(emptyList(), emptyList(), null, null),
+            ladder = LadderAnalysisOutput(
+                activeLadder = ActiveLadderType.NONE,
+                bottomLadder = null,
+                topLadder = null,
+                selloffGuard = null,
+                extendedRun = null,
+                patternBreaks = emptyList(),
+                anchoredVwaps = listOf(
+                    AnchoredVwapPoint("Swing Low", "2026-11-05", 705.5, 1.49),
+                    AnchoredVwapPoint("Swing High", "2026-11-12", 719.0, -0.42)
+                ),
+                reminderAlert = null,
+                monthlyProfile = MonthlyMoveProfile(2.5, -5.0, null, null),
+                rawRows = rawRows,
+                latestIndicators = rawRows.last(),
+                structuralInvalidationLow = 685.25,
+                structuralInvalidationDate = "2026-11-05"
+            ),
+            fundamentals = null,
+            positionInvalidation = null,
+            ladderOdds = LadderOddsTable(groups = emptyList())
+        )
+
+        val payload = AnalyzerChartOverlayBuilder.build(
+            symbol = "SPY",
+            report = graduatedReport,
+            isIntradayTimeframe = false,
+            showZones = false,
+            showAvwaps = true,
+            showInvalidationLevels = true,
+            allowPositionCostLine = false
+        )
+
+        assertEquals(listOf("AVWAP Low", "AVWAP High"), payload.avwapCurves.map { it.label })
+        assertEquals(
+            listOf(
+                ChartKeyLevelLine(
+                    id = "structural_low",
+                    price = 685.25,
+                    label = "SWING LOW",
+                    style = AnalyzerChartOverlayBuilder.STYLE_STRUCTURAL_LOW
+                )
+            ),
+            payload.keyLevels
+        )
+
+        val suppressed = AnalyzerChartOverlayBuilder.build(
+            symbol = "SPY",
+            report = graduatedReport,
+            isIntradayTimeframe = false,
+            showZones = false,
+            showAvwaps = true,
+            showInvalidationLevels = false,
+            allowPositionCostLine = false
+        )
+        assertTrue(suppressed.keyLevels.isEmpty())
+
+        // Active bottom ladder prefers WRONG_IF over STRUCTURAL_LOW
+        val activeLadderReport = graduatedReport.copy(
+            ladder = graduatedReport.ladder.copy(
+                activeLadder = ActiveLadderType.BOTTOM,
+                bottomLadder = bottomLadder(isActive = true, wrongIfPrice = 684.0)
+            )
+        )
+        val activePayload = AnalyzerChartOverlayBuilder.build(
+            symbol = "SPY",
+            report = activeLadderReport,
+            isIntradayTimeframe = false,
+            showZones = false,
+            showAvwaps = false,
+            showInvalidationLevels = true,
+            allowPositionCostLine = false
+        )
+        assertEquals(
+            listOf(
+                ChartKeyLevelLine(
+                    id = "wrong_if",
+                    price = 684.0,
+                    label = "WRONG IF",
+                    style = AnalyzerChartOverlayBuilder.STYLE_WRONG_IF
+                )
+            ),
+            activePayload.keyLevels
+        )
+    }
+
     private fun rawRow(
         isoDate: String,
         open: Double,

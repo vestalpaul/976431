@@ -158,5 +158,7 @@ data class LadderAnalysisOutput(
     val reminderAlert: ReminderAlert?,
     val monthlyProfile: MonthlyMoveProfile,
     val rawRows: List<DailyRawIndicatorRow>,
-    val latestIndicators: DailyRawIndicatorRow?
+    val latestIndicators: DailyRawIndicatorRow?,
+    val structuralInvalidationLow: Double? = null,
+    val structuralInvalidationDate: String? = null
 )

@@ -28,9 +28,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.schwabquant.app.core.quant.ChartTimeframe
+import com.schwabquant.app.core.quant.ChartTimeframeMapper
 import com.schwabquant.app.presentation.market.MarketDataOrigin
 import com.schwabquant.app.presentation.market.MarketDetailUiState
 import com.schwabquant.app.presentation.theme.LocalAppThemeType
@@ -60,6 +62,7 @@ fun ChartTabContent(
     val themePayload = remember(themeType) { ChartThemeMapper.fromAppTheme(themeType) }
     val chartDataPayload = remember(
         state.chartResetCounter,
+        state.timeframe,
         state.overlayToggles.ema9,
         state.overlayToggles.ema21,
         state.overlayToggles.sma50,
@@ -77,7 +80,8 @@ fun ChartTabContent(
                 indicators = state.indicators,
                 toggles = state.overlayToggles,
                 theme = themePayload,
-                fitContent = true
+                fitContent = true,
+                initialVisibleBars = ChartTimeframeMapper.initialVisibleBars(state.timeframe)
             )
         }
     }
@@ -226,10 +230,12 @@ fun ChartTabContent(
                 )
             }
             item {
+                val vwapEnabled = state.timeframe.isIntraday
                 FilterChip(
-                    selected = state.overlayToggles.vwap,
+                    selected = vwapEnabled && state.overlayToggles.vwap,
+                    enabled = vwapEnabled,
                     onClick = onToggleVwap,
-                    label = { Text("VWAP") }
+                    label = { Text(if (vwapEnabled) "VWAP" else "VWAP (Intraday)") }
                 )
             }
             item {
@@ -293,13 +299,14 @@ fun ChartTabContent(
 
 @Composable
 private fun CrosshairTelemetryStrip(state: MarketDetailUiState) {
-    val active = state.crosshair.active
+    val legend = state.chartLegend
     val latest = state.candles.lastOrNull()
-    val o = if (active) state.crosshair.open else latest?.open
-    val h = if (active) state.crosshair.high else latest?.high
-    val l = if (active) state.crosshair.low else latest?.low
-    val c = if (active) state.crosshair.close else latest?.close
-    val v = if (active) state.crosshair.volume else latest?.volume
+    val o = legend.open ?: if (state.crosshair.active) state.crosshair.open else latest?.open
+    val h = legend.high ?: if (state.crosshair.active) state.crosshair.high else latest?.high
+    val l = legend.low ?: if (state.crosshair.active) state.crosshair.low else latest?.low
+    val c = legend.close ?: if (state.crosshair.active) state.crosshair.close else latest?.close
+    val v = legend.volume ?: if (state.crosshair.active) state.crosshair.volume else latest?.volume
+    val fallbackAccent = MaterialTheme.colorScheme.primary
 
     Surface(
         color = SchwabQuantTheme.colors.surfaceElevated,
@@ -311,7 +318,8 @@ private fun CrosshairTelemetryStrip(state: MarketDetailUiState) {
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = if (o != null && h != null && l != null && c != null) {
@@ -320,42 +328,63 @@ private fun CrosshairTelemetryStrip(state: MarketDetailUiState) {
                         "Touch & hold chart for OHLCV crosshair"
                     },
                     style = SchwabQuantTheme.numericTypography.greekValue,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
                 )
                 if (v != null) {
                     Text(
                         text = "Vol ${fmtVol(v)}",
                         style = SchwabQuantTheme.numericTypography.greekValue,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
-            if (active) {
-                val indBits = buildList {
-                    state.crosshair.ema9?.let { add("E9 ${fmt2(it)}") }
-                    state.crosshair.ema21?.let { add("E21 ${fmt2(it)}") }
-                    state.crosshair.vwap?.let { add("VWAP ${fmt2(it)}") }
-                    state.crosshair.rsi?.let { add("RSI ${fmt1(it)}") }
+            if (legend.items.isNotEmpty() || (legend.isHovering && !legend.timestampLabel.isNullOrBlank())) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (legend.isHovering && !legend.timestampLabel.isNullOrBlank()) {
+                        item(key = "legend_ts") {
+                            Text(
+                                text = legend.timestampLabel,
+                                style = SchwabQuantTheme.numericTypography.badgeMono,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                    items(legend.items, key = { it.key }) { item ->
+                        Text(
+                            text = "${item.label} ${item.formattedValue}",
+                            style = SchwabQuantTheme.numericTypography.badgeMono,
+                            color = parseHexColor(item.colorHex, fallbackAccent),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
-                if (indBits.isNotEmpty()) {
-                    Text(
-                        text = indBits.joinToString(" • "),
-                        style = SchwabQuantTheme.numericTypography.badgeMono,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            } else if (!state.previewStrategyLabel.isNullOrBlank()) {
+            }
+            if (!state.previewStrategyLabel.isNullOrBlank()) {
                 Text(
                     text = "Overlay: ${state.previewStrategyLabel}",
                     style = SchwabQuantTheme.numericTypography.badgeMono,
-                    color = SchwabQuantTheme.colors.warning
+                    color = SchwabQuantTheme.colors.warning,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
     }
 }
 
-private fun fmt1(v: Double): String = String.format(Locale.US, "%.1f", v)
+private fun parseHexColor(hex: String, fallback: Color): Color =
+    runCatching { Color(android.graphics.Color.parseColor(hex)) }.getOrDefault(fallback)
+
 private fun fmt2(v: Double): String = String.format(Locale.US, "%.2f", v)
 private fun fmtVol(v: Long): String = when {
     v >= 1_000_000L -> String.format(Locale.US, "%.2fM", v / 1_000_000.0)

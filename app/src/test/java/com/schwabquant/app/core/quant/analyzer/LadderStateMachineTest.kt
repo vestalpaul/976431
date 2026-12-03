@@ -667,6 +667,68 @@ class LadderStateMachineTest {
         assertNull(settledCrashOut.extendedRun)
     }
 
+    @Test
+    fun completedBottomLadderPersistsSwingLowAvwapAndStructuralInvalidationWhileIgnoringProvisionalBar() {
+        val bars = mutableListOf<LadderBarInput>()
+        for (i in 0 until 50) {
+            val c = if (i == 49) 124.5 else 123.5 + if (i % 2 == 0) 0.5 else -0.5
+            bars.add(bar(i, c, volume = 1_000_000L))
+        }
+        val selloff = listOf(120.0, 116.0, 112.0, 108.0, 104.0, 101.0, 98.5, 97.0, 96.0, 95.0)
+        selloff.forEachIndexed { offset, c -> bars.add(bar(50 + offset, c, volume = 1_500_000L)) }
+        bars.add(bar(60, 96.0, volume = 1_200_000L))
+        bars.add(bar(61, 97.5, volume = 1_200_000L))
+
+        var first4of4 = false
+        var clearedOut: LadderAnalysisOutput? = null
+        var nextClose = 99.5
+        var nextIdx = 62
+        while (nextIdx <= 85) {
+            bars.add(bar(nextIdx, nextClose, volume = 1_300_000L))
+            val out = machine.analyze(bars)
+            nextIdx += 1
+            nextClose += 2.0
+            if (!first4of4) {
+                if (out.bottomLadder?.stepsCompleted == 4) {
+                    first4of4 = true
+                }
+            } else {
+                clearedOut = out
+                break
+            }
+        }
+
+        assertNotNull(clearedOut)
+        assertEquals(ActiveLadderType.NONE, clearedOut!!.activeLadder)
+        assertNull(clearedOut.bottomLadder)
+        assertNull(clearedOut.reminderAlert)
+
+        val swingLowAvwap = clearedOut.anchoredVwaps.firstOrNull { it.anchorType == "Swing Low" }
+        assertNotNull(swingLowAvwap, "Expected persistent Swing Low AVWAP after 4/4 Bottom Ladder graduation")
+        assertEquals(bars[59].isoDate, swingLowAvwap!!.anchorDate)
+        assertTrue(swingLowAvwap.vwapPrice.isFinite() && swingLowAvwap.vwapPrice > 0.0)
+        assertEquals(95.0, clearedOut.structuralInvalidationLow ?: 0.0, 1e-6)
+        assertEquals(bars[59].isoDate, clearedOut.structuralInvalidationDate)
+
+        // Trailing provisional intraday bar plunging below 95 must not mutate settled swing anchors or invalidation low.
+        val provisionalPlunge = LadderBarInput(
+            isoDate = dateForIndex(nextIdx),
+            open = nextClose,
+            high = nextClose,
+            low = 85.0,
+            close = 86.0,
+            volume = 2_000_000L,
+            isProvisionalIntraday = true
+        )
+        val provisionalOut = machine.analyze(bars + provisionalPlunge)
+        val provSwingLow = provisionalOut.anchoredVwaps.firstOrNull { it.anchorType == "Swing Low" }
+        assertNotNull(provSwingLow)
+        assertEquals(swingLowAvwap.anchorDate, provSwingLow!!.anchorDate)
+        assertEquals(swingLowAvwap.vwapPrice, provSwingLow.vwapPrice, 1e-9)
+        assertEquals(95.0, provisionalOut.structuralInvalidationLow ?: 0.0, 1e-6)
+        assertEquals(bars[59].isoDate, provisionalOut.structuralInvalidationDate)
+    }
+
     private fun bar(index: Int, close: Double, volume: Long = 1_000_000L): LadderBarInput {
         return LadderBarInput(
             isoDate = dateForIndex(index),

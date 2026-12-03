@@ -1,0 +1,225 @@
+package com.schwabquant.app.presentation.market.chart
+
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class ChartLegendFormatterTest {
+
+    @Test
+    fun `emitsEveryEnabledIndicatorInDeterministicOrderWithExactFormatting`() {
+        val snapshot = ChartLegendFormatter.buildLegend(
+            ChartLegendInput(
+                isHovering = false,
+                timestampLabel = "2026-12-03 10:30",
+                open = 180.125,
+                high = 182.5,
+                low = 179.75,
+                close = 181.4,
+                volume = 2_450_000L,
+                showEma9 = true,
+                ema9 = 180.1,
+                showEma21 = true,
+                ema21 = 179.234,
+                showSma50 = true,
+                sma50 = 175.0,
+                showSma200 = true,
+                sma200 = 162.875,
+                showRma = true,
+                rmaFast = 180.44,
+                rmaSlow = 178.999,
+                showVwap = true,
+                isIntradayTimeframe = true,
+                vwap = 180.95,
+                showRsi = true,
+                rsi14 = 61.34,
+                showAvwap = true,
+                avwapLevels = listOf(
+                    "Pullback Low" to 176.4,
+                    "Swing High" to 184.2,
+                    "Latest Catalyst Day" to 177.85
+                ),
+                showLevels = true,
+                wrongIfPrice = 174.5,
+                positionAvgCost = 172.25
+            )
+        )
+
+        assertFalse(snapshot.isHovering)
+        assertEquals("2026-12-03 10:30", snapshot.timestampLabel)
+        assertEquals(180.125, snapshot.open)
+        assertEquals(182.5, snapshot.high)
+        assertEquals(179.75, snapshot.low)
+        assertEquals(181.4, snapshot.close)
+        assertEquals(2_450_000L, snapshot.volume)
+
+        val expected = listOf(
+            ChartLegendItem("ema9", "EMA9", "180.10", "#38BDF8"),
+            ChartLegendItem("ema21", "EMA21", "179.23", "#F59E0B"),
+            ChartLegendItem("sma50", "SMA50", "175.00", "#A78BFA"),
+            ChartLegendItem("sma200", "SMA200", "162.88", "#EC4899"),
+            ChartLegendItem("rma9", "RMA9", "180.44", "#2DD4BF"),
+            ChartLegendItem("rma21", "RMA21", "179.00", "#FB7185"),
+            ChartLegendItem("vwap", "VWAP", "180.95", "#FBBF24"),
+            ChartLegendItem("rsi", "RSI(14)", "61.3", "#58A6FF"),
+            ChartLegendItem("avwap_0", "AVWAP Low", "176.40", "#A78BFA"),
+            ChartLegendItem("avwap_1", "AVWAP High", "184.20", "#22D3EE"),
+            ChartLegendItem("avwap_2", "AVWAP Cat", "177.85", "#F472B6"),
+            ChartLegendItem("wrong_if", "Wrong If", "174.50", "#FF5252"),
+            ChartLegendItem("avg_cost", "Avg Cost", "172.25", "#58A6FF")
+        )
+        assertEquals(expected, snapshot.items)
+    }
+
+    @Test
+    fun `suppressesVwapOnDailyTimeframeAndOmitsDisabledOrNonFiniteIndicators`() {
+        val snapshot = ChartLegendFormatter.buildLegend(
+            ChartLegendInput(
+                isHovering = false,
+                timestampLabel = "2026-12-03",
+                open = Double.NaN,
+                high = Double.POSITIVE_INFINITY,
+                low = Double.NEGATIVE_INFINITY,
+                close = 100.0,
+                volume = null,
+                showEma9 = true,
+                ema9 = Double.NaN,
+                showEma21 = false,
+                ema21 = 99.0,
+                showSma50 = true,
+                sma50 = 0.0,
+                showSma200 = true,
+                sma200 = -5.0,
+                showRma = true,
+                rmaFast = null,
+                rmaSlow = Double.POSITIVE_INFINITY,
+                showVwap = true,
+                isIntradayTimeframe = false,
+                vwap = 100.5,
+                showRsi = true,
+                rsi14 = 105.0,
+                showAvwap = true,
+                avwapLevels = listOf(
+                    "AVWAP Earnings" to 95.5,
+                    "Run Peak" to 112.25,
+                    "" to 98.0,
+                    "Custom" to Double.NaN
+                ),
+                showLevels = true,
+                wrongIfPrice = 92.0,
+                positionAvgCost = null,
+                rsiLabel = "RSI(2)",
+                wrongIfLabel = "Swing Low"
+            )
+        )
+
+        assertNull(snapshot.open)
+        assertNull(snapshot.high)
+        assertNull(snapshot.low)
+        assertEquals(100.0, snapshot.close)
+        assertNull(snapshot.volume)
+
+        val expected = listOf(
+            ChartLegendItem("avwap_0", "AVWAP Earnings", "95.50", "#A78BFA"),
+            ChartLegendItem("avwap_1", "AVWAP Peak", "112.25", "#22D3EE"),
+            ChartLegendItem("avwap_2", "AVWAP", "98.00", "#F472B6"),
+            ChartLegendItem("wrong_if", "Swing Low", "92.00", "#F59E0B")
+        )
+        assertEquals(expected, snapshot.items)
+        assertFalse(snapshot.items.any { it.key == "vwap" })
+        assertFalse(snapshot.items.any { it.key == "rsi" })
+        assertFalse(snapshot.items.any { it.key == "ema9" })
+    }
+
+    @Test
+    fun `switchesBetweenLatestBarAndHoveredCrosshairValuesCleanly`() {
+        val latest = ChartLegendFormatter.buildLegend(
+            ChartLegendInput(
+                isHovering = false,
+                timestampLabel = "2026-12-03 16:00",
+                open = 210.0,
+                high = 212.0,
+                low = 209.0,
+                close = 211.5,
+                volume = 5_000_000L,
+                showEma9 = true,
+                ema9 = 210.25,
+                showEma21 = false,
+                ema21 = null,
+                showSma50 = false,
+                sma50 = null,
+                showSma200 = false,
+                sma200 = null,
+                showRma = false,
+                rmaFast = null,
+                rmaSlow = null,
+                showVwap = true,
+                isIntradayTimeframe = true,
+                vwap = 210.8,
+                showRsi = true,
+                rsi14 = 54.0,
+                showAvwap = false,
+                avwapLevels = emptyList(),
+                showLevels = false,
+                wrongIfPrice = null,
+                positionAvgCost = null,
+                rsiLabel = "  "
+            )
+        )
+
+        val hovered = ChartLegendFormatter.buildLegend(
+            ChartLegendInput(
+                isHovering = true,
+                timestampLabel = "2026-12-03 11:15",
+                open = 207.5,
+                high = 208.75,
+                low = 207.0,
+                close = 208.25,
+                volume = 320_000L,
+                showEma9 = true,
+                ema9 = 208.1,
+                showEma21 = false,
+                ema21 = null,
+                showSma50 = false,
+                sma50 = null,
+                showSma200 = false,
+                sma200 = null,
+                showRma = false,
+                rmaFast = null,
+                rmaSlow = null,
+                showVwap = true,
+                isIntradayTimeframe = true,
+                vwap = 208.45,
+                showRsi = true,
+                rsi14 = 0.0,
+                showAvwap = false,
+                avwapLevels = emptyList(),
+                showLevels = false,
+                wrongIfPrice = null,
+                positionAvgCost = null,
+                rsiLabel = "RSI(2)"
+            )
+        )
+
+        assertFalse(latest.isHovering)
+        assertEquals("2026-12-03 16:00", latest.timestampLabel)
+        assertEquals(211.5, latest.close)
+        assertEquals("RSI(14)", latest.items.first { it.key == "rsi" }.label)
+        assertEquals("210.25", latest.items.first { it.key == "ema9" }.formattedValue)
+
+        assertTrue(hovered.isHovering)
+        assertEquals("2026-12-03 11:15", hovered.timestampLabel)
+        assertEquals(208.25, hovered.close)
+        assertEquals(320_000L, hovered.volume)
+        assertEquals(
+            listOf(
+                ChartLegendItem("ema9", "EMA9", "208.10", "#38BDF8"),
+                ChartLegendItem("vwap", "VWAP", "208.45", "#FBBF24"),
+                ChartLegendItem("rsi", "RSI(2)", "0.0", "#58A6FF")
+            ),
+            hovered.items
+        )
+    }
+}

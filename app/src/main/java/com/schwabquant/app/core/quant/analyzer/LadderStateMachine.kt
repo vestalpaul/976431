@@ -146,6 +146,9 @@ class LadderStateMachine @Inject constructor() {
         // State variables evolved chronologically over settled daily closes only.
         var lastRsi50BarIndex = -1
         var lastCompletedBottomBarIndex = -1
+        var lastCompletedPullbackLow: Double? = null
+        var lastCompletedPullbackLowDate: String? = null
+        var lastCompletedPullbackLowIndex = -1
 
         // Bottom ladder / pullback state.
         var trackingPullback = false
@@ -312,6 +315,9 @@ class LadderStateMachine @Inject constructor() {
                 if (latestBottomStepsCompleted == 4) {
                     completedHoldCloses += 1
                     if (completedHoldCloses >= 2) {
+                        lastCompletedPullbackLow = pullbackLow
+                        lastCompletedPullbackLowDate = pullbackLowDate
+                        lastCompletedPullbackLowIndex = pullbackLowIndex
                         bottomActive = false
                         trackingPullback = false
                         completedHoldCloses = 0
@@ -714,7 +720,19 @@ class LadderStateMachine @Inject constructor() {
             macdLine = macdLine
         )
 
-        // --- 7. Anchored VWAPs (settled anchors/accumulation, live spot proximity) ---
+        // --- 7. Structural Swings & Anchored VWAPs (settled anchors/accumulation, live spot proximity) ---
+        val settledAtr14 = computeSettledAtr14(settledBars)
+        val (structuralSwingLowIdx, structuralSwingHighIdx) = detectStructuralSwings(
+            settledBars = settledBars,
+            closes = closes,
+            highs = highs,
+            lows = lows,
+            rsi14 = rsi14,
+            atr14 = settledAtr14,
+            lastCompletedBottomBarIndex = lastCompletedBottomBarIndex,
+            lastCompletedPullbackLowIndex = lastCompletedPullbackLowIndex
+        )
+
         val anchoredVwaps = buildAnchoredVwaps(
             settledBars = settledBars,
             closes = closes,
@@ -723,7 +741,18 @@ class LadderStateMachine @Inject constructor() {
             activeLadder = activeLadder,
             pullbackLowIndex = pullbackLowIndex,
             runPeakIndex = topRunPeakIndex,
+            structuralSwingLowIdx = structuralSwingLowIdx,
+            structuralSwingHighIdx = structuralSwingHighIdx,
             liveSpotPrice = closes[n - 1]
+        )
+
+        val (structuralInvalidationLow, structuralInvalidationDate) = resolveStructuralInvalidation(
+            settledBars = settledBars,
+            finalBottomLadder = finalBottomLadder,
+            lastCompletedBottomBarIndex = lastCompletedBottomBarIndex,
+            lastCompletedPullbackLow = lastCompletedPullbackLow,
+            lastCompletedPullbackLowDate = lastCompletedPullbackLowDate,
+            structuralSwingLowIdx = structuralSwingLowIdx
         )
 
         // --- 8. Top Actionable Reminder Alert (strictly settled state) ---
@@ -752,7 +781,9 @@ class LadderStateMachine @Inject constructor() {
             reminderAlert = reminderAlert,
             monthlyProfile = monthlyProfile,
             rawRows = rawRows,
-            latestIndicators = rawRows.lastOrNull()
+            latestIndicators = rawRows.lastOrNull(),
+            structuralInvalidationLow = structuralInvalidationLow,
+            structuralInvalidationDate = structuralInvalidationDate
         )
     }
 
@@ -1070,6 +1101,152 @@ class LadderStateMachine @Inject constructor() {
         return byCode.values.toList()
     }
 
+    private fun computeSettledAtr14(settledBars: List<LadderBarInput>): Double {
+        val n = settledBars.size
+        if (n == 0) return 0.0
+        val trueRanges = DoubleArray(n)
+        trueRanges[0] = (settledBars[0].high - settledBars[0].low).coerceAtLeast(0.0)
+        for (i in 1 until n) {
+            val hl = settledBars[i].high - settledBars[i].low
+            val hc = abs(settledBars[i].high - settledBars[i - 1].close)
+            val lc = abs(settledBars[i].low - settledBars[i - 1].close)
+            val tr = maxOf(hl, hc, lc)
+            trueRanges[i] = if (tr.isFinite() && tr > 0.0) tr else 0.0
+        }
+        if (n < 15) {
+            var sum = 0.0
+            for (tr in trueRanges) sum += tr
+            val mean = sum / n.toDouble()
+            return if (mean.isFinite() && mean > 0.0) mean else 0.0
+        }
+        var seed = 0.0
+        for (i in 1..14) seed += trueRanges[i]
+        var atr = seed / 14.0
+        for (i in 15 until n) {
+            atr = (atr * 13.0 + trueRanges[i]) / 14.0
+        }
+        return if (atr.isFinite() && atr > 0.0) atr else 0.0
+    }
+
+    private fun detectStructuralSwings(
+        settledBars: List<LadderBarInput>,
+        closes: DoubleArray,
+        highs: DoubleArray,
+        lows: DoubleArray,
+        rsi14: Array<Double?>,
+        atr14: Double,
+        lastCompletedBottomBarIndex: Int,
+        lastCompletedPullbackLowIndex: Int
+    ): Pair<Int?, Int?> {
+        val settledCount = settledBars.size
+        if (settledCount < 10) return null to null
+
+        val lookback = minOf(settledCount, STRUCTURAL_SWING_LOOKBACK)
+        val startIdx = settledCount - lookback
+        val latestClose = closes[settledCount - 1]
+        if (!latestClose.isFinite() || latestClose <= 0.0) return null to null
+
+        var minLowIdx = startIdx
+        var minLow = lows[startIdx]
+        for (j in (startIdx + 1) until settledCount) {
+            if (lows[j] <= minLow) {
+                minLow = lows[j]
+                minLowIdx = j
+            }
+        }
+
+        val reboundDollars = latestClose - minLow
+        val reboundPct = if (minLow > 0.0) reboundDollars / minLow else 0.0
+        val lowRsiDipped = (max(0, minLowIdx - 3)..minOf(settledCount - 1, minLowIdx + 3)).any { idx ->
+            val r = rsi14[idx]
+            r != null && r <= 45.0
+        }
+        val meaningfulRebound = (atr14 > 0.0 && reboundDollars >= 2.0 * atr14) || reboundPct >= 0.03
+
+        var swingLowIdx: Int? = if (
+            minLowIdx < settledCount - 1 &&
+            reboundDollars.isFinite() &&
+            reboundDollars > 0.0 &&
+            (lowRsiDipped || meaningfulRebound)
+        ) {
+            minLowIdx
+        } else {
+            null
+        }
+
+        if (swingLowIdx == null &&
+            lastCompletedBottomBarIndex >= 0 &&
+            (settledCount - 1 - lastCompletedBottomBarIndex) <= STRUCTURAL_INVALIDATION_RECENCY_SESSIONS &&
+            lastCompletedPullbackLowIndex in settledBars.indices &&
+            latestClose > lows[lastCompletedPullbackLowIndex]
+        ) {
+            swingLowIdx = lastCompletedPullbackLowIndex
+        }
+
+        var maxHighIdx = startIdx
+        var maxHigh = highs[startIdx]
+        for (j in (startIdx + 1) until settledCount) {
+            if (highs[j] >= maxHigh) {
+                maxHigh = highs[j]
+                maxHighIdx = j
+            }
+        }
+
+        val pullbackDollars = maxHigh - latestClose
+        val pullbackPct = if (maxHigh > 0.0) pullbackDollars / maxHigh else 0.0
+        val highRsiElevated = (max(0, maxHighIdx - 3)..minOf(settledCount - 1, maxHighIdx + 3)).any { idx ->
+            val r = rsi14[idx]
+            r != null && r >= 65.0
+        }
+        val meaningfulPullback = (atr14 > 0.0 && pullbackDollars >= 2.0 * atr14) || pullbackPct >= 0.03
+
+        val swingHighIdx: Int? = if (
+            maxHighIdx < settledCount - 1 &&
+            maxHighIdx != swingLowIdx &&
+            pullbackDollars.isFinite() &&
+            pullbackDollars > 0.0 &&
+            (highRsiElevated || meaningfulPullback)
+        ) {
+            maxHighIdx
+        } else {
+            null
+        }
+
+        return swingLowIdx to swingHighIdx
+    }
+
+    private fun resolveStructuralInvalidation(
+        settledBars: List<LadderBarInput>,
+        finalBottomLadder: BottomLadderState?,
+        lastCompletedBottomBarIndex: Int,
+        lastCompletedPullbackLow: Double?,
+        lastCompletedPullbackLowDate: String?,
+        structuralSwingLowIdx: Int?
+    ): Pair<Double?, String?> {
+        if (finalBottomLadder != null && finalBottomLadder.isActive) {
+            return finalBottomLadder.wrongIfPrice.takeIf { it.isFinite() && it > 0.0 } to
+                finalBottomLadder.pullbackLowDate
+        }
+        val settledCount = settledBars.size
+        if (settledCount > 0 &&
+            lastCompletedBottomBarIndex >= 0 &&
+            (settledCount - 1 - lastCompletedBottomBarIndex) <= STRUCTURAL_INVALIDATION_RECENCY_SESSIONS &&
+            lastCompletedPullbackLow != null &&
+            lastCompletedPullbackLow.isFinite() &&
+            lastCompletedPullbackLow > 0.0
+        ) {
+            return lastCompletedPullbackLow to lastCompletedPullbackLowDate
+        }
+        if (structuralSwingLowIdx != null &&
+            structuralSwingLowIdx in settledBars.indices &&
+            (settledCount - 1 - structuralSwingLowIdx) <= STRUCTURAL_INVALIDATION_RECENCY_SESSIONS
+        ) {
+            val bar = settledBars[structuralSwingLowIdx]
+            return bar.low.takeIf { it.isFinite() && it > 0.0 } to bar.isoDate
+        }
+        return null to null
+    }
+
     private fun buildAnchoredVwaps(
         settledBars: List<LadderBarInput>,
         closes: DoubleArray,
@@ -1078,14 +1255,32 @@ class LadderStateMachine @Inject constructor() {
         activeLadder: ActiveLadderType,
         pullbackLowIndex: Int,
         runPeakIndex: Int,
+        structuralSwingLowIdx: Int?,
+        structuralSwingHighIdx: Int?,
         liveSpotPrice: Double
     ): List<AnchoredVwapPoint> {
         val result = ArrayList<AnchoredVwapPoint>(3)
+        val usedAnchorDates = HashSet<String>()
+
+        fun addAnchor(anchorIdx: Int?, anchorType: String) {
+            if (anchorIdx == null || anchorIdx !in settledBars.indices) return
+            val date = settledBars[anchorIdx].isoDate
+            if (date in usedAnchorDates) return
+            val point = computeAnchoredVwap(settledBars, anchorIdx, anchorType, liveSpotPrice) ?: return
+            usedAnchorDates.add(date)
+            result.add(point)
+        }
 
         if (activeLadder == ActiveLadderType.BOTTOM) {
-            computeAnchoredVwap(settledBars, pullbackLowIndex, "Pullback Low", liveSpotPrice)?.let(result::add)
-        } else if (activeLadder == ActiveLadderType.TOP) {
-            computeAnchoredVwap(settledBars, runPeakIndex, "Run Peak", liveSpotPrice)?.let(result::add)
+            addAnchor(pullbackLowIndex, "Pullback Low")
+        } else {
+            addAnchor(structuralSwingLowIdx, "Swing Low")
+        }
+
+        if (activeLadder == ActiveLadderType.TOP) {
+            addAnchor(runPeakIndex, "Run Peak")
+        } else {
+            addAnchor(structuralSwingHighIdx, "Swing High")
         }
 
         if (usualDailyMove > 0.0) {
@@ -1108,9 +1303,7 @@ class LadderStateMachine @Inject constructor() {
                     break
                 }
             }
-            if (catalystIdx != null) {
-                computeAnchoredVwap(settledBars, catalystIdx, "Latest Catalyst Day", liveSpotPrice)?.let(result::add)
-            }
+            addAnchor(catalystIdx, "Latest Catalyst Day")
         }
 
         return result
@@ -1418,5 +1611,7 @@ class LadderStateMachine @Inject constructor() {
         private const val TRADING_DAYS_52W = 252
         private const val SIX_MONTH_TRADING_SESSIONS = 126
         private const val CATALYST_LOOKBACK_SESSIONS = 63
+        private const val STRUCTURAL_SWING_LOOKBACK = 120
+        private const val STRUCTURAL_INVALIDATION_RECENCY_SESSIONS = 60
     }
 }

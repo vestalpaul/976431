@@ -38,9 +38,10 @@ interface SchwabMarketDataApi {
     suspend fun getPriceHistory(
         @Query("symbol") symbol: String,
         @Query("periodType") periodType: String = "year",
-        @Query("period") period: Int = 1,
+        @Query("period") period: Int? = 1,
         @Query("frequencyType") frequencyType: String = "daily",
         @Query("frequency") frequency: Int = 1,
+        @Query("startDate") startDate: Long? = null,
         @Query("endDate") endDate: Long? = null,
         @Query("needExtendedHoursData") needExtendedHoursData: Boolean? = null
     ): PriceHistoryResponseDto
