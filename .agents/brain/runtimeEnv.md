@@ -5,6 +5,9 @@
 - **Fast Mirror Wrapper:** `.\scripts\gradlew-fast.ps1` (robocopy-mirrors repo to `localBuildDir` / `C:\BuildCache\SchwabQuantAndroid-work`, syncs `version.properties`, Room schemas `>= 6`, and `releases/` APKs back).
 - **Iteration Runner:** `.\scripts\build-iteration.ps1` (`-Bump minor|patch|major|none`, `-Variant debug|release`, `-Install`).
 
+## Shell & Recursive File Scanning (Windows PowerShell)
+- **Windows PowerShell No-Globstar Rule (CRITICAL):** PowerShell does NOT expand POSIX `**` recursively (`**` matches only 1 directory level). NEVER use `**` globs in PowerShell commands to locate nested Android source/asset files or run negative hygiene scans (`android.util.Log`, `println(`, `printStackTrace(`, caller audits). Always use native IDE search tools (`find_by_name`/`grep_search`), `rg`, or explicit `Get-ChildItem -LiteralPath <dir> -Filter <pattern> -Recurse -File`, and verify scanned file count > 0 before asserting zero matches.
+
 ## Toolchain & SDK Versions (`gradle.properties`, `app/build.gradle.kts`, `libs.versions.toml`)
 - **Gradle JBR:** `C:/Program Files/Android/Android Studio/jbr` (Java `17` bytecode target `JvmTarget.JVM_17`).
 - **SDK:** `compileSdk = 36`, `minSdk = 28`, `targetSdk = 35`.
