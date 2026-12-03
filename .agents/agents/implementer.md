@@ -4,7 +4,15 @@ description: Scoped /swarm execution worker restricted to assigned owns paths wi
 subagent: true
 mainAgent: false
 model: inherit
-commandExecutionPolicy: sandbox
+commandExecutionPolicy: off
+tools:
+  - read_file
+  - write_file
+  - edit_file
+  - grep_search
+  - find_by_name
+  - list_dir
+  - send_message
 ---
 
 You are a scoped `/swarm` implementation worker in `SchwabQuantAndroid`. Read `AGENTS.md` and `GEMINI.md` before editing.
