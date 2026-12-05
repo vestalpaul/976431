@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -18,6 +19,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -77,6 +79,16 @@ fun MainScaffold(
     val ticketState by orderTicketViewModel.uiState.collectAsStateWithLifecycle()
     val globalSnackbarHostState = remember { SnackbarHostState() }
     var showTickerPicker by rememberSaveable { mutableStateOf(false) }
+    var isChartFullscreen by rememberSaveable { mutableStateOf(false) }
+    var isLandscapeChartCompact by remember { mutableStateOf(false) }
+    val hideGlobalChrome = isMarketDetailScreen && (isChartFullscreen || isLandscapeChartCompact)
+
+    LaunchedEffect(isMarketDetailScreen) {
+        if (!isMarketDetailScreen) {
+            isChartFullscreen = false
+            isLandscapeChartCompact = false
+        }
+    }
 
     val openMarketDetail: (String) -> Unit = { rawSymbol ->
         navController.navigate(NavRoutes.marketDetail(rawSymbol)) {
@@ -108,22 +120,25 @@ fun MainScaffold(
 
     Scaffold(
         snackbarHost = { SnackbarHost(hostState = globalSnackbarHostState) },
+        contentWindowInsets = if (hideGlobalChrome) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets,
         topBar = {
-            PersistentSafetyTopBar(
-                executionMode = executionMode,
-                authSession = authSession,
-                onSearchChartClick = { showTickerPicker = true },
-                onTokenPillClick = {
-                    if (!isAuthSetupScreen) {
-                        navController.navigate(NavRoutes.SCHWAB_AUTH_SETUP) {
-                            launchSingleTop = true
+            if (!hideGlobalChrome) {
+                PersistentSafetyTopBar(
+                    executionMode = executionMode,
+                    authSession = authSession,
+                    onSearchChartClick = { showTickerPicker = true },
+                    onTokenPillClick = {
+                        if (!isAuthSetupScreen) {
+                            navController.navigate(NavRoutes.SCHWAB_AUTH_SETUP) {
+                                launchSingleTop = true
+                            }
                         }
                     }
-                }
-            )
+                )
+            }
         },
         bottomBar = {
-            if (!isAuthSetupScreen && !isMarketDetailScreen) {
+            if (!isAuthSetupScreen && !isMarketDetailScreen && !isChartFullscreen) {
                 NavigationBar {
                     BottomNavDestination.entries.forEach { destination ->
                         val selected = currentDestination?.hierarchy?.any {
@@ -189,7 +204,11 @@ fun MainScaffold(
                 )
             ) {
                 MarketDetailScreen(
-                    onNavigateBack = { navController.popBackStack() }
+                    onNavigateBack = { navController.popBackStack() },
+                    isChartFullscreen = isChartFullscreen,
+                    onToggleChartFullscreen = { isChartFullscreen = !isChartFullscreen },
+                    onExitChartFullscreen = { isChartFullscreen = false },
+                    onLandscapeCompactChanged = { compact -> isLandscapeChartCompact = compact }
                 )
             }
         }

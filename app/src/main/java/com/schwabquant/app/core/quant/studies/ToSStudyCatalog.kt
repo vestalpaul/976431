@@ -251,22 +251,20 @@ object ToSStudyCatalog {
         StudyMetadata(
             type = StudyType.TTM_SQUEEZE,
             displayName = "TTM Squeeze",
-            shortName = "Squeeze",
+            shortName = "TTM Squeeze",
             category = StudyCategory.VOLATILITY_CHANNELS,
             defaultPane = StudyPane.LOWER,
             supportsPriceSource = false,
             intParams = listOf(
-                StudyIntParamSpec("bbPeriod", "BB Length", 20, 2, 100),
-                StudyIntParamSpec("kcPeriod", "KC Length", 20, 2, 100),
-                StudyIntParamSpec("momPeriod", "Momentum Length", 20, 2, 100)
+                StudyIntParamSpec("length", "Length", 20, 2, 100)
             ),
             doubleParams = listOf(
-                StudyDoubleParamSpec("bbStdDev", "BB StdDev", 2.0, 0.5, 5.0, 0.1),
+                StudyDoubleParamSpec("bbMult", "BB StdDev", 2.0, 0.5, 5.0, 0.1),
                 StudyDoubleParamSpec("kcMult", "KC Mult", 1.5, 0.5, 5.0, 0.1)
             ),
             defaultPlotStyles = listOf(
                 StudyPlotStyle("momentum", "Momentum", "#00E5FF", 2, StudyLineStyle.HISTOGRAM),
-                StudyPlotStyle("squeeze", "Squeeze Dots", "#FF5252", 3, StudyLineStyle.DOTS)
+                StudyPlotStyle("squeeze", "Squeeze Dots", "#FF3B30", 3, StudyLineStyle.DOTS)
             ),
             yAxisFormat = "price"
         ),
@@ -523,6 +521,31 @@ object ToSStudyCatalog {
 
     fun metadataFor(type: StudyType): StudyMetadata =
         metadataByType[type] ?: error("Missing catalog metadata for $type")
+
+    fun resolveIntParam(instance: StudyInstance, spec: StudyIntParamSpec): Int {
+        val raw = if (instance.type == StudyType.TTM_SQUEEZE && spec.key == "length") {
+            instance.intParams["length"]
+                ?: instance.intParams["bbPeriod"]
+                ?: instance.intParams["kcPeriod"]
+                ?: instance.intParams["momPeriod"]
+                ?: spec.defaultValue
+        } else {
+            instance.intParams[spec.key] ?: spec.defaultValue
+        }
+        return raw.coerceIn(spec.minValue, spec.maxValue)
+    }
+
+    fun resolveDoubleParam(instance: StudyInstance, spec: StudyDoubleParamSpec): Double {
+        val raw = if (instance.type == StudyType.TTM_SQUEEZE && spec.key == "bbMult") {
+            instance.doubleParams["bbMult"]
+                ?: instance.doubleParams["bbStdDev"]
+                ?: spec.defaultValue
+        } else {
+            instance.doubleParams[spec.key] ?: spec.defaultValue
+        }
+        val safe = if (raw.isFinite()) raw else spec.defaultValue
+        return safe.coerceIn(spec.minValue, spec.maxValue)
+    }
 
     fun createDefaultInstance(
         type: StudyType,

@@ -531,17 +531,14 @@ private fun StudyParameterEditorDialog(
     val intValues = remember(instance) {
         mutableStateMapOf<String, Int>().apply {
             meta.intParams.forEach { spec ->
-                put(spec.key, (instance.intParams[spec.key] ?: spec.defaultValue).coerceIn(spec.minValue, spec.maxValue))
+                put(spec.key, ToSStudyCatalog.resolveIntParam(instance, spec))
             }
         }
     }
     val doubleValues = remember(instance) {
         mutableStateMapOf<String, Double>().apply {
             meta.doubleParams.forEach { spec ->
-                put(
-                    spec.key,
-                    (instance.doubleParams[spec.key] ?: spec.defaultValue).coerceIn(spec.minValue, spec.maxValue)
-                )
+                put(spec.key, ToSStudyCatalog.resolveDoubleParam(instance, spec))
             }
         }
     }
@@ -747,10 +744,10 @@ private fun StudyCategory.displayTitle(): String = when (this) {
 private fun buildParamSummary(study: StudyInstance, meta: StudyMetadata): String {
     val parts = mutableListOf<String>()
     meta.intParams.forEach { spec ->
-        parts += (study.intParams[spec.key] ?: spec.defaultValue).toString()
+        parts += ToSStudyCatalog.resolveIntParam(study, spec).toString()
     }
     meta.doubleParams.forEach { spec ->
-        parts += String.format(Locale.US, "%.1f", study.doubleParams[spec.key] ?: spec.defaultValue)
+        parts += String.format(Locale.US, "%.1f", ToSStudyCatalog.resolveDoubleParam(study, spec))
     }
     return parts.joinToString(", ")
 }

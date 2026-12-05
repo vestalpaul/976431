@@ -34,8 +34,10 @@
   </div>
   <script>
     (function () {
+      const rootContainer = document.getElementById('root');
       const mainContainer = document.getElementById('main-chart');
       const lowerPanesContainer = document.getElementById('lower-panes');
+      const RIGHT_PRICE_SCALE_MIN_WIDTH = 68;
 
       let currentTheme = {
         backgroundColor: '#000000',
@@ -51,7 +53,12 @@
         layout: { background: { color: '#000000' }, textColor: '#8B949E', fontSize: 11 },
         grid: { vertLines: { color: '#161B22' }, horzLines: { color: '#161B22' } },
         crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-        rightPriceScale: { borderColor: '#242A33', scaleMargins: { top: 0.08, bottom: 0.20 } },
+        leftPriceScale: { visible: false },
+        rightPriceScale: {
+          borderColor: '#242A33',
+          minimumWidth: RIGHT_PRICE_SCALE_MIN_WIDTH,
+          scaleMargins: { top: 0.08, bottom: 0.20 }
+        },
         timeScale: { borderColor: '#242A33', timeVisible: true, secondsVisible: false, rightOffset: 5 }
       });
 
@@ -108,8 +115,9 @@
       let upperStudySeries = [];
       let upperStudyPriceLines = [];
       let lowerPanes = [];
-      let lastOverlayPayloadJson = null;
-      let lastStudiesPayloadJson = null;
+      let masterCandleTimes = [];
+      let lastOverlayPayload = null;
+      let lastStudiesPayload = null;
       let activeTimeZone = null;
       let activeIsIntraday = false;
       let formatterCache = {};
@@ -218,7 +226,41 @@
                     const cloud = self._clouds[c];
                     const pts = cloud.points || [];
                     if (pts.length < 2) continue;
-                    for (let i = 0; i < pts.length - 1; i++) {
+                    let startIdx = 0;
+                    let endIdx = pts.length - 1;
+                    const visRange = typeof ts.getVisibleRange === 'function' ? ts.getVisibleRange() : null;
+                    if (visRange && visRange.from !== null && visRange.from !== undefined &&
+                        visRange.to !== null && visRange.to !== undefined) {
+                      const fromT = Number(visRange.from);
+                      const toT = Number(visRange.to);
+                      if (isFinite(fromT) && isFinite(toT)) {
+                        let lo = 0, hi = pts.length - 1, firstVis = pts.length;
+                        while (lo <= hi) {
+                          const mid = (lo + hi) >> 1;
+                          if (Number(pts[mid].time) >= fromT) {
+                            firstVis = mid;
+                            hi = mid - 1;
+                          } else {
+                            lo = mid + 1;
+                          }
+                        }
+                        lo = 0; hi = pts.length - 1;
+                        let lastVis = -1;
+                        while (lo <= hi) {
+                          const mid = (lo + hi) >> 1;
+                          if (Number(pts[mid].time) <= toT) {
+                            lastVis = mid;
+                            lo = mid + 1;
+                          } else {
+                            hi = mid - 1;
+                          }
+                        }
+                        if (lastVis < firstVis) continue;
+                        startIdx = Math.max(0, firstVis - 2);
+                        endIdx = Math.min(pts.length - 1, lastVis + 2);
+                      }
+                    }
+                    for (let i = startIdx; i < endIdx; i++) {
                       const p1 = pts[i];
                       const p2 = pts[i + 1];
                       const x1 = ts.timeToCoordinate(p1.time);
@@ -483,12 +525,51 @@
         return LightweightCharts.LineStyle.Solid;
       }
 
-      function addStyledStudySeries(targetChart, spec, priceFormatOpts) {
-        const pts = (spec.points || []).map(function (pt) {
-          const row = { time: pt.time, value: pt.value };
-          if (pt.color) row.color = pt.color;
-          return row;
-        });
+      function parsePayloadArg(arg) {
+        if (arg === null || arg === undefined || arg === '') return null;
+        if (typeof arg === 'string') return JSON.parse(arg);
+        return arg;
+      }
+
+      function alignPointsToMasterTimes(points) {
+        const raw = points || [];
+        if (masterCandleTimes.length === 0) {
+          return raw.map(function (pt) {
+            const row = { time: pt.time, value: pt.value };
+            if (pt.color) row.color = pt.color;
+            return row;
+          });
+        }
+        const byTime = new Map();
+        for (let i = 0; i < raw.length; i++) {
+          const pt = raw[i];
+          if (pt && isFinite(pt.value)) {
+            byTime.set(Number(pt.time), pt);
+          }
+        }
+        const aligned = new Array(masterCandleTimes.length);
+        for (let i = 0; i < masterCandleTimes.length; i++) {
+          const t = Number(masterCandleTimes[i]);
+          const pt = byTime.get(t);
+          if (pt) {
+            const row = { time: t, value: pt.value };
+            if (pt.color) row.color = pt.color;
+            aligned[i] = row;
+          } else {
+            aligned[i] = { time: t };
+          }
+        }
+        return aligned;
+      }
+
+      function addStyledStudySeries(targetChart, spec, priceFormatOpts, alignToMaster) {
+        const pts = alignToMaster
+          ? alignPointsToMasterTimes(spec.points)
+          : (spec.points || []).map(function (pt) {
+              const row = { time: pt.time, value: pt.value };
+              if (pt.color) row.color = pt.color;
+              return row;
+            });
         if (spec.style === 'HISTOGRAM') {
           const histOpts = {
             color: spec.color,
@@ -500,6 +581,7 @@
           s.setData(pts);
           return s;
         }
+        const isDots = spec.style === 'DOTS';
         const lineOpts = {
           color: spec.color,
           lineWidth: spec.lineWidth || 2,
@@ -507,12 +589,12 @@
           priceLineVisible: false,
           lastValueVisible: false,
           crosshairMarkerVisible: false,
-          title: spec.label || ''
+          title: isDots ? '' : (spec.label || '')
         };
-        if (spec.style === 'DOTS') {
+        if (isDots) {
           lineOpts.lineVisible = false;
           lineOpts.pointMarkersVisible = true;
-          lineOpts.pointMarkersRadius = 2;
+          lineOpts.pointMarkersRadius = spec.plotKey === 'squeeze' ? 4 : 2;
         }
         if (priceFormatOpts) lineOpts.priceFormat = priceFormatOpts;
         const s = targetChart.addLineSeries(lineOpts);
@@ -520,7 +602,25 @@
         return s;
       }
 
+      function computeLowerPaneHeight(paneCount) {
+        if (!paneCount || paneCount <= 0) return 0;
+        const target = paneCount === 1 ? 110 : (paneCount === 2 ? 86 : 72);
+        const rootH = rootContainer ? rootContainer.clientHeight : 0;
+        if (rootH > 0) {
+          const maxTotalLower = Math.floor(rootH * 0.5);
+          const adaptive = Math.floor(maxTotalLower / paneCount);
+          return Math.max(44, Math.min(target, adaptive));
+        }
+        return target;
+      }
+
       function resizeCharts() {
+        if (lowerPanes.length > 0) {
+          const nextH = computeLowerPaneHeight(lowerPanes.length);
+          for (let i = 0; i < lowerPanes.length; i++) {
+            lowerPanes[i].container.style.height = nextH + 'px';
+          }
+        }
         const mw = mainContainer.clientWidth;
         const mh = mainContainer.clientHeight;
         if (mw > 0 && mh > 0) mainChart.resize(mw, mh);
@@ -560,11 +660,25 @@
         syncLogicalRangeFrom(mainChart, range);
       });
 
-      function syncLowerCrosshairs(epochSec) {
+      function syncCrosshairAcrossCharts(sourceChart, epochSec) {
         if (isSyncingCrosshair) return;
         isSyncingCrosshair = true;
+        if (sourceChart !== mainChart) {
+          try {
+            if (epochSec === null || epochSec === undefined) {
+              if (typeof mainChart.clearCrosshairPosition === 'function') {
+                mainChart.clearCrosshairPosition();
+              }
+            } else if (typeof mainChart.setCrosshairPosition === 'function') {
+              const barMeta = barLookup.get(epochSec);
+              const px = barMeta && isFinite(barMeta.close) ? barMeta.close : 0;
+              mainChart.setCrosshairPosition(px, epochSec, candleSeries);
+            }
+          } catch (e) {}
+        }
         for (let i = 0; i < lowerPanes.length; i++) {
           const p = lowerPanes[i];
+          if (p.chart === sourceChart) continue;
           try {
             if (epochSec === null || epochSec === undefined) {
               if (typeof p.chart.clearCrosshairPosition === 'function') {
@@ -572,13 +686,16 @@
               }
             } else if (p.primarySeries && typeof p.chart.setCrosshairPosition === 'function') {
               const val = p.primaryValueMap ? p.primaryValueMap.get(epochSec) : undefined;
-              if (val !== undefined && isFinite(val)) {
-                p.chart.setCrosshairPosition(val, epochSec, p.primarySeries);
-              }
+              const yVal = (val !== undefined && isFinite(val)) ? val : 0;
+              p.chart.setCrosshairPosition(yVal, epochSec, p.primarySeries);
             }
           } catch (e) {}
         }
         isSyncingCrosshair = false;
+      }
+
+      function syncLowerCrosshairs(epochSec) {
+        syncCrosshairAcrossCharts(mainChart, epochSec);
       }
 
       mainChart.subscribeCrosshairMove(function (param) {
@@ -670,7 +787,7 @@
         if (specs.length === 0) return;
 
         lowerPanesContainer.style.display = 'flex';
-        const paneHeight = specs.length === 1 ? 110 : (specs.length === 2 ? 86 : 72);
+        const paneHeight = computeLowerPaneHeight(specs.length);
         const tzOpts = buildTimeScaleLocalizationOptions();
 
         for (let idx = 0; idx < specs.length; idx++) {
@@ -696,7 +813,12 @@
             layout: { background: { color: currentTheme.backgroundColor }, textColor: currentTheme.textColor, fontSize: 10 },
             grid: { vertLines: { color: currentTheme.gridColor }, horzLines: { color: currentTheme.gridColor } },
             crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-            rightPriceScale: { borderColor: currentTheme.borderColor, scaleMargins: { top: 0.10, bottom: 0.10 } },
+            leftPriceScale: { visible: false },
+            rightPriceScale: {
+              borderColor: currentTheme.borderColor,
+              minimumWidth: RIGHT_PRICE_SCALE_MIN_WIDTH,
+              scaleMargins: { top: 0.12, bottom: 0.12 }
+            },
             localization: tzOpts.localization,
             timeScale: Object.assign({}, tzOpts.timeScale, {
               borderColor: currentTheme.borderColor,
@@ -713,7 +835,7 @@
           const specSeries = spec.series || [];
           for (let sIdx = 0; sIdx < specSeries.length; sIdx++) {
             const sSpec = specSeries[sIdx];
-            const created = addStyledStudySeries(paneChart, sSpec, priceFmt);
+            const created = addStyledStudySeries(paneChart, sSpec, priceFmt, true);
             seriesList.push(created);
             if (sIdx === 0) {
               primarySeries = created;
@@ -740,6 +862,14 @@
             chartRef.timeScale().subscribeVisibleLogicalRangeChange(function (range) {
               syncLogicalRangeFrom(chartRef, range);
             });
+            chartRef.subscribeCrosshairMove(function (param) {
+              if (isSyncingCrosshair) return;
+              if (!param || !param.time) {
+                syncCrosshairAcrossCharts(chartRef, null);
+                return;
+              }
+              syncCrosshairAcrossCharts(chartRef, Number(param.time));
+            });
           })(paneChart);
 
           lowerPanes.push({
@@ -760,18 +890,28 @@
         if (lr) {
           syncLogicalRangeFrom(mainChart, lr);
         }
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(function () {
+            resizeCharts();
+            const postLr = mainChart.timeScale().getVisibleLogicalRange();
+            if (postLr) {
+              syncLogicalRangeFrom(mainChart, postLr);
+            }
+          });
+        }
       }
 
-      window.sqApplyTheme = function (themeJsonStr) {
+      window.sqApplyTheme = function (themeArg) {
         try {
-          const t = JSON.parse(themeJsonStr);
+          const t = parsePayloadArg(themeArg);
+          if (!t) return;
           currentTheme = Object.assign({}, currentTheme, t);
           document.body.style.background = t.backgroundColor;
           const common = {
             layout: { background: { color: t.backgroundColor }, textColor: t.textColor },
             grid: { vertLines: { color: t.gridColor }, horzLines: { color: t.gridColor } },
-            rightPriceScale: { borderColor: t.borderColor },
-            timeScale: { borderColor: t.borderColor }
+            rightPriceScale: { borderColor: t.borderColor, minimumWidth: RIGHT_PRICE_SCALE_MIN_WIDTH },
+            timeScale: { borderColor: t.borderColor, rightOffset: 5 }
           };
           mainChart.applyOptions(common);
           for (let i = 0; i < lowerPanes.length; i++) {
@@ -791,11 +931,12 @@
         } catch (e) {}
       };
 
-      window.sqSetChartData = function (payloadJsonStr) {
+      window.sqSetChartData = function (payloadArg) {
         try {
-          const data = JSON.parse(payloadJsonStr) || {};
+          const data = parsePayloadArg(payloadArg) || {};
           const cArr = data.candles || [];
           const vArr = data.volume || [];
+          masterCandleTimes = cArr.map(function (b) { return Number(b.time); });
           candleSeries.setData(cArr);
           volumeSeries.setData(vArr);
 
@@ -843,8 +984,8 @@
             if (window.SchwabQuantChartBridge && window.SchwabQuantChartBridge.onCrosshairMove) {
               try { window.SchwabQuantChartBridge.onCrosshairMove(JSON.stringify({ active: false })); } catch (e) {}
             }
-            lastOverlayPayloadJson = null;
-            lastStudiesPayloadJson = null;
+            lastOverlayPayload = null;
+            lastStudiesPayload = null;
             clearAnalyzerOverlays();
             clearStudiesOverlays();
           }
@@ -860,36 +1001,32 @@
               mainChart.timeScale().fitContent();
             }
           }
-          if (cArr.length > 0 && lastStudiesPayloadJson !== null) {
-            window.sqSetStudiesPayload(lastStudiesPayloadJson);
+          if (cArr.length > 0 && lastStudiesPayload !== null) {
+            window.sqSetStudiesPayload(lastStudiesPayload);
           }
-          if (cArr.length > 0 && lastOverlayPayloadJson !== null) {
-            window.sqSetAnalyzerOverlays(lastOverlayPayloadJson);
+          if (cArr.length > 0 && lastOverlayPayload !== null) {
+            window.sqSetAnalyzerOverlays(lastOverlayPayload);
           }
           resizeCharts();
         } catch (e) {}
       };
 
-      window.sqSetStudiesPayload = function (payloadJsonStr) {
+      window.sqSetStudiesPayload = function (payloadArg) {
         try {
           clearStudiesOverlays();
-          if (!payloadJsonStr) {
-            lastStudiesPayloadJson = null;
-            return;
-          }
-          const payload = JSON.parse(payloadJsonStr);
+          const payload = parsePayloadArg(payloadArg);
           if (!payload) {
-            lastStudiesPayloadJson = null;
+            lastStudiesPayload = null;
             return;
           }
-          lastStudiesPayloadJson = payloadJsonStr;
+          lastStudiesPayload = payload;
           if (barLookup.size === 0) {
             return;
           }
 
           const uSeries = payload.upperSeries || [];
           for (let i = 0; i < uSeries.length; i++) {
-            upperStudySeries.push(addStyledStudySeries(mainChart, uSeries[i], null));
+            upperStudySeries.push(addStyledStudySeries(mainChart, uSeries[i], null, false));
           }
 
           const uClouds = payload.upperClouds || [];
@@ -940,12 +1077,13 @@
         } catch (e) {}
       };
 
-      window.sqUpdateLiveBar = function (barJsonStr) {
+      window.sqUpdateLiveBar = function (barArg) {
         try {
           if (lastCandleTime === null) {
             return;
           }
-          const update = JSON.parse(barJsonStr);
+          const update = parsePayloadArg(barArg);
+          if (!update) return;
           if (update.candle) {
             const c = update.candle;
             const t = Number(c.time);
@@ -955,6 +1093,7 @@
             candleSeries.update(c);
             if (lastCandleTime === null || t > lastCandleTime) {
               lastCandleTime = t;
+              masterCandleTimes.push(t);
             }
             const prevMeta = barLookup.get(t);
             barLookup.set(t, {
@@ -974,13 +1113,13 @@
         } catch (e) {}
       };
 
-      window.sqSetPriceLines = function (linesJsonStr) {
+      window.sqSetPriceLines = function (linesArg) {
         try {
           activePriceLines.forEach(function (pl) {
             try { candleSeries.removePriceLine(pl); } catch (e) {}
           });
           activePriceLines = [];
-          const lines = JSON.parse(linesJsonStr) || [];
+          const lines = parsePayloadArg(linesArg) || [];
           for (let i = 0; i < lines.length; i++) {
             const item = lines[i];
             const created = candleSeries.createPriceLine({
@@ -1016,7 +1155,7 @@
           for (let i = 0; i < lowerPanes.length; i++) {
             lowerPanes[i].chart.applyOptions({
               localization: tzOpts.localization,
-              timeScale: Object.assign({}, tzOpts.timeScale, { visible: false })
+              timeScale: Object.assign({}, tzOpts.timeScale, { visible: false, rightOffset: 5 })
             });
           }
         } catch (e) {}
@@ -1056,19 +1195,15 @@
         return null;
       }
 
-      window.sqSetAnalyzerOverlays = function (payloadJsonStr) {
+      window.sqSetAnalyzerOverlays = function (payloadArg) {
         try {
           clearAnalyzerOverlays();
-          if (!payloadJsonStr) {
-            lastOverlayPayloadJson = null;
-            return;
-          }
-          const payload = JSON.parse(payloadJsonStr);
+          const payload = parsePayloadArg(payloadArg);
           if (!payload) {
-            lastOverlayPayloadJson = null;
+            lastOverlayPayload = null;
             return;
           }
-          lastOverlayPayloadJson = payloadJsonStr;
+          lastOverlayPayload = payload;
 
           const zoneList = payload.zones || [];
           let minBarPx = Infinity;

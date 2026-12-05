@@ -1,5 +1,6 @@
 package com.schwabquant.app.presentation.market.chart
 
+import com.schwabquant.app.core.quant.studies.StudyPoint
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -221,5 +222,69 @@ class ChartLegendFormatterTest {
             ),
             hovered.items
         )
+    }
+
+    @Test
+    fun `formatsTtmSqueezeMomentumAndStateLabelsWithoutLegacySqueezeDotsZero`() {
+        val scenarios = listOf(
+            Triple(StudyPoint(100L, 11.314, "#00E5FF"), StudyPoint(100L, 0.0, "#FF3B30", "ON (5)"), "+11.31" to ("ON (5)" to "#FF3B30")),
+            Triple(StudyPoint(200L, 6.42, "#2563EB"), StudyPoint(200L, 0.0, "#22C55E", "FIRED ▲"), "+6.42" to ("FIRED ▲" to "#22C55E")),
+            Triple(StudyPoint(300L, -4.18, "#EF4444"), StudyPoint(300L, 0.0, "#22C55E", "FIRED ▼"), "-4.18" to ("FIRED ▼" to "#F97316")),
+            Triple(StudyPoint(400L, -1.25, "#FACC15"), StudyPoint(400L, 0.0, "#22C55E", "OFF"), "-1.25" to ("OFF" to "#6EE7B7"))
+        )
+
+        for ((momPt, sqzPt, expected) in scenarios) {
+            val (expectedMom, expectedSqz) = expected
+            val (expectedState, expectedSqzColor) = expectedSqz
+            val studyItems = ChartLegendFormatter.formatTtmSqueezeLegendItems(
+                instanceId = "sqz_1",
+                momentumPoint = momPt,
+                squeezePoint = sqzPt
+            )
+            val snapshot = ChartLegendFormatter.buildLegend(
+                ChartLegendInput(
+                    isHovering = true,
+                    timestampLabel = "2026-12-03 10:30",
+                    open = 100.0,
+                    high = 101.0,
+                    low = 99.0,
+                    close = 100.5,
+                    volume = 1_000L,
+                    showEma9 = false,
+                    ema9 = null,
+                    showEma21 = false,
+                    ema21 = null,
+                    showSma50 = false,
+                    sma50 = null,
+                    showSma200 = false,
+                    sma200 = null,
+                    showRma = false,
+                    rmaFast = null,
+                    rmaSlow = null,
+                    showVwap = false,
+                    isIntradayTimeframe = true,
+                    vwap = null,
+                    showRsi = false,
+                    rsi14 = null,
+                    showAvwap = false,
+                    avwapLevels = emptyList(),
+                    showLevels = false,
+                    wrongIfPrice = null,
+                    positionAvgCost = null,
+                    studyItems = studyItems
+                )
+            )
+            val momItem = snapshot.items.first { it.key == "study_sqz_1_momentum" }
+            val sqzItem = snapshot.items.first { it.key == "study_sqz_1_squeeze" }
+            assertEquals("Mom", momItem.label)
+            assertEquals(expectedMom, momItem.formattedValue)
+            assertEquals(momPt.colorHex, momItem.colorHex)
+
+            assertEquals("Sqz:", sqzItem.label)
+            assertEquals(expectedState, sqzItem.formattedValue)
+            assertEquals(expectedSqzColor, sqzItem.colorHex)
+            assertFalse(snapshot.items.any { it.label.contains("Squeeze Dots", ignoreCase = true) })
+            assertFalse(snapshot.items.any { it.formattedValue == "0.00" })
+        }
     }
 }

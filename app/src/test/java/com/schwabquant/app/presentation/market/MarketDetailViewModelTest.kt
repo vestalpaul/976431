@@ -57,10 +57,15 @@ import com.schwabquant.app.domain.repository.SentinelRepository
 import com.schwabquant.app.domain.usecase.AnalyzeSingleTickerStrategiesUseCase
 import com.schwabquant.app.domain.usecase.LoadStockAnalyzerSignalsUseCase
 import com.schwabquant.app.domain.usecase.MarketSessionResolver
+import com.schwabquant.app.presentation.market.chart.ChartBridgePayloadBuilder
+import com.schwabquant.app.presentation.market.chart.ChartDataPayload
+import com.schwabquant.app.presentation.market.chart.ChartStudiesBridgePayload
 import com.schwabquant.app.presentation.market.chart.CrosshairTelemetry
 import com.schwabquant.app.presentation.market.chart.JsPriceLine
 import com.schwabquant.app.presentation.market.chart.resolveEffectiveBasePriceLines
+import com.schwabquant.app.presentation.market.chart.sanitizeJsonForJsLiteral
 import com.schwabquant.app.presentation.navigation.NavRoutes
+import kotlinx.serialization.json.Json
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -2077,8 +2082,8 @@ class MarketDetailViewModelTest {
 
                 val vwapStudy = computed.first { it.type == StudyType.VWAP_BANDS }
                 val vwapSeries = vwapStudy.series.first { it.plotKey == "vwap" }.points
-                val openVwap = vwapSeries.first { it.epochSeconds == ny0930Sec }.value
-                val finalVwap = vwapSeries.first { it.epochSeconds == ny1245Sec }.value
+                val openVwap = vwapSeries.first { it.time == ny0930Sec }.value
+                val finalVwap = vwapSeries.first { it.time == ny1245Sec }.value
                 assertEquals(503.0, openVwap, 1e-6, "[$label] VWAP must reset at NY midnight before 09:30 ET")
                 assertEquals(508.5, finalVwap, 1e-6, "[$label] VWAP at 12:45 ET must average NY RTH bars only")
             }
@@ -2151,6 +2156,142 @@ class MarketDetailViewModelTest {
             assertTrue("ema21" in trendKeys, "Legacy ema21 should restore when ToS EMA is inactive")
             assertTrue("sma50" in trendKeys)
             assertTrue("rsi" in trendKeys, "Legacy rsi should restore when ToS RSI is inactive")
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `V2-5-1 40k bar 1m NVDA stress fixture slices bridge window, preserves NY VWAP warm-up, prevents double-encoding, preserves zoom, and keeps 5k daily full`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        val codec = Json { ignoreUnknownKeys = true; isLenient = true }
+        try {
+            // Build 40,000 synthetic 1m NVDA bars across multiple NY RTH sessions (390 bars/day)
+            val total1m = 40_000
+            val startDay = java.time.LocalDate.of(2026, 6, 1)
+            val bars1m = ArrayList<ChartCandle>(total1m)
+            var curDay = startDay
+            var minuteInDay = 0
+            for (i in 0 until total1m) {
+                if (minuteInDay >= 390) {
+                    minuteInDay = 0
+                    curDay = curDay.plusDays(1)
+                    while (curDay.dayOfWeek == java.time.DayOfWeek.SATURDAY || curDay.dayOfWeek == java.time.DayOfWeek.SUNDAY) {
+                        curDay = curDay.plusDays(1)
+                    }
+                }
+                val epoch = curDay.atTime(9, 30).plusMinutes(minuteInDay.toLong()).atZone(nyZone).toEpochSecond()
+                val px = 120.0 + kotlin.math.sin(i * 0.02) * 3.0 + (minuteInDay * 0.01)
+                bars1m.add(
+                    ChartCandle(
+                        epochSeconds = epoch,
+                        open = px - 0.15,
+                        high = px + 0.35,
+                        low = px - 0.35,
+                        close = px,
+                        volume = 10_000L + (i % 50) * 200L
+                    )
+                )
+                minuteInDay++
+            }
+
+            // Build 5,000 synthetic 1D bars (multi-decade daily history must NEVER be truncated)
+            val bars1d = ArrayList<ChartCandle>(5_000)
+            var dCur = java.time.LocalDate.of(2005, 1, 3)
+            for (i in 0 until 5_000) {
+                while (dCur.dayOfWeek == java.time.DayOfWeek.SATURDAY || dCur.dayOfWeek == java.time.DayOfWeek.SUNDAY) {
+                    dCur = dCur.plusDays(1)
+                }
+                val px = 15.0 + i * 0.03
+                bars1d.add(
+                    ChartCandle(
+                        epochSeconds = dCur.atTime(16, 0).atZone(nyZone).toEpochSecond(),
+                        open = px - 0.2,
+                        high = px + 0.5,
+                        low = px - 0.5,
+                        close = px,
+                        volume = 5_000_000L
+                    )
+                )
+                dCur = dCur.plusDays(1)
+            }
+
+            val harness = createHarness(
+                symbol = "NVDA",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                initialExecutionMode = ExecutionMode.SHADOW,
+                candlesFetcher = { _, tf, _ ->
+                    Result.success(if (tf == ChartTimeframe.M1) bars1m else bars1d)
+                },
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+
+            // Verify 5,000-bar 1D dataset is NOT truncated
+            val dailyJson = harness.viewModel.uiState.value.chartDataJson
+            assertNotNull(dailyJson)
+            val decodedDaily = codec.decodeFromString(ChartDataPayload.serializer(), dailyJson!!)
+            assertEquals(5_000, decodedDaily.candles.size)
+
+            // Activate Intraday Scalper (VWAP_BANDS, ORB, EMA_CLOUD, TTM_SQUEEZE, RVOL) and switch to 1m (40,000 bars)
+            harness.viewModel.selectStudySet(ToSStudyCatalog.INTRADAY_SCALPER_SET_ID)
+            harness.viewModel.selectTimeframe(ChartTimeframe.M1)
+            testScheduler.advanceUntilIdle()
+
+            val state = harness.viewModel.uiState.value
+            val chartJson = state.chartDataJson
+            val studiesJson = state.studiesPayloadJson
+            assertNotNull(chartJson)
+            assertNotNull(studiesJson)
+            requireNotNull(chartJson)
+            requireNotNull(studiesJson)
+
+            assertTrue(chartJson.length < ChartBridgePayloadBuilder.MAX_BRIDGE_PAYLOAD_CHARS)
+            assertTrue(studiesJson.length < ChartBridgePayloadBuilder.MAX_BRIDGE_PAYLOAD_CHARS)
+            assertFalse(chartJson.contains("NaN"))
+            assertFalse(chartJson.contains("Infinity"))
+            assertFalse(studiesJson.contains("NaN"))
+            assertFalse(studiesJson.contains("Infinity"))
+
+            val decoded1m = codec.decodeFromString(ChartDataPayload.serializer(), chartJson)
+            assertTrue(decoded1m.candles.size <= 2_500, "Expected <= 2500 sliced 1m bars, got ${decoded1m.candles.size}")
+            assertEquals(bars1m.last().epochSeconds, decoded1m.candles.last().time)
+
+            val decodedStudies = codec.decodeFromString(ChartStudiesBridgePayload.serializer(), studiesJson)
+            assertTrue(decodedStudies.lowerPanes.any { it.paneId == "builtin_scalp_squeeze" })
+            assertTrue(decodedStudies.lowerPanes.any { it.paneId == "builtin_scalp_rvol" })
+
+            // Verify NY-pinned VWAP_BANDS on the final session matches full-bar warm-up calculation
+            val lastSessionDate = java.time.Instant.ofEpochSecond(bars1m.last().epochSeconds)
+                .atZone(nyZone).toLocalDate()
+            val lastSessionBars = bars1m.filter {
+                java.time.Instant.ofEpochSecond(it.epochSeconds).atZone(nyZone).toLocalDate() == lastSessionDate
+            }
+            var cumPv = 0.0
+            var cumVol = 0.0
+            for (b in lastSessionBars) {
+                val tp = (b.high + b.low + b.close) / 3.0
+                cumPv += tp * b.volume
+                cumVol += b.volume
+            }
+            val expectedLastVwap = cumPv / cumVol
+            val bridgeVwap = decodedStudies.upperSeries.first { it.plotKey == "vwap" }.points.last().value
+            assertEquals(expectedLastVwap, bridgeVwap, 1e-3)
+
+            // Verify sanitizeJsonForJsLiteral does NOT double-quote JSON and only escapes U+2028/U+2029
+            val rawWithSeparators = chartJson.replaceFirst("}", ",\"note\":\"a\u2028b\u2029c\"}")
+            val safeLiteral = sanitizeJsonForJsLiteral(rawWithSeparators)
+            assertTrue(safeLiteral.startsWith("{"))
+            assertTrue(safeLiteral.endsWith("}"))
+            assertFalse(safeLiteral.startsWith("\""))
+            assertTrue(safeLiteral.contains("\\u2028"))
+            assertTrue(safeLiteral.contains("\\u2029"))
+
+            // Verify LOW-3 zoom preservation: toggling analyzer zones must NOT mutate chartDataJson
+            harness.viewModel.toggleAnalyzerZones()
+            testScheduler.advanceUntilIdle()
+            assertEquals(chartJson, harness.viewModel.uiState.value.chartDataJson)
         } finally {
             Dispatchers.setMain(mainDispatcher)
         }

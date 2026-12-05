@@ -130,7 +130,8 @@ data class StudySet(
 data class StudyPoint(
     val time: Long,
     val value: Double,
-    val colorHex: String? = null
+    val colorHex: String? = null,
+    val stateLabel: String? = null
 )
 
 @Serializable

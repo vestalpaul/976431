@@ -85,15 +85,18 @@ import com.schwabquant.app.domain.usecase.EvaluateOptimalShortCallsUseCase
 import com.schwabquant.app.domain.usecase.LoadStockAnalyzerSignalsUseCase
 import com.schwabquant.app.domain.usecase.ValidatePmccStructureUseCase
 import com.schwabquant.app.presentation.dashboard.OptimalShortCallSheetState
+import com.schwabquant.app.presentation.market.chart.ChartBridgePayloadBuilder
 import com.schwabquant.app.presentation.market.chart.ChartLegendFormatter
 import com.schwabquant.app.presentation.market.chart.ChartLegendInput
 import com.schwabquant.app.presentation.market.chart.ChartLegendItem
 import com.schwabquant.app.presentation.market.chart.ChartLegendSnapshot
 import com.schwabquant.app.presentation.market.chart.ChartOverlayToggles
+import com.schwabquant.app.presentation.market.chart.ChartThemeMapper
 import com.schwabquant.app.presentation.market.chart.CrosshairTelemetry
 import com.schwabquant.app.presentation.market.chart.JsPriceLine
 import com.schwabquant.app.presentation.market.chart.RsiPaneMode
 import com.schwabquant.app.presentation.navigation.NavRoutes
+import com.schwabquant.app.presentation.theme.AppThemeType
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -165,6 +168,9 @@ data class MarketDetailUiState(
     ),
     val analyzerChartOverlays: AnalyzerChartOverlaysPayload? = null,
     val analyzerOverlayOrigin: MarketDataOrigin = MarketDataOrigin.NONE,
+    val analyzerOverlaysJson: String? = null,
+    val chartDataJson: String? = null,
+    val studiesPayloadJson: String? = null,
     val crosshair: CrosshairTelemetry = CrosshairTelemetry(),
     val chartLegend: ChartLegendSnapshot = ChartLegendSnapshot(
         timestampLabel = null,
@@ -354,8 +360,11 @@ class MarketDetailViewModel(
     private var signalsRefreshJob: Job? = null
     private var quotePollJob: Job? = null
     private var studyComputeJob: Job? = null
+    private var bridgeSerializeJob: Job? = null
     private var newsLoadJob: Job? = null
     private var isScreenVisible = false
+    private var currentThemeType: AppThemeType = AppThemeType.OLED_NIGHT
+    private var activeBridgeMinEpochSeconds: Long? = null
     private val studySetsJsonCodec = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -363,6 +372,7 @@ class MarketDetailViewModel(
     }
 
     init {
+        observeSelectedTheme()
         observeChartTimezone()
         observeStudySets()
         observeRuntimeOverlays()
@@ -404,7 +414,9 @@ class MarketDetailViewModel(
         signalsRefreshJob?.cancel()
         signalsRefreshJob = null
         studyComputeJob?.cancel()
+        bridgeSerializeJob?.cancel()
         newsLoadJob?.cancel()
+        activeBridgeMinEpochSeconds = null
         activeChainLoadMode = null
         activeCandleLoadMode = null
         activeSignalsLoadMode = null
@@ -434,6 +446,8 @@ class MarketDetailViewModel(
                 candles = emptyList(),
                 indicators = ChartIndicatorBundle(),
                 computedStudies = emptyList(),
+                chartDataJson = null,
+                studiesPayloadJson = null,
                 latestLiveBar = null,
                 chartResetCounter = cur.chartResetCounter + 1,
                 chainBoard = null,
@@ -454,7 +468,8 @@ class MarketDetailViewModel(
                 isLoadingNews = false,
                 newsErrorMessage = null,
                 analyzerChartOverlays = null,
-                analyzerOverlayOrigin = MarketDataOrigin.NONE
+                analyzerOverlayOrigin = MarketDataOrigin.NONE,
+                analyzerOverlaysJson = null
             ).withUpdatedLegend()
         }
         activeSymbolFlow.value = clean
@@ -464,12 +479,16 @@ class MarketDetailViewModel(
 
     fun selectTimeframe(timeframe: ChartTimeframe) {
         if (_state.value.timeframe == timeframe) return
+        studyComputeJob?.cancel()
+        bridgeSerializeJob?.cancel()
+        activeBridgeMinEpochSeconds = null
         _state.update { cur ->
             val updated = cur.copy(timeframe = timeframe, crosshair = CrosshairTelemetry())
             val (overlays, origin) = rebuildAnalyzerOverlaysForState(updated)
             updated.copy(
                 analyzerChartOverlays = overlays,
-                analyzerOverlayOrigin = origin
+                analyzerOverlayOrigin = origin,
+                analyzerOverlaysJson = ChartBridgePayloadBuilder.serializeAnalyzerOverlays(overlays)
             ).withUpdatedLegend()
         }
         loadCandles(_state.value.symbol, timeframe, forceRefresh = false)
@@ -1495,7 +1514,9 @@ class MarketDetailViewModel(
         quotePollJob?.cancel()
         signalsRefreshJob?.cancel()
         studyComputeJob?.cancel()
+        bridgeSerializeJob?.cancel()
         newsLoadJob?.cancel()
+        activeBridgeMinEpochSeconds = null
     }
 
     private fun updateOverlaySubscriptionState() {
@@ -1601,6 +1622,23 @@ class MarketDetailViewModel(
         }
     }
 
+    private fun observeSelectedTheme() {
+        viewModelScope.launch {
+            preferences.selectedTheme.collect { themeType ->
+                if (currentThemeType != themeType) {
+                    currentThemeType = themeType
+                    if (_state.value.candles.isNotEmpty()) {
+                        scheduleBridgeSerialization(
+                            rebuildChartData = true,
+                            rebuildStudies = true,
+                            fitContent = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     private fun observeChartTimezone() {
         viewModelScope.launch {
             preferences.chartTimezoneId.collect { rawId ->
@@ -1683,29 +1721,76 @@ class MarketDetailViewModel(
     private fun recomputeActiveStudies() {
         val snap = _state.value
         if (snap.candles.isEmpty()) {
-            _state.update { it.copy(computedStudies = emptyList()).withUpdatedLegend() }
+            bridgeSerializeJob?.cancel()
+            activeBridgeMinEpochSeconds = null
+            _state.update {
+                it.copy(
+                    computedStudies = emptyList(),
+                    studiesPayloadJson = null
+                ).withUpdatedLegend()
+            }
             return
         }
         val targetSymbol = snap.symbol
         val targetResetCounter = snap.chartResetCounter
         val targetTimeframe = snap.timeframe
         val studiesToCompute = snap.activeStudies
+        val previousStudies = snap.computedStudies
         val candlesSnapshot = snap.candles
+        val indicatorsSnapshot = snap.indicators
+        val togglesSnapshot = snap.overlayToggles
+        val themeSnapshot = ChartThemeMapper.fromAppTheme(currentThemeType)
         val zoneId = ChartTimeframeMapper.NEW_YORK_ZONE
         val gen = tickerLoadGeneration.get()
 
         studyComputeJob?.cancel()
+        bridgeSerializeJob?.cancel()
         studyComputeJob = viewModelScope.launch {
-            val studyBars = withContext(defaultDispatcher) {
+            val result = withContext(defaultDispatcher) {
                 val bars = toStudyBarInputs(candlesSnapshot, targetTimeframe.isIntraday, zoneId)
-                toSStudyEngine.computeAll(
+                val studyBars = toSStudyEngine.computeAll(
                     bars = bars,
                     studies = studiesToCompute,
                     isIntradayTimeframe = targetTimeframe.isIntraday,
                     zoneId = zoneId
                 )
+                val prevUpperTypes = previousStudies
+                    .filter { !it.intradayOnlySkipped && it.pane == StudyPane.UPPER }
+                    .mapTo(HashSet()) { it.type }
+                val nextUpperTypes = studyBars
+                    .filter { !it.intradayOnlySkipped && it.pane == StudyPane.UPPER }
+                    .mapTo(HashSet()) { it.type }
+                val upperDedupChanged = prevUpperTypes != nextUpperTypes || snap.chartDataJson == null
+                val chartResult = if (upperDedupChanged) {
+                    ChartBridgePayloadBuilder.buildSerializedChartData(
+                        candles = candlesSnapshot,
+                        indicators = indicatorsSnapshot,
+                        toggles = togglesSnapshot,
+                        computedStudies = studyBars,
+                        timeframe = targetTimeframe,
+                        theme = themeSnapshot,
+                        fitContent = false,
+                        initialVisibleBars = ChartTimeframeMapper.initialVisibleBars(targetTimeframe)
+                    )
+                } else {
+                    null
+                }
+                val minEpoch = chartResult?.minEpochSeconds ?: activeBridgeMinEpochSeconds
+                val studiesJson = ChartBridgePayloadBuilder.buildSerializedStudies(
+                    computedStudies = studyBars,
+                    indicators = indicatorsSnapshot,
+                    rsiMode = togglesSnapshot.rsiMode,
+                    accentColor = themeSnapshot.accentColor,
+                    timeframe = targetTimeframe,
+                    minEpochSeconds = minEpoch
+                )
+                Triple(studyBars, chartResult, studiesJson)
             }
+            val (studyBars, chartResult, studiesJson) = result
             if (gen != tickerLoadGeneration.get()) return@launch
+            if (chartResult != null) {
+                activeBridgeMinEpochSeconds = chartResult.minEpochSeconds
+            }
             _state.update { latest ->
                 if (gen != tickerLoadGeneration.get() ||
                     !matchesSymbol(latest.symbol, targetSymbol) ||
@@ -1714,7 +1799,82 @@ class MarketDetailViewModel(
                 ) {
                     latest
                 } else {
-                    latest.copy(computedStudies = studyBars).withUpdatedLegend()
+                    latest.copy(
+                        computedStudies = studyBars,
+                        chartDataJson = chartResult?.json ?: latest.chartDataJson,
+                        studiesPayloadJson = studiesJson
+                    ).withUpdatedLegend()
+                }
+            }
+        }
+    }
+
+    private fun scheduleBridgeSerialization(
+        rebuildChartData: Boolean,
+        rebuildStudies: Boolean,
+        fitContent: Boolean
+    ) {
+        val snap = _state.value
+        if (snap.candles.isEmpty()) return
+        val targetSymbol = snap.symbol
+        val targetResetCounter = snap.chartResetCounter
+        val targetTimeframe = snap.timeframe
+        val candlesSnapshot = snap.candles
+        val indicatorsSnapshot = snap.indicators
+        val togglesSnapshot = snap.overlayToggles
+        val studiesSnapshot = snap.computedStudies
+        val themeSnapshot = ChartThemeMapper.fromAppTheme(currentThemeType)
+        val gen = tickerLoadGeneration.get()
+
+        bridgeSerializeJob?.cancel()
+        bridgeSerializeJob = viewModelScope.launch {
+            val serialized = withContext(defaultDispatcher) {
+                val chartRes = if (rebuildChartData) {
+                    ChartBridgePayloadBuilder.buildSerializedChartData(
+                        candles = candlesSnapshot,
+                        indicators = indicatorsSnapshot,
+                        toggles = togglesSnapshot,
+                        computedStudies = studiesSnapshot,
+                        timeframe = targetTimeframe,
+                        theme = themeSnapshot,
+                        fitContent = fitContent,
+                        initialVisibleBars = ChartTimeframeMapper.initialVisibleBars(targetTimeframe)
+                    )
+                } else {
+                    null
+                }
+                val minEpoch = chartRes?.minEpochSeconds ?: activeBridgeMinEpochSeconds
+                val studiesJson = if (rebuildStudies) {
+                    ChartBridgePayloadBuilder.buildSerializedStudies(
+                        computedStudies = studiesSnapshot,
+                        indicators = indicatorsSnapshot,
+                        rsiMode = togglesSnapshot.rsiMode,
+                        accentColor = themeSnapshot.accentColor,
+                        timeframe = targetTimeframe,
+                        minEpochSeconds = minEpoch
+                    )
+                } else {
+                    null
+                }
+                chartRes to studiesJson
+            }
+            if (gen != tickerLoadGeneration.get()) return@launch
+            val (chartRes, studiesJson) = serialized
+            if (chartRes != null) {
+                activeBridgeMinEpochSeconds = chartRes.minEpochSeconds
+            }
+            _state.update { latest ->
+                if (gen != tickerLoadGeneration.get() ||
+                    !matchesSymbol(latest.symbol, targetSymbol) ||
+                    latest.timeframe != targetTimeframe ||
+                    latest.chartResetCounter != targetResetCounter
+                ) {
+                    latest
+                } else {
+                    latest.copy(
+                        chartDataJson = chartRes?.json ?: latest.chartDataJson,
+                        studiesPayloadJson = studiesJson ?: latest.studiesPayloadJson
+                    )
                 }
             }
         }
@@ -1856,6 +2016,10 @@ class MarketDetailViewModel(
                     latestParsedChain = null
                     latestChainOrigin = MarketDataOrigin.NONE
                 }
+                if (shouldPurgeDemoChart) {
+                    bridgeSerializeJob?.cancel()
+                    activeBridgeMinEpochSeconds = null
+                }
                 if (cancelShadowChartJob) {
                     chartLoadJob?.cancel()
                     activeCandleLoadMode = null
@@ -1935,6 +2099,8 @@ class MarketDetailViewModel(
                         candles = if (shouldPurgeDemoChart) emptyList() else latest.candles,
                         indicators = if (shouldPurgeDemoChart) ChartIndicatorBundle() else latest.indicators,
                         computedStudies = if (shouldPurgeDemoChart) emptyList() else latest.computedStudies,
+                        chartDataJson = if (shouldPurgeDemoChart) null else latest.chartDataJson,
+                        studiesPayloadJson = if (shouldPurgeDemoChart) null else latest.studiesPayloadJson,
                         latestLiveBar = if (shouldPurgeDemoChart) null else latest.latestLiveBar,
                         chartResetCounter = if (shouldPurgeDemoChart) latest.chartResetCounter + 1 else latest.chartResetCounter,
                         chainBoard = if (shouldPurgeDemoChain) null else latest.chainBoard,
@@ -1949,7 +2115,8 @@ class MarketDetailViewModel(
                             latest.signalsErrorMessage
                         },
                         analyzerChartOverlays = nextOverlays,
-                        analyzerOverlayOrigin = nextOverlayOrigin
+                        analyzerOverlayOrigin = nextOverlayOrigin,
+                        analyzerOverlaysJson = ChartBridgePayloadBuilder.serializeAnalyzerOverlays(nextOverlays)
                     ).withUpdatedLegend()
                 }
                 if (willReloadLiveChart) {
@@ -2131,7 +2298,8 @@ class MarketDetailViewModel(
                             signalsReport = null,
                             signalsErrorMessage = LIVE_SIGNALS_UNAVAILABLE_MSG,
                             analyzerChartOverlays = null,
-                            analyzerOverlayOrigin = MarketDataOrigin.NONE
+                            analyzerOverlayOrigin = MarketDataOrigin.NONE,
+                            analyzerOverlaysJson = null
                         ).withUpdatedLegend()
                     } else if (report != null) {
                         val updated = latest.copy(
@@ -2146,7 +2314,8 @@ class MarketDetailViewModel(
                         )
                         updated.copy(
                             analyzerChartOverlays = overlays,
-                            analyzerOverlayOrigin = overlayOrigin
+                            analyzerOverlayOrigin = overlayOrigin,
+                            analyzerOverlaysJson = ChartBridgePayloadBuilder.serializeAnalyzerOverlays(overlays)
                         ).withUpdatedLegend()
                     } else {
                         latest.copy(
@@ -2259,18 +2428,39 @@ class MarketDetailViewModel(
                 val failClosedLiveChart = !liveOk && commitMode == ExecutionMode.LIVE
                 val finalCandles = if (failClosedLiveChart) emptyList() else candles
                 val finalIndicators = if (failClosedLiveChart) ChartIndicatorBundle() else indicators
-                val computedStudiesNow = if (finalCandles.isEmpty()) {
-                    emptyList()
+                val studyZone = ChartTimeframeMapper.NEW_YORK_ZONE
+                val activeStudiesSnap = _state.value.activeStudies
+                val togglesSnap = _state.value.overlayToggles
+                val themeSnap = ChartThemeMapper.fromAppTheme(currentThemeType)
+                val (computedStudiesNow, chartDataResult, studiesPayloadJsonNow) = if (finalCandles.isEmpty()) {
+                    Triple(emptyList<ComputedStudyOutput>(), null, null)
                 } else {
-                    val studyZone = ChartTimeframeMapper.NEW_YORK_ZONE
-                    val activeStudiesSnap = _state.value.activeStudies
                     withContext(defaultDispatcher) {
-                        toSStudyEngine.computeAll(
+                        val computed = toSStudyEngine.computeAll(
                             bars = toStudyBarInputs(finalCandles, timeframe.isIntraday, studyZone),
                             studies = activeStudiesSnap,
                             isIntradayTimeframe = timeframe.isIntraday,
                             zoneId = studyZone
                         )
+                        val chartRes = ChartBridgePayloadBuilder.buildSerializedChartData(
+                            candles = finalCandles,
+                            indicators = finalIndicators,
+                            toggles = togglesSnap,
+                            computedStudies = computed,
+                            timeframe = timeframe,
+                            theme = themeSnap,
+                            fitContent = true,
+                            initialVisibleBars = ChartTimeframeMapper.initialVisibleBars(timeframe)
+                        )
+                        val studiesJson = ChartBridgePayloadBuilder.buildSerializedStudies(
+                            computedStudies = computed,
+                            indicators = finalIndicators,
+                            rsiMode = togglesSnap.rsiMode,
+                            accentColor = themeSnap.accentColor,
+                            timeframe = timeframe,
+                            minEpochSeconds = chartRes.minEpochSeconds
+                        )
+                        Triple(computed, chartRes, studiesJson)
                     }
                 }
                 val finalChartOrigin = when {
@@ -2278,6 +2468,7 @@ class MarketDetailViewModel(
                     finalCandles.isNotEmpty() -> MarketDataOrigin.DEMO
                     else -> MarketDataOrigin.NONE
                 }
+                activeBridgeMinEpochSeconds = chartDataResult?.minEpochSeconds
                 _state.update { latest ->
                     if (loadGen != tickerLoadGeneration.get() || !matchesSymbol(latest.symbol, symbol)) {
                         latest
@@ -2294,6 +2485,8 @@ class MarketDetailViewModel(
                             candles = finalCandles,
                             indicators = finalIndicators,
                             computedStudies = computedStudiesNow,
+                            chartDataJson = chartDataResult?.json,
+                            studiesPayloadJson = studiesPayloadJsonNow,
                             chartResetCounter = latest.chartResetCounter + 1,
                             latestLiveBar = null,
                             spotPrice = nextSpot,
@@ -2616,13 +2809,32 @@ class MarketDetailViewModel(
     }
 
     private fun updateToggles(transform: ChartOverlayToggles.() -> ChartOverlayToggles) {
+        var canvasTogglesChanged = false
+        var rsiChanged = false
         _state.update { cur ->
-            val updated = cur.copy(overlayToggles = cur.overlayToggles.transform())
+            val prev = cur.overlayToggles
+            val next = prev.transform()
+            canvasTogglesChanged = prev.ema9 != next.ema9 ||
+                prev.ema21 != next.ema21 ||
+                prev.sma50 != next.sma50 ||
+                prev.sma200 != next.sma200 ||
+                prev.rma != next.rma ||
+                prev.vwap != next.vwap
+            rsiChanged = prev.rsiMode != next.rsiMode
+            val updated = cur.copy(overlayToggles = next)
             val (overlays, origin) = rebuildAnalyzerOverlaysForState(updated)
             updated.copy(
                 analyzerChartOverlays = overlays,
-                analyzerOverlayOrigin = origin
+                analyzerOverlayOrigin = origin,
+                analyzerOverlaysJson = ChartBridgePayloadBuilder.serializeAnalyzerOverlays(overlays)
             ).withUpdatedLegend()
+        }
+        if (canvasTogglesChanged || rsiChanged) {
+            scheduleBridgeSerialization(
+                rebuildChartData = canvasTogglesChanged || rsiChanged,
+                rebuildStudies = rsiChanged,
+                fitContent = false
+            )
         }
     }
 
@@ -2800,6 +3012,23 @@ class MarketDetailViewModel(
         val items = mutableListOf<ChartLegendItem>()
         for (study in computedStudies) {
             if (study.intradayOnlySkipped) continue
+            if (study.type == StudyType.TTM_SQUEEZE) {
+                val momSeries = study.series.firstOrNull { it.plotKey == "momentum" }
+                val sqzSeries = study.series.firstOrNull { it.plotKey == "squeeze" }
+                val momPt = momSeries?.let { s ->
+                    if (hovering && hoveredEpoch != null) findStudyPointAt(s.points, hoveredEpoch) else s.points.lastOrNull()
+                }
+                val sqzPt = sqzSeries?.let { s ->
+                    if (hovering && hoveredEpoch != null) findStudyPointAt(s.points, hoveredEpoch) else s.points.lastOrNull()
+                }
+                items += ChartLegendFormatter.formatTtmSqueezeLegendItems(
+                    instanceId = study.instanceId,
+                    momentumPoint = momPt,
+                    squeezePoint = sqzPt,
+                    momentumFallbackColor = momSeries?.colorHex ?: "#00E5FF"
+                )
+                continue
+            }
             val meta = ToSStudyCatalog.metadataFor(study.type)
             val singleSeries = study.series.size == 1
             for (series in study.series) {

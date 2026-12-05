@@ -159,9 +159,82 @@ class ToSStudyEngineTest {
         val squeezeDots = squeeze.series.first { it.plotKey == "squeeze" }.points
         val momPoints = squeeze.series.first { it.plotKey == "momentum" }.points
         assertTrue(squeezeDots.isNotEmpty())
-        assertEquals("#FF5252", squeezeDots.first().colorHex)
+        assertEquals("#FF3B30", squeezeDots.first().colorHex)
         assertTrue(momPoints.last().value > 0.0)
         assertEquals("#00E5FF", momPoints.last().colorHex)
+    }
+
+    @Test
+    fun `TTM Squeeze uses exact SMA TrueRange Keltner, LinReg momentum 4-colors, state labels, and legacy param compat`() {
+        // Construct length=3 dataset where SMA(TrueRange) and BB StDev produce deterministic Squeeze ON -> FIRED transition
+        // Bars 0..3: close flat around 100.0 (tiny BB stdev) while H-L range is 10.0 (large SMA(TR) = 10.0 -> Squeeze ON)
+        // Bar 4..5: explosive breakout close 112.0, 125.0 (large BB stdev > KC range -> Squeeze OFF / FIRED ▲)
+        val bars = listOf(
+            bar(60L, 100.0, 105.0, 95.0, 100.0),
+            bar(120L, 100.0, 105.0, 95.0, 100.2),
+            bar(180L, 100.2, 105.0, 95.0, 100.0),
+            bar(240L, 100.0, 105.0, 95.0, 100.1),
+            bar(300L, 129.0, 130.0, 129.0, 130.0),
+            bar(360L, 130.0, 135.0, 129.0, 134.0),
+            bar(420L, 134.0, 134.5, 130.0, 132.0),
+            bar(480L, 127.0, 127.5, 100.0, 102.0),
+            bar(540L, 102.0, 102.5, 82.0, 84.0),
+            bar(600L, 84.0, 95.0, 83.0, 94.0)
+        )
+
+        val defaultOut = engine.computeStudy(
+            bars,
+            ToSStudyCatalog.createDefaultInstance(StudyType.TTM_SQUEEZE),
+            isIntradayTimeframe = false
+        )
+        assertEquals("TTM Squeeze (20, 2.0, 1.5)", defaultOut.title)
+
+        val customInstance = ToSStudyCatalog.createDefaultInstance(StudyType.TTM_SQUEEZE).copy(
+            intParams = mapOf("length" to 3),
+            doubleParams = mapOf("bbMult" to 2.0, "kcMult" to 1.5)
+        )
+        val out = engine.computeStudy(bars, customInstance, isIntradayTimeframe = false)
+        assertEquals("TTM Squeeze (3, 2.0, 1.5)", out.title)
+
+        val momPoints = out.series.first { it.plotKey == "momentum" }.points
+        val sqzPoints = out.series.first { it.plotKey == "squeeze" }.points
+
+        // Squeeze dots start at index 2 (bar 180L): ON (1), ON (2), FIRED ▲, OFF...
+        assertEquals("#FF3B30", sqzPoints[0].colorHex)
+        assertEquals("ON (1)", sqzPoints[0].stateLabel)
+        assertEquals("#FF3B30", sqzPoints[1].colorHex)
+        assertEquals("ON (2)", sqzPoints[1].stateLabel)
+        assertEquals("#22C55E", sqzPoints[2].colorHex)
+        assertEquals("FIRED ▲", sqzPoints[2].stateLabel)
+        assertEquals("#22C55E", sqzPoints[3].colorHex)
+        assertEquals("OFF", sqzPoints[3].stateLabel)
+
+        // Hand-verify momentum at bar index 4 (300L):
+        // LinReg endpoint over 3 points (x=0,1,2) = (-1/6)*y0 + (1/3)*y1 + (5/6)*y2
+        val d2 = 100.0 - (100.0 + (100.0 + 100.2 + 100.0) / 3.0) / 2.0
+        val d3 = 100.1 - (100.0 + (100.2 + 100.0 + 100.1) / 3.0) / 2.0
+        val d4 = 130.0 - ((130.0 + 95.0) / 2.0 + (100.0 + 100.1 + 130.0) / 3.0) / 2.0
+        val expectedMomAt4 = (-1.0 / 6.0) * d2 + (1.0 / 3.0) * d3 + (5.0 / 6.0) * d4
+        val actualMomAt4 = momPoints.first { it.time == 300L }.value
+        assertEquals(expectedMomAt4, actualMomAt4, 1e-9)
+
+        // Verify all 4 classic momentum bar colors appear across rising bull, fading bull, falling bear, recovering bear
+        val colorsObserved = momPoints.mapNotNull { it.colorHex }.toSet()
+        assertTrue("#00E5FF" in colorsObserved, "Missing Rising Bull cyan in $colorsObserved")
+        assertTrue("#2563EB" in colorsObserved, "Missing Fading Bull blue in $colorsObserved")
+        assertTrue("#EF4444" in colorsObserved, "Missing Falling Bear red in $colorsObserved")
+        assertTrue("#FACC15" in colorsObserved, "Missing Recovering Bear yellow in $colorsObserved")
+
+        // Verify legacy parameter map compatibility (bbPeriod/kcPeriod/momPeriod/bbStdDev/kcMult)
+        val legacyInstance = StudyInstance(
+            instanceId = "legacy_sqz",
+            type = StudyType.TTM_SQUEEZE,
+            pane = StudyPane.LOWER,
+            intParams = mapOf("bbPeriod" to 10, "kcPeriod" to 10, "momPeriod" to 10),
+            doubleParams = mapOf("bbStdDev" to 2.5, "kcMult" to 1.2)
+        )
+        val legacyOut = engine.computeStudy(bars, legacyInstance, isIntradayTimeframe = false)
+        assertEquals("TTM Squeeze (10, 2.5, 1.2)", legacyOut.title)
     }
 
     @Test

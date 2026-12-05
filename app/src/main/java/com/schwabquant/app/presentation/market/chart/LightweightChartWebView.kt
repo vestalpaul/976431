@@ -24,8 +24,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
-import com.schwabquant.app.core.quant.analyzer.AnalyzerChartOverlaysPayload
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.ByteArrayInputStream
 
@@ -33,16 +31,14 @@ private const val APP_ASSETS_HOST = "appassets.androidplatform.net"
 private const val CHART_HOST_URL = "https://appassets.androidplatform.net/assets/charts/chart_host.html"
 private const val BRIDGE_NAME = "SchwabQuantChartBridge"
 
-private val ChartBridgeJson = Json {
-    ignoreUnknownKeys = true
-    isLenient = true
-    encodeDefaults = true
-}
-
 private val EMPTY_CHART_DATA_PAYLOAD = ChartDataPayload(
     candles = emptyList(),
     volume = emptyList(),
     fitContent = false
+)
+
+private val EMPTY_CHART_DATA_JSON = sanitizeJsonForJsLiteral(
+    ChartBridgeJson.encodeToString(ChartDataPayload.serializer(), EMPTY_CHART_DATA_PAYLOAD)
 )
 
 @Keep
@@ -77,13 +73,13 @@ class SchwabQuantChartBridge(
 @Composable
 fun LightweightChartWebView(
     themePayload: ChartThemePayload,
-    chartDataPayload: ChartDataPayload?,
+    chartDataJson: String?,
     priceLines: List<JsPriceLine>,
     liveBarUpdate: JsLiveBarUpdate?,
     chartTimezoneIanaId: String = "UTC",
     isIntradayTimeframe: Boolean = false,
-    analyzerOverlays: AnalyzerChartOverlaysPayload? = null,
-    studiesPayload: ChartStudiesBridgePayload? = null,
+    analyzerOverlaysJson: String? = null,
+    studiesPayloadJson: String? = null,
     onCrosshairTelemetry: (CrosshairTelemetry) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -206,52 +202,50 @@ fun LightweightChartWebView(
         )
     }
 
-    LaunchedEffect(isChartReady, chartDataPayload) {
+    LaunchedEffect(isChartReady, chartDataJson) {
         if (!isChartReady) return@LaunchedEffect
-        val effectivePayload = chartDataPayload ?: EMPTY_CHART_DATA_PAYLOAD
-        val json = ChartBridgeJson.encodeToString(ChartDataPayload.serializer(), effectivePayload)
-        webView.evaluateJavascript("window.sqSetChartData(${jsStringLiteral(json)});", null)
+        val safeJson = if (chartDataJson.isNullOrBlank()) {
+            EMPTY_CHART_DATA_JSON
+        } else {
+            sanitizeJsonForJsLiteral(chartDataJson)
+        }
+        webView.evaluateJavascript("window.sqSetChartData($safeJson);", null)
     }
 
-    LaunchedEffect(isChartReady, chartDataPayload, analyzerOverlays) {
+    LaunchedEffect(isChartReady, chartDataJson, analyzerOverlaysJson) {
         if (!isChartReady) return@LaunchedEffect
-        if (chartDataPayload == null || analyzerOverlays == null) {
+        if (chartDataJson.isNullOrBlank() || analyzerOverlaysJson.isNullOrBlank()) {
             webView.evaluateJavascript("window.sqSetAnalyzerOverlays(null);", null)
             return@LaunchedEffect
         }
-        val json = ChartBridgeJson.encodeToString(
-            AnalyzerChartOverlaysPayload.serializer(),
-            analyzerOverlays
+        webView.evaluateJavascript(
+            "window.sqSetAnalyzerOverlays(${sanitizeJsonForJsLiteral(analyzerOverlaysJson)});",
+            null
         )
-        webView.evaluateJavascript("window.sqSetAnalyzerOverlays(${jsStringLiteral(json)});", null)
     }
 
-    LaunchedEffect(isChartReady, chartDataPayload, studiesPayload) {
+    LaunchedEffect(isChartReady, chartDataJson, studiesPayloadJson) {
         if (!isChartReady) return@LaunchedEffect
-        if (chartDataPayload == null || studiesPayload == null) {
+        if (chartDataJson.isNullOrBlank() || studiesPayloadJson.isNullOrBlank()) {
             webView.evaluateJavascript("window.sqSetStudiesPayload(null);", null)
             return@LaunchedEffect
         }
-        val json = ChartBridgeJson.encodeToString(
-            ChartStudiesBridgePayload.serializer(),
-            studiesPayload
+        webView.evaluateJavascript(
+            "window.sqSetStudiesPayload(${sanitizeJsonForJsLiteral(studiesPayloadJson)});",
+            null
         )
-        webView.evaluateJavascript("window.sqSetStudiesPayload(${jsStringLiteral(json)});", null)
     }
 
-    LaunchedEffect(isChartReady, chartDataPayload, priceLines) {
+    LaunchedEffect(isChartReady, chartDataJson, priceLines) {
         if (!isChartReady) return@LaunchedEffect
-        val json = ChartBridgeJson.encodeToString(
-            kotlinx.serialization.builtins.ListSerializer(JsPriceLine.serializer()),
-            priceLines
-        )
-        webView.evaluateJavascript("window.sqSetPriceLines(${jsStringLiteral(json)});", null)
+        val json = ChartBridgePayloadBuilder.serializePriceLines(priceLines)
+        webView.evaluateJavascript("window.sqSetPriceLines(${sanitizeJsonForJsLiteral(json)});", null)
     }
 
     LaunchedEffect(isChartReady, liveBarUpdate) {
         if (!isChartReady || liveBarUpdate == null) return@LaunchedEffect
         val json = ChartBridgeJson.encodeToString(JsLiveBarUpdate.serializer(), liveBarUpdate)
-        webView.evaluateJavascript("window.sqUpdateLiveBar(${jsStringLiteral(json)});", null)
+        webView.evaluateJavascript("window.sqUpdateLiveBar(${sanitizeJsonForJsLiteral(json)});", null)
     }
 
     AndroidView(
@@ -259,6 +253,9 @@ fun LightweightChartWebView(
         modifier = modifier
     )
 }
+
+internal fun sanitizeJsonForJsLiteral(json: String): String =
+    json.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 private fun jsStringLiteral(rawJson: String): String =
     ChartBridgeJson.encodeToString(JsonPrimitive.serializer(), JsonPrimitive(rawJson))

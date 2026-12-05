@@ -5,6 +5,7 @@ import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -549,27 +550,33 @@ class ToSStudyEngine @Inject constructor() {
         doubleParams: Map<String, Double>,
         styleByKey: Map<String, StudyPlotStyle>
     ): ComputedStudyOutput {
-        val bbPeriod = intParams.getValue("bbPeriod")
-        val kcPeriod = intParams.getValue("kcPeriod")
-        val momPeriod = intParams.getValue("momPeriod")
-        val bbStdDev = doubleParams.getValue("bbStdDev")
+        val length = intParams.getValue("length")
+        val bbMult = doubleParams.getValue("bbMult")
         val kcMult = doubleParams.getValue("kcMult")
 
-        val bbMid = smaArray(closes, bbPeriod)
-        val bbSd = popStdDevArray(closes, bbPeriod)
-        val kcMid = emaArray(closes, kcPeriod)
-        val kcAtr = wilderAtrArray(bars, kcPeriod)
+        val basis = smaArray(closes, length)
+        val bbSd = popStdDevArray(closes, length)
+        val tr = DoubleArray(bars.size) { i ->
+            if (i == 0) {
+                bars[0].high - bars[0].low
+            } else {
+                val hl = bars[i].high - bars[i].low
+                val hc = abs(bars[i].high - bars[i - 1].close)
+                val lc = abs(bars[i].low - bars[i - 1].close)
+                max(hl, max(hc, lc))
+            }
+        }
+        val kcRange = smaArray(tr, length)
 
-        val donchianMid = midpointArray(highs, lows, momPeriod)
-        val smaClose = smaArray(closes, momPeriod)
+        val donchianMid = midpointArray(highs, lows, length)
         val delta = DoubleArray(bars.size) { i ->
-            if (donchianMid[i].isFinite() && smaClose[i].isFinite()) {
-                closes[i] - (donchianMid[i] + smaClose[i]) / 2.0
+            if (donchianMid[i].isFinite() && basis[i].isFinite()) {
+                closes[i] - (donchianMid[i] + basis[i]) / 2.0
             } else {
                 Double.NaN
             }
         }
-        val momentum = linRegEndpointArray(delta, momPeriod)
+        val momentum = linRegEndpointArray(delta, length)
 
         val momColors = arrayOfNulls<String>(bars.size)
         var prevMom = Double.NaN
@@ -579,9 +586,9 @@ class ToSStudyEngine @Inject constructor() {
                 val ref = if (prevMom.isFinite()) prevMom else 0.0
                 momColors[i] = when {
                     m >= 0.0 && m >= ref -> "#00E5FF"
-                    m >= 0.0 -> "#1E88E5"
-                    m <= ref -> "#EF5350"
-                    else -> "#FFB300"
+                    m >= 0.0 -> "#2563EB"
+                    m < 0.0 && m <= ref -> "#EF4444"
+                    else -> "#FACC15"
                 }
                 prevMom = m
             }
@@ -589,23 +596,41 @@ class ToSStudyEngine @Inject constructor() {
 
         val squeezeValues = DoubleArray(bars.size) { Double.NaN }
         val squeezeColors = arrayOfNulls<String>(bars.size)
+        val squeezeStates = arrayOfNulls<String>(bars.size)
+        var consecutiveOn = 0
+        var prevSqueezeOn = false
         for (i in bars.indices) {
-            if (bbMid[i].isFinite() && bbSd[i].isFinite() && kcMid[i].isFinite() && kcAtr[i].isFinite()) {
-                val bbUpper = bbMid[i] + bbStdDev * bbSd[i]
-                val bbLower = bbMid[i] - bbStdDev * bbSd[i]
-                val kcUpper = kcMid[i] + kcMult * kcAtr[i]
-                val kcLower = kcMid[i] - kcMult * kcAtr[i]
+            if (basis[i].isFinite() && bbSd[i].isFinite() && kcRange[i].isFinite()) {
+                val bbUpper = basis[i] + bbMult * bbSd[i]
+                val bbLower = basis[i] - bbMult * bbSd[i]
+                val kcUpper = basis[i] + kcMult * kcRange[i]
+                val kcLower = basis[i] - kcMult * kcRange[i]
                 val isSqueezeOn = bbUpper < kcUpper && bbLower > kcLower
                 squeezeValues[i] = 0.0
-                squeezeColors[i] = if (isSqueezeOn) "#FF5252" else "#26A69A"
+                squeezeColors[i] = if (isSqueezeOn) "#FF3B30" else "#22C55E"
+                squeezeStates[i] = when {
+                    isSqueezeOn -> {
+                        consecutiveOn++
+                        "ON ($consecutiveOn)"
+                    }
+                    prevSqueezeOn -> {
+                        consecutiveOn = 0
+                        if (momentum[i].isFinite() && momentum[i] < 0.0) "FIRED ▼" else "FIRED ▲"
+                    }
+                    else -> {
+                        consecutiveOn = 0
+                        "OFF"
+                    }
+                }
+                prevSqueezeOn = isSqueezeOn
             }
         }
 
         val series = listOfNotNull(
             buildSeries(bars, styleByKey.getValue("momentum"), momentum, momColors),
-            buildSeries(bars, styleByKey.getValue("squeeze"), squeezeValues, squeezeColors)
+            buildSeries(bars, styleByKey.getValue("squeeze"), squeezeValues, squeezeColors, squeezeStates)
         )
-        val guides = listOf(StudyHorizontalLine("${instance.instanceId}_zero", 0.0, "0", "#78909C"))
+        val guides = listOf(StudyHorizontalLine("${instance.instanceId}_zero", 0.0, "0.00", "#78909C88", dashed = true))
         return ComputedStudyOutput(instance.instanceId, instance.type, title, instance.pane, series = series, guideLines = guides)
     }
 
@@ -1000,15 +1025,12 @@ class ToSStudyEngine @Inject constructor() {
 
     private fun clampIntParams(instance: StudyInstance, meta: StudyMetadata): Map<String, Int> =
         meta.intParams.associate { spec ->
-            val raw = instance.intParams[spec.key] ?: spec.defaultValue
-            spec.key to raw.coerceIn(spec.minValue, spec.maxValue)
+            spec.key to ToSStudyCatalog.resolveIntParam(instance, spec)
         }
 
     private fun clampDoubleParams(instance: StudyInstance, meta: StudyMetadata): Map<String, Double> =
         meta.doubleParams.associate { spec ->
-            val raw = instance.doubleParams[spec.key] ?: spec.defaultValue
-            val safe = if (raw.isFinite()) raw else spec.defaultValue
-            spec.key to safe.coerceIn(spec.minValue, spec.maxValue)
+            spec.key to ToSStudyCatalog.resolveDoubleParam(instance, spec)
         }
 
     private fun resolvePlotStyles(instance: StudyInstance, meta: StudyMetadata): List<StudyPlotStyle> {
@@ -1021,6 +1043,12 @@ class ToSStudyEngine @Inject constructor() {
         intParams: Map<String, Int>,
         doubleParams: Map<String, Double>
     ): String {
+        if (meta.type == StudyType.TTM_SQUEEZE) {
+            val length = intParams.getValue("length")
+            val bbMult = formatParamDouble(doubleParams.getValue("bbMult"))
+            val kcMult = formatParamDouble(doubleParams.getValue("kcMult"))
+            return "TTM Squeeze ($length, $bbMult, $kcMult)"
+        }
         val parts = mutableListOf<String>()
         for (spec in meta.intParams) {
             parts.add(intParams.getValue(spec.key).toString())
@@ -1029,6 +1057,17 @@ class ToSStudyEngine @Inject constructor() {
             parts.add(doubleParams.getValue(spec.key).toString())
         }
         return if (parts.isEmpty()) meta.shortName else "${meta.shortName}(${parts.joinToString(",")})"
+    }
+
+    private fun formatParamDouble(value: Double): String {
+        val roundedTenths = (value * 10.0).roundToInt() / 10.0
+        return if (abs(value - roundedTenths) < 1e-6) {
+            String.format(Locale.US, "%.1f", value)
+        } else {
+            String.format(Locale.US, "%.2f", value).trimEnd('0').let { s ->
+                if (s.endsWith('.')) "${s}0" else s
+            }
+        }
     }
 
     private fun extractPriceSource(bars: List<StudyBarInput>, source: StudyPriceSource): DoubleArray =
@@ -1095,14 +1134,22 @@ class ToSStudyEngine @Inject constructor() {
         bars: List<StudyBarInput>,
         style: StudyPlotStyle,
         values: DoubleArray,
-        pointColors: Array<String?>? = null
+        pointColors: Array<String?>? = null,
+        pointStateLabels: Array<String?>? = null
     ): StudySeriesOutput? {
         if (!style.visible) return null
         val points = ArrayList<StudyPoint>(bars.size)
         for (i in bars.indices) {
             val v = values[i]
             if (v.isFinite()) {
-                points.add(StudyPoint(bars[i].epochSeconds, v, pointColors?.get(i)))
+                points.add(
+                    StudyPoint(
+                        time = bars[i].epochSeconds,
+                        value = v,
+                        colorHex = pointColors?.get(i),
+                        stateLabel = pointStateLabels?.get(i)
+                    )
+                )
             }
         }
         return StudySeriesOutput(

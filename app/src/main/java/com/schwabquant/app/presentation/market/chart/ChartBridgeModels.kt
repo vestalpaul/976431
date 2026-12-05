@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.schwabquant.app.core.quant.ChartCandle
 import com.schwabquant.app.core.quant.ChartIndicatorBundle
+import com.schwabquant.app.core.quant.ChartTimeframe
 import com.schwabquant.app.core.quant.IndicatorPoint
 import com.schwabquant.app.core.quant.analyzer.AnalyzerChartOverlayBuilder
 import com.schwabquant.app.core.quant.analyzer.AnalyzerChartOverlaysPayload
@@ -16,6 +17,26 @@ import com.schwabquant.app.core.quant.studies.ToSStudyCatalog
 import com.schwabquant.app.presentation.theme.AppThemeType
 import com.schwabquant.app.presentation.theme.SchwabQuantPalettes
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
+import kotlin.math.abs
+import kotlin.math.round
+
+internal val ChartBridgeJson = Json {
+    ignoreUnknownKeys = true
+    isLenient = true
+    encodeDefaults = true
+}
+
+internal fun roundBridgeDouble(value: Double): Double {
+    if (!value.isFinite()) return Double.NaN
+    val rounded = if (abs(value) >= 1_000_000_000.0) {
+        round(value)
+    } else {
+        round(value * 10_000.0) / 10_000.0
+    }
+    return if (rounded == 0.0) 0.0 else rounded
+}
 
 enum class RsiPaneMode(val label: String) {
     OFF("RSI Off"),
@@ -205,7 +226,8 @@ object ChartStudiesBridgeMapper {
         computedStudies: List<ComputedStudyOutput>,
         legacyRsiPoints: List<IndicatorPoint> = emptyList(),
         legacyRsiMode: RsiPaneMode = RsiPaneMode.OFF,
-        accentColor: String = "#58A6FF"
+        accentColor: String = "#58A6FF",
+        minEpochSeconds: Long? = null
     ): ChartStudiesBridgePayload {
         val upperSeries = mutableListOf<JsStudySeries>()
         val upperClouds = mutableListOf<JsStudyCloud>()
@@ -217,15 +239,21 @@ object ChartStudiesBridgeMapper {
             if (study.intradayOnlySkipped) continue
             if (study.pane == StudyPane.UPPER) {
                 study.series.forEach { s ->
-                    val js = s.toJsSeries(study.instanceId)
+                    val js = s.toJsSeries(study.instanceId, minEpochSeconds)
                     if (js.points.isNotEmpty()) {
                         upperSeries += js
                     }
                 }
                 study.clouds.forEach { c ->
                     val pts = c.points.mapNotNull { pt ->
-                        if (pt.upper.isFinite() && pt.lower.isFinite()) {
-                            JsStudyCloudPoint(time = pt.time, upper = pt.upper, lower = pt.lower)
+                        if ((minEpochSeconds == null || pt.time >= minEpochSeconds) &&
+                            pt.upper.isFinite() && pt.lower.isFinite()
+                        ) {
+                            JsStudyCloudPoint(
+                                time = pt.time,
+                                upper = roundBridgeDouble(pt.upper),
+                                lower = roundBridgeDouble(pt.lower)
+                            )
                         } else {
                             null
                         }
@@ -242,7 +270,7 @@ object ChartStudiesBridgeMapper {
                 study.priceLines.forEach { pl ->
                     if (pl.price.isFinite() && pl.price > 0.0) {
                         upperPriceLines += JsPriceLine(
-                            price = pl.price,
+                            price = roundBridgeDouble(pl.price),
                             color = pl.colorHex,
                             lineWidth = 1,
                             dashed = pl.dashed,
@@ -255,19 +283,19 @@ object ChartStudiesBridgeMapper {
                     volumeProfile = JsVolumeProfile(
                         bins = vp.bins.map { b ->
                             JsVolumeProfileBin(
-                                lowPrice = b.lowPrice,
-                                highPrice = b.highPrice,
-                                volume = b.volume
+                                lowPrice = roundBridgeDouble(b.lowPrice),
+                                highPrice = roundBridgeDouble(b.highPrice),
+                                volume = roundBridgeDouble(b.volume)
                             )
                         },
-                        vpocPrice = vp.vpocPrice,
-                        vahPrice = vp.vahPrice,
-                        valPrice = vp.valPrice
+                        vpocPrice = roundBridgeDouble(vp.vpocPrice),
+                        vahPrice = roundBridgeDouble(vp.vahPrice),
+                        valPrice = roundBridgeDouble(vp.valPrice)
                     )
                 }
             } else if (lowerPanes.size < MAX_LOWER_PANES) {
                 val paneSeries = study.series.mapNotNull { s ->
-                    s.toJsSeries(study.instanceId).takeIf { it.points.isNotEmpty() }
+                    s.toJsSeries(study.instanceId, minEpochSeconds).takeIf { it.points.isNotEmpty() }
                 }
                 if (paneSeries.isNotEmpty()) {
                     val meta = ToSStudyCatalog.metadataFor(study.type)
@@ -279,7 +307,7 @@ object ChartStudiesBridgeMapper {
                         guideLines = study.guideLines.mapNotNull { gl ->
                             if (gl.price.isFinite()) {
                                 JsGuideLine(
-                                    price = gl.price,
+                                    price = roundBridgeDouble(gl.price),
                                     label = gl.label,
                                     color = gl.colorHex,
                                     dashed = gl.dashed
@@ -303,28 +331,35 @@ object ChartStudiesBridgeMapper {
         ) {
             val lowLevel = if (legacyRsiMode == RsiPaneMode.RSI_2) 10.0 else 30.0
             val highLevel = if (legacyRsiMode == RsiPaneMode.RSI_2) 90.0 else 70.0
-            lowerPanes += LowerSubgraphPanePayload(
-                paneId = "legacy_rsi_${legacyRsiMode.name}",
-                title = legacyRsiMode.label,
-                yAxisFormat = "percent",
-                series = listOf(
-                    JsStudySeries(
-                        id = "legacy_rsi_line",
-                        plotKey = "rsi",
-                        label = legacyRsiMode.label,
-                        color = accentColor,
-                        lineWidth = 2,
-                        style = StudyLineStyle.SOLID.name,
-                        points = legacyRsiPoints.mapNotNull { pt ->
-                            if (pt.value.isFinite()) JsStudyPoint(time = pt.epochSeconds, value = pt.value) else null
-                        }
+            val pts = legacyRsiPoints.mapNotNull { pt ->
+                if ((minEpochSeconds == null || pt.epochSeconds >= minEpochSeconds) && pt.value.isFinite()) {
+                    JsStudyPoint(time = pt.epochSeconds, value = roundBridgeDouble(pt.value))
+                } else {
+                    null
+                }
+            }
+            if (pts.isNotEmpty()) {
+                lowerPanes += LowerSubgraphPanePayload(
+                    paneId = "legacy_rsi_${legacyRsiMode.name}",
+                    title = legacyRsiMode.label,
+                    yAxisFormat = "percent",
+                    series = listOf(
+                        JsStudySeries(
+                            id = "legacy_rsi_line",
+                            plotKey = "rsi",
+                            label = legacyRsiMode.label,
+                            color = accentColor,
+                            lineWidth = 2,
+                            style = StudyLineStyle.SOLID.name,
+                            points = pts
+                        )
+                    ),
+                    guideLines = listOf(
+                        JsGuideLine(price = highLevel, label = highLevel.toInt().toString(), color = "#FF525288", dashed = true),
+                        JsGuideLine(price = lowLevel, label = lowLevel.toInt().toString(), color = "#00E67688", dashed = true)
                     )
-                ),
-                guideLines = listOf(
-                    JsGuideLine(price = highLevel, label = highLevel.toInt().toString(), color = "#FF525288", dashed = true),
-                    JsGuideLine(price = lowLevel, label = lowLevel.toInt().toString(), color = "#00E67688", dashed = true)
                 )
-            )
+            }
         }
 
         return ChartStudiesBridgePayload(
@@ -336,7 +371,10 @@ object ChartStudiesBridgeMapper {
         )
     }
 
-    private fun StudySeriesOutput.toJsSeries(instanceId: String): JsStudySeries = JsStudySeries(
+    private fun StudySeriesOutput.toJsSeries(
+        instanceId: String,
+        minEpochSeconds: Long? = null
+    ): JsStudySeries = JsStudySeries(
         id = "${instanceId}_${plotKey}",
         plotKey = plotKey,
         label = label,
@@ -344,8 +382,8 @@ object ChartStudiesBridgeMapper {
         lineWidth = lineWidth.coerceIn(1, 4),
         style = style.name,
         points = points.mapNotNull { pt ->
-            if (pt.value.isFinite()) {
-                JsStudyPoint(time = pt.time, value = pt.value, color = pt.colorHex)
+            if ((minEpochSeconds == null || pt.time >= minEpochSeconds) && pt.value.isFinite()) {
+                JsStudyPoint(time = pt.time, value = roundBridgeDouble(pt.value), color = pt.colorHex)
             } else {
                 null
             }
@@ -388,41 +426,50 @@ object ChartThemeMapper {
         toggles: ChartOverlayToggles,
         theme: ChartThemePayload,
         fitContent: Boolean,
-        initialVisibleBars: Int? = null
+        initialVisibleBars: Int? = null,
+        minEpochSeconds: Long? = null
     ): ChartDataPayload {
         val upVol = theme.upColor + "66"
         val downVol = theme.downColor + "66"
-        val jsCandles = candles.map { bar ->
-            JsCandleBar(
-                time = bar.epochSeconds,
-                open = bar.open,
-                high = bar.high,
-                low = bar.low,
-                close = bar.close
-            )
+        val jsCandles = candles.mapNotNull { bar ->
+            if (bar.open.isFinite() && bar.high.isFinite() && bar.low.isFinite() && bar.close.isFinite()) {
+                JsCandleBar(
+                    time = bar.epochSeconds,
+                    open = roundBridgeDouble(bar.open),
+                    high = roundBridgeDouble(bar.high),
+                    low = roundBridgeDouble(bar.low),
+                    close = roundBridgeDouble(bar.close)
+                )
+            } else {
+                null
+            }
         }
-        val jsVolume = candles.map { bar ->
-            JsVolumeBar(
-                time = bar.epochSeconds,
-                value = bar.volume.toDouble(),
-                color = if (bar.close >= bar.open) upVol else downVol
-            )
+        val jsVolume = candles.mapNotNull { bar ->
+            if (bar.open.isFinite() && bar.close.isFinite()) {
+                JsVolumeBar(
+                    time = bar.epochSeconds,
+                    value = bar.volume.coerceAtLeast(0L).toDouble(),
+                    color = if (bar.close >= bar.open) upVol else downVol
+                )
+            } else {
+                null
+            }
         }
         val rsiPoints = when (toggles.rsiMode) {
             RsiPaneMode.OFF -> emptyList()
-            RsiPaneMode.RSI_14 -> indicators.rsi14.toJsPoints()
-            RsiPaneMode.RSI_2 -> indicators.rsi2.toJsPoints()
+            RsiPaneMode.RSI_14 -> indicators.rsi14.toJsPoints(minEpochSeconds)
+            RsiPaneMode.RSI_2 -> indicators.rsi2.toJsPoints(minEpochSeconds)
         }
         return ChartDataPayload(
             candles = jsCandles,
             volume = jsVolume,
-            ema9 = if (toggles.ema9) indicators.ema9.toJsPoints() else emptyList(),
-            ema21 = if (toggles.ema21) indicators.ema21.toJsPoints() else emptyList(),
-            sma50 = if (toggles.sma50) indicators.sma50.toJsPoints() else emptyList(),
-            sma200 = if (toggles.sma200) indicators.sma200.toJsPoints() else emptyList(),
-            rmaFast = if (toggles.rma) indicators.rmaFast9.toJsPoints() else emptyList(),
-            rmaSlow = if (toggles.rma) indicators.rmaSlow21.toJsPoints() else emptyList(),
-            vwap = if (toggles.vwap) indicators.sessionVwap.toJsPoints() else emptyList(),
+            ema9 = if (toggles.ema9) indicators.ema9.toJsPoints(minEpochSeconds) else emptyList(),
+            ema21 = if (toggles.ema21) indicators.ema21.toJsPoints(minEpochSeconds) else emptyList(),
+            sma50 = if (toggles.sma50) indicators.sma50.toJsPoints(minEpochSeconds) else emptyList(),
+            sma200 = if (toggles.sma200) indicators.sma200.toJsPoints(minEpochSeconds) else emptyList(),
+            rmaFast = if (toggles.rma) indicators.rmaFast9.toJsPoints(minEpochSeconds) else emptyList(),
+            rmaSlow = if (toggles.rma) indicators.rmaSlow21.toJsPoints(minEpochSeconds) else emptyList(),
+            vwap = if (toggles.vwap) indicators.sessionVwap.toJsPoints(minEpochSeconds) else emptyList(),
             rsi = rsiPoints,
             rsiMode = toggles.rsiMode.name,
             fitContent = fitContent,
@@ -438,24 +485,171 @@ object ChartThemeMapper {
         return JsLiveBarUpdate(
             candle = JsCandleBar(
                 time = candle.epochSeconds,
-                open = candle.open,
-                high = candle.high,
-                low = candle.low,
-                close = candle.close
+                open = roundBridgeDouble(candle.open),
+                high = roundBridgeDouble(candle.high),
+                low = roundBridgeDouble(candle.low),
+                close = roundBridgeDouble(candle.close)
             ),
             volume = JsVolumeBar(
                 time = candle.epochSeconds,
-                value = candle.volume.toDouble(),
+                value = candle.volume.coerceAtLeast(0L).toDouble(),
                 color = color
             )
         )
     }
 
-    private fun List<IndicatorPoint>.toJsPoints(): List<JsLinePoint> =
-        map { JsLinePoint(time = it.epochSeconds, value = it.value) }
+    private fun List<IndicatorPoint>.toJsPoints(minEpochSeconds: Long? = null): List<JsLinePoint> =
+        mapNotNull { pt ->
+            if ((minEpochSeconds == null || pt.epochSeconds >= minEpochSeconds) && pt.value.isFinite()) {
+                JsLinePoint(time = pt.epochSeconds, value = roundBridgeDouble(pt.value))
+            } else {
+                null
+            }
+        }
 
     fun Color.toHexRgb(): String =
         String.format("#%06X", 0xFFFFFF and toArgb())
+}
+
+object ChartBridgePayloadBuilder {
+
+    const val MAX_BRIDGE_PAYLOAD_CHARS = 3_000_000
+
+    data class SerializedChartDataResult(
+        val json: String,
+        val minEpochSeconds: Long?
+    )
+
+    fun maxBridgeBarsFor(timeframe: ChartTimeframe): Int? = when (timeframe) {
+        ChartTimeframe.M1 -> 2_500
+        ChartTimeframe.M5 -> 3_000
+        ChartTimeframe.M15,
+        ChartTimeframe.M30,
+        ChartTimeframe.H1 -> 3_500
+        ChartTimeframe.D1,
+        ChartTimeframe.W1,
+        ChartTimeframe.MO1 -> null
+    }
+
+    fun resolveEffectiveCanvasToggles(
+        toggles: ChartOverlayToggles,
+        computedStudies: List<ComputedStudyOutput>
+    ): ChartOverlayToggles {
+        val activeUpperTypes = computedStudies
+            .filter { !it.intradayOnlySkipped && it.pane == StudyPane.UPPER }
+            .mapTo(HashSet()) { it.type }
+        return toggles.copy(
+            ema9 = toggles.ema9 && StudyType.EMA !in activeUpperTypes,
+            ema21 = toggles.ema21 && StudyType.EMA !in activeUpperTypes,
+            sma50 = toggles.sma50 && StudyType.SMA !in activeUpperTypes,
+            sma200 = toggles.sma200 && StudyType.SMA !in activeUpperTypes,
+            rma = toggles.rma && StudyType.RMA !in activeUpperTypes,
+            vwap = toggles.vwap && StudyType.VWAP_BANDS !in activeUpperTypes
+        )
+    }
+
+    fun buildSerializedChartData(
+        candles: List<ChartCandle>,
+        indicators: ChartIndicatorBundle,
+        toggles: ChartOverlayToggles,
+        computedStudies: List<ComputedStudyOutput>,
+        timeframe: ChartTimeframe,
+        theme: ChartThemePayload,
+        fitContent: Boolean,
+        initialVisibleBars: Int?
+    ): SerializedChartDataResult {
+        val maxBars = maxBridgeBarsFor(timeframe)
+        var visibleCandles = if (maxBars != null && candles.size > maxBars) {
+            candles.takeLast(maxBars)
+        } else {
+            candles
+        }
+        val effectiveToggles = resolveEffectiveCanvasToggles(toggles, computedStudies)
+        var minEpoch = visibleCandles.firstOrNull()?.epochSeconds
+        var payload = ChartThemeMapper.buildChartPayload(
+            candles = visibleCandles,
+            indicators = indicators,
+            toggles = effectiveToggles,
+            theme = theme,
+            fitContent = fitContent,
+            initialVisibleBars = initialVisibleBars,
+            minEpochSeconds = minEpoch
+        )
+        var json = ChartBridgeJson.encodeToString(ChartDataPayload.serializer(), payload)
+        if (timeframe.isIntraday) {
+            var guard = 0
+            while (json.length > MAX_BRIDGE_PAYLOAD_CHARS && visibleCandles.size > 250 && guard < 12) {
+                val nextSize = (visibleCandles.size * 3) / 4
+                visibleCandles = visibleCandles.takeLast(nextSize.coerceAtLeast(250))
+                minEpoch = visibleCandles.firstOrNull()?.epochSeconds
+                payload = ChartThemeMapper.buildChartPayload(
+                    candles = visibleCandles,
+                    indicators = indicators,
+                    toggles = effectiveToggles,
+                    theme = theme,
+                    fitContent = fitContent,
+                    initialVisibleBars = initialVisibleBars,
+                    minEpochSeconds = minEpoch
+                )
+                json = ChartBridgeJson.encodeToString(ChartDataPayload.serializer(), payload)
+                guard++
+            }
+        }
+        return SerializedChartDataResult(json = json, minEpochSeconds = minEpoch)
+    }
+
+    fun buildSerializedStudies(
+        computedStudies: List<ComputedStudyOutput>,
+        indicators: ChartIndicatorBundle,
+        rsiMode: RsiPaneMode,
+        accentColor: String,
+        timeframe: ChartTimeframe,
+        minEpochSeconds: Long?
+    ): String {
+        val legacyRsiPts = when (rsiMode) {
+            RsiPaneMode.OFF -> emptyList()
+            RsiPaneMode.RSI_14 -> indicators.rsi14
+            RsiPaneMode.RSI_2 -> indicators.rsi2
+        }
+        var payload = ChartStudiesBridgeMapper.buildPayload(
+            computedStudies = computedStudies,
+            legacyRsiPoints = legacyRsiPts,
+            legacyRsiMode = rsiMode,
+            accentColor = accentColor,
+            minEpochSeconds = minEpochSeconds
+        )
+        var json = ChartBridgeJson.encodeToString(ChartStudiesBridgePayload.serializer(), payload)
+        if (timeframe.isIntraday) {
+            var guard = 0
+            while (json.length > MAX_BRIDGE_PAYLOAD_CHARS && guard < 12) {
+                payload = trimOldestStudyPoints(payload)
+                json = ChartBridgeJson.encodeToString(ChartStudiesBridgePayload.serializer(), payload)
+                guard++
+            }
+        }
+        return json
+    }
+
+    fun serializeAnalyzerOverlays(payload: AnalyzerChartOverlaysPayload?): String? =
+        payload?.let { ChartBridgeJson.encodeToString(AnalyzerChartOverlaysPayload.serializer(), it) }
+
+    fun serializePriceLines(lines: List<JsPriceLine>): String =
+        ChartBridgeJson.encodeToString(ListSerializer(JsPriceLine.serializer()), lines)
+
+    private fun trimOldestStudyPoints(payload: ChartStudiesBridgePayload): ChartStudiesBridgePayload =
+        payload.copy(
+            upperSeries = payload.upperSeries.map { s -> s.copy(points = trimListHead(s.points)) },
+            upperClouds = payload.upperClouds.map { c -> c.copy(points = trimListHead(c.points, minKeep = 2)) },
+            lowerPanes = payload.lowerPanes.map { pane ->
+                pane.copy(series = pane.series.map { s -> s.copy(points = trimListHead(s.points)) })
+            }
+        )
+
+    private fun <T> trimListHead(list: List<T>, minKeep: Int = 64): List<T> {
+        if (list.size <= minKeep) return list
+        val nextCount = ((list.size * 3) / 4).coerceAtLeast(minKeep)
+        return list.takeLast(nextCount)
+    }
 }
 
 fun resolveEffectiveBasePriceLines(

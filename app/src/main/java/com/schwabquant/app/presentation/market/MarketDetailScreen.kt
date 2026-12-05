@@ -1,15 +1,25 @@
 package com.schwabquant.app.presentation.market
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,6 +40,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -48,6 +59,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -74,16 +86,86 @@ import java.util.Locale
 @Composable
 fun MarketDetailScreen(
     onNavigateBack: () -> Unit,
+    isChartFullscreen: Boolean = false,
+    onToggleChartFullscreen: () -> Unit = {},
+    onExitChartFullscreen: () -> Unit = {},
+    onLandscapeCompactChanged: (Boolean) -> Unit = {},
     viewModel: MarketDetailViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
     var showTickerSearch by rememberSaveable { mutableStateOf(false) }
     var showAddSentinelDialog by rememberSaveable { mutableStateOf(false) }
     var showChartTimezoneSheet by rememberSaveable { mutableStateOf(false) }
     var showStudiesManagerSheet by rememberSaveable { mutableStateOf(false) }
     var showNewsSheet by rememberSaveable { mutableStateOf(false) }
+    var isForcedLandscape by rememberSaveable { mutableStateOf(false) }
+    var landscapeCompactDismissed by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(isLandscape) {
+        if (!isLandscape) {
+            landscapeCompactDismissed = false
+        }
+    }
+
+    val isCompactChartMode = state.activeTab == MarketDetailTab.CHART &&
+        (isChartFullscreen || (isLandscape && !landscapeCompactDismissed))
+
+    LaunchedEffect(isCompactChartMode, isLandscape) {
+        onLandscapeCompactChanged(isCompactChartMode && isLandscape)
+    }
+
+    LaunchedEffect(state.activeTab, isChartFullscreen) {
+        if (state.activeTab != MarketDetailTab.CHART && isChartFullscreen) {
+            onExitChartFullscreen()
+        }
+    }
+
+    BackHandler(enabled = isChartFullscreen || isForcedLandscape) {
+        onExitChartFullscreen()
+        if (isForcedLandscape) {
+            isForcedLandscape = false
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    DisposableEffect(activity) {
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            onExitChartFullscreen()
+            onLandscapeCompactChanged(false)
+        }
+    }
+
+    val onToggleRotate: () -> Unit = {
+        if (isForcedLandscape) {
+            isForcedLandscape = false
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            isForcedLandscape = true
+            landscapeCompactDismissed = false
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+
+    val onToggleFullscreen: () -> Unit = {
+        if (isCompactChartMode) {
+            onExitChartFullscreen()
+            if (isForcedLandscape) {
+                isForcedLandscape = false
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            } else if (isLandscape) {
+                landscapeCompactDismissed = true
+            }
+        } else {
+            landscapeCompactDismissed = false
+            onToggleChartFullscreen()
+        }
+    }
 
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
@@ -107,62 +189,78 @@ fun MarketDetailScreen(
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
+        contentWindowInsets = if (isCompactChartMode) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets
     ) { scaffoldPadding ->
-        Column(
-            modifier = Modifier
+        val rootModifier = when {
+            isCompactChartMode -> Modifier
                 .fillMaxSize()
                 .padding(scaffoldPadding)
-        ) {
-            // 1. Header Bar: Back + Ticker + Spot + Change + Vol Rank + Shortcuts
-            MarketDetailHeader(
-                state = state,
-                onBack = onNavigateBack,
-                onSearchTicker = { showTickerSearch = true },
-                onOpenNews = {
-                    showNewsSheet = true
-                    viewModel.loadNewsForCurrentSymbol(forceRefresh = false)
-                },
-                onRefresh = viewModel::refreshAll,
-                onTradeStock = viewModel::stageEquityOrder,
-                onAddSentinelStop = { showAddSentinelDialog = true }
-            )
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .displayCutoutPadding()
+            isLandscape -> Modifier
+                .fillMaxSize()
+                .padding(scaffoldPadding)
+                .displayCutoutPadding()
+            else -> Modifier
+                .fillMaxSize()
+                .padding(scaffoldPadding)
+        }
+        Column(modifier = rootModifier) {
+            if (!isCompactChartMode) {
+                // 1. Header Bar: Back + Ticker + Spot + Change + Vol Rank + Shortcuts
+                MarketDetailHeader(
+                    state = state,
+                    onBack = onNavigateBack,
+                    onSearchTicker = { showTickerSearch = true },
+                    onOpenNews = {
+                        showNewsSheet = true
+                        viewModel.loadNewsForCurrentSymbol(forceRefresh = false)
+                    },
+                    onRefresh = viewModel::refreshAll,
+                    onTradeStock = viewModel::stageEquityOrder,
+                    onAddSentinelStop = { showAddSentinelDialog = true }
+                )
 
-            // 2. 4-Tab Segmented Switcher
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp)
-            ) {
-                MarketDetailTab.entries.forEachIndexed { idx, tab ->
-                    SegmentedButton(
-                        selected = state.activeTab == tab,
-                        onClick = { viewModel.selectTab(tab) },
-                        shape = SegmentedButtonDefaults.itemShape(
-                            index = idx,
-                            count = MarketDetailTab.entries.size
-                        ),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                        icon = {},
-                        label = {
-                            Text(
-                                text = tab.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    )
+                // 2. 4-Tab Segmented Switcher
+                SingleChoiceSegmentedButtonRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    MarketDetailTab.entries.forEachIndexed { idx, tab ->
+                        SegmentedButton(
+                            selected = state.activeTab == tab,
+                            onClick = { viewModel.selectTab(tab) },
+                            shape = SegmentedButtonDefaults.itemShape(
+                                index = idx,
+                                count = MarketDetailTab.entries.size
+                            ),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                            icon = {},
+                            label = {
+                                Text(
+                                    text = tab.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        )
+                    }
                 }
-            }
 
-            HorizontalDivider(color = SchwabQuantTheme.colors.borderSubtle)
+                HorizontalDivider(color = SchwabQuantTheme.colors.borderSubtle)
+            }
 
             // 3. Active Tab Content
             when (state.activeTab) {
                 MarketDetailTab.CHART -> ChartTabContent(
                     state = state,
+                    isCompactMode = isCompactChartMode,
+                    isLandscape = isLandscape || isForcedLandscape,
                     onSelectTimeframe = viewModel::selectTimeframe,
                     onToggleEma9 = viewModel::toggleEma9,
                     onToggleEma21 = viewModel::toggleEma21,
@@ -176,6 +274,8 @@ fun MarketDetailScreen(
                     onToggleAnalyzerLevels = viewModel::toggleAnalyzerLevels,
                     onOpenTimezonePicker = { showChartTimezoneSheet = true },
                     onOpenStudiesManager = { showStudiesManagerSheet = true },
+                    onToggleFullscreen = onToggleFullscreen,
+                    onToggleRotate = onToggleRotate,
                     onClearStrategyOverlay = viewModel::clearStrategyOverlay,
                     onCrosshairTelemetry = viewModel::updateCrosshair,
                     modifier = Modifier.weight(1f)
@@ -522,6 +622,12 @@ private fun QuickSentinelRuleDialog(
             }
         }
     )
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 private fun fmt0(v: Double): String = String.format(Locale.US, "%.0f", v)

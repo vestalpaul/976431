@@ -1,5 +1,6 @@
 package com.schwabquant.app.presentation.market.chart
 
+import com.schwabquant.app.core.quant.studies.StudyPoint
 import java.util.Locale
 
 object ChartLegendFormatter {
@@ -80,6 +81,48 @@ object ChartLegendFormatter {
             volume = input.volume,
             items = items
         )
+    }
+
+    fun formatTtmSqueezeLegendItems(
+        instanceId: String,
+        momentumPoint: StudyPoint?,
+        squeezePoint: StudyPoint?,
+        momentumFallbackColor: String = "#00E5FF"
+    ): List<ChartLegendItem> {
+        val out = mutableListOf<ChartLegendItem>()
+        if (momentumPoint != null && momentumPoint.value.isFinite()) {
+            val normalized = if (momentumPoint.value == 0.0) 0.0 else momentumPoint.value
+            val sign = if (normalized >= 0.0) "+" else ""
+            out += ChartLegendItem(
+                key = "study_${instanceId}_momentum",
+                label = "Mom",
+                formattedValue = String.format(Locale.US, "%s%.2f", sign, normalized),
+                colorHex = momentumPoint.colorHex ?: momentumFallbackColor
+            )
+        }
+        if (squeezePoint != null) {
+            val stateText = squeezePoint.stateLabel?.takeIf { it.isNotBlank() }
+                ?: if (squeezePoint.colorHex.equals("#FF3B30", ignoreCase = true) ||
+                    squeezePoint.colorHex.equals("#FF5252", ignoreCase = true)
+                ) {
+                    "ON"
+                } else {
+                    "OFF"
+                }
+            val colorHex = when {
+                stateText.startsWith("ON") -> "#FF3B30"
+                stateText == "FIRED ▲" -> "#22C55E"
+                stateText == "FIRED ▼" -> "#F97316"
+                else -> "#6EE7B7"
+            }
+            out += ChartLegendItem(
+                key = "study_${instanceId}_squeeze",
+                label = "Sqz:",
+                formattedValue = stateText,
+                colorHex = colorHex
+            )
+        }
+        return out
     }
 
     private fun addPriceItem(
