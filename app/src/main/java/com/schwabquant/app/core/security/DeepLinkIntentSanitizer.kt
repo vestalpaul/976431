@@ -9,6 +9,8 @@ import com.schwabquant.app.domain.model.OrderLeg
 import com.schwabquant.app.domain.model.OrderSide
 import com.schwabquant.app.domain.model.OrderStrategyCategory
 import com.schwabquant.app.domain.model.OrderType
+import com.schwabquant.app.domain.model.SentinelRule
+import com.schwabquant.app.domain.model.SentinelRuleStatus
 import com.schwabquant.app.domain.model.TradingSession
 import com.schwabquant.app.domain.usecase.OvernightAlertBuilder
 import com.schwabquant.app.presentation.navigation.NavRoutes
@@ -75,7 +77,8 @@ data class RawStageOrderIntentData(
     val limitPrice: String?,
     val sourceLabel: String?,
     val replacePriorOrderId: String?,
-    val isEscalatedReprice: Boolean
+    val isEscalatedReprice: Boolean,
+    val sentinelRuleId: Long? = null
 )
 
 sealed interface DeepLinkStageResult {
@@ -107,6 +110,11 @@ object DeepLinkIntentSanitizer {
     fun sanitizeNavDestination(rawRoute: String?): String? {
         val trimmed = rawRoute?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         return trimmed.takeIf { it in NavRoutes.VALID_ROUTES }
+    }
+
+    fun isValidEquitySymbol(raw: String?): Boolean {
+        val clean = SchwabSymbolNormalizer.toDisplaySymbol(raw.orEmpty())
+        return clean.isNotBlank() && !clean.contains("..") && EQUITY_SYMBOL_REGEX.matches(clean)
     }
 
     fun parseStrictPositiveDecimal(raw: String?): BigDecimal? {
@@ -179,6 +187,10 @@ object DeepLinkIntentSanitizer {
             }
         }
 
+        if (raw.sentinelRuleId != null && raw.sentinelRuleId <= 0L) {
+            return DeepLinkStageResult.Rejected("Invalid sentinelRuleId ${raw.sentinelRuleId}.")
+        }
+
         val cleanSourceLabel = raw.sourceLabel?.trim()?.take(120)?.takeIf { it.isNotEmpty() }
             ?: "Sentinel Staged Order ($symbol)"
         val unitDouble = limitPrice?.toDouble()
@@ -207,8 +219,57 @@ object DeepLinkIntentSanitizer {
             sourceLabel = cleanSourceLabel,
             simulateImmediateMidFill = false,
             replacePriorOrderId = sanitizedReplaceId,
-            isEscalatedReprice = raw.isEscalatedReprice
+            isEscalatedReprice = raw.isEscalatedReprice,
+            sentinelRuleId = raw.sentinelRuleId
         )
+        return DeepLinkStageResult.ValidDraft(draft)
+    }
+
+    fun reconcileEscalatedRepriceDraft(
+        draft: OrderDraft,
+        latestRule: SentinelRule?,
+        activeMode: ExecutionMode
+    ): DeepLinkStageResult {
+        if (!draft.isEscalatedReprice || draft.sentinelRuleId == null) {
+            return DeepLinkStageResult.ValidDraft(draft)
+        }
+        if (latestRule == null) {
+            return DeepLinkStageResult.Rejected(
+                "Escalated Sentinel rule #${draft.sentinelRuleId} no longer exists or was cancelled."
+            )
+        }
+        if (latestRule.executionMode != activeMode) {
+            return DeepLinkStageResult.ModeMismatch(
+                expectedMode = latestRule.executionMode,
+                activeMode = activeMode,
+                message = "Blocked ${latestRule.executionMode.name} escalated rule in ${activeMode.name} Mode — switch modes first."
+            )
+        }
+        if (latestRule.status != SentinelRuleStatus.UNFILLED_ESCALATED) {
+            return DeepLinkStageResult.Rejected(
+                "Cannot stage re-price for ${latestRule.symbol} rule #${latestRule.id}: current status is ${latestRule.status.label}."
+            )
+        }
+        val latestOrderId = OvernightAlertBuilder.sanitizeTrackableOrderId(latestRule.lastSubmittedOrderId)
+        if (latestOrderId != null) {
+            val isShadowPrior = latestOrderId.startsWith("SHADOW-", ignoreCase = true)
+            if ((activeMode == ExecutionMode.LIVE && isShadowPrior) ||
+                (activeMode == ExecutionMode.SHADOW && !isShadowPrior)
+            ) {
+                return DeepLinkStageResult.Rejected("Cross-domain prior order ID rejected.")
+            }
+            val updatedLabel = if (latestOrderId != draft.replacePriorOrderId) {
+                "Re-Price Escalated Exit (${draft.underlyingSymbol} #$latestOrderId)"
+            } else {
+                draft.sourceLabel
+            }
+            return DeepLinkStageResult.ValidDraft(
+                draft.copy(
+                    replacePriorOrderId = latestOrderId,
+                    sourceLabel = updatedLabel
+                )
+            )
+        }
         return DeepLinkStageResult.ValidDraft(draft)
     }
 }

@@ -523,4 +523,61 @@ class SentinelForegroundServiceTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `HIGH-1 executeGuardedShutdownStop defers disconnect and teardown until activeExecutionCount drains or timeout expires`() = runBlocking {
+        val mockStreamer = mockk<SchwabStreamerClient>(relaxed = true) {
+            every { currentConnectionGeneration() } returns 7L
+            every { currentOwnerEpoch() } returns 3L
+            coEvery { disconnectGracefully(any(), any()) } returns Unit
+        }
+        val lock = Any()
+        val sessionId = AtomicLong(1L)
+        val activeExecutions = MutableStateFlow(1)
+        var teardownRan = false
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val stopJob = scope.launch {
+                SentinelForegroundService.executeGuardedShutdownStop(
+                    sessionLock = lock,
+                    serviceSessionId = sessionId,
+                    expectedSessionId = 1L,
+                    streamerClient = mockStreamer,
+                    activeExecutionCount = activeExecutions,
+                    drainTimeoutMs = 2_000L
+                ) {
+                    teardownRan = true
+                }
+            }
+
+            // While activeExecutionCount > 0, teardown & disconnect MUST NOT run yet
+            kotlinx.coroutines.delay(80L)
+            assertFalse(teardownRan)
+            coVerify(exactly = 0) { mockStreamer.disconnectGracefully(any(), any()) }
+
+            // Once in-flight execution finishes (count -> 0), shutdown drains immediately
+            activeExecutions.value = 0
+            stopJob.join()
+            assertTrue(teardownRan)
+            coVerify(exactly = 1) { mockStreamer.disconnectGracefully(7L, 3L) }
+
+            // Bounded timeout also prevents permanent hang if an execution stalls
+            val stuckExecutions = MutableStateFlow(1)
+            var boundedTeardownRan = false
+            SentinelForegroundService.executeGuardedShutdownStop(
+                sessionLock = lock,
+                serviceSessionId = sessionId,
+                expectedSessionId = 1L,
+                streamerClient = mockStreamer,
+                activeExecutionCount = stuckExecutions,
+                drainTimeoutMs = 40L
+            ) {
+                boundedTeardownRan = true
+            }
+            assertTrue(boundedTeardownRan)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

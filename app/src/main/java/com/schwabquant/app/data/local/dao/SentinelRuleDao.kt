@@ -47,8 +47,15 @@ interface SentinelRuleDao {
         lastSubmittedOrderId: String? = null
     )
 
-    @Query("UPDATE sentinel_rules SET status = 'PAUSED', updatedAtEpochMs = :updatedAtEpochMs WHERE status = 'ARMED'")
-    suspend fun disarmAll(updatedAtEpochMs: Long)
+    @Query(
+        "UPDATE sentinel_rules SET status = 'PAUSED', lastTriggerNote = :note, " +
+            "updatedAtEpochMs = :updatedAtEpochMs WHERE status = 'ARMED' AND isShadowMode = :isShadowMode"
+    )
+    suspend fun disarmAllForMode(
+        isShadowMode: Boolean,
+        note: String?,
+        updatedAtEpochMs: Long
+    )
 
     @Query("DELETE FROM sentinel_rules WHERE id = :ruleId")
     suspend fun deleteById(ruleId: Long)

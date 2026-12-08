@@ -454,6 +454,7 @@ class OrderRepositoryImplTest {
     fun `C-3 M-3 H-3 AWAITING_STOP_CONDITION retained, OCO child fill aggregated, and escalated remainder repriced`() = runTest {
         val nowMs = 1_730_000_000_000L
         var lastPostedBody = ""
+        var workingOrdersBody = """[{"orderId":6001,"status":"AWAITING_STOP_CONDITION","enteredTime":"${Instant.ofEpochMilli(nowMs)}","orderLegCollection":[{"instruction":"SELL","quantity":5.0,"instrument":{"symbol":"GOOG","assetType":"EQUITY"}}]}]"""
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
@@ -478,9 +479,7 @@ class OrderRepositoryImplTest {
                             """{"orderId":7002,"status":"REJECTED","quantity":10.0,"filledQuantity":4.0,"remainingQuantity":6.0}"""
                         )
                     request.method == "GET" && path.startsWith("/accounts/hash-123/orders") ->
-                        MockResponse().setResponseCode(200).setBody(
-                            """[{"orderId":6001,"status":"AWAITING_STOP_CONDITION","enteredTime":"${Instant.ofEpochMilli(nowMs)}","orderLegCollection":[{"instruction":"SELL","quantity":5.0,"instrument":{"symbol":"GOOG","assetType":"EQUITY"}}]}]"""
-                        )
+                        MockResponse().setResponseCode(200).setBody(workingOrdersBody)
                     request.method == "GET" && path.startsWith("/accounts/hash-123?") ->
                         MockResponse().setResponseCode(200).setBody(
                             """{"securitiesAccount":{"positions":[{"longQuantity":10.0,"shortQuantity":0.0,"instrument":{"symbol":"GOOG","assetType":"EQUITY"}}]}}"""
@@ -507,7 +506,8 @@ class OrderRepositoryImplTest {
         assertTrue(ocoStatus.filledQuantity >= 4.0)
         assertTrue(!ocoStatus.isCanceledWithZeroFill, "Child fill must keep isCanceledWithZeroFill = false")
 
-        // H-3: Escalated reprice on REJECTED partial fill (4/10 filled) submits remaining qty = 6
+        // H-3: Escalated reprice on REJECTED partial fill (4/10 filled) submits remaining qty = 6 once 6001 is no longer working
+        workingOrdersBody = "[]"
         val repOutcome = h.repo.replaceOrder(
             accountHash = "hash-123",
             oldOrderId = "7002",
@@ -587,6 +587,8 @@ class OrderRepositoryImplTest {
                         MockResponse().setResponseCode(200).setBody(
                             """{"orderId":8002,"status":"CANCELED","quantity":16.0,"filledQuantity":10.0,"remainingQuantity":6.0}"""
                         )
+                    request.method == "GET" && path.startsWith("/accounts/hash-123/orders") ->
+                        MockResponse().setResponseCode(200).setBody("[]")
                     request.method == "GET" && path.startsWith("/accounts/hash-123?") ->
                         if (failAccountFetch) {
                             MockResponse().setResponseCode(503)
@@ -721,6 +723,8 @@ class OrderRepositoryImplTest {
                         MockResponse().setResponseCode(200).setBody(
                             """{"orderId":8501,"status":"REJECTED","quantity":10.0,"filledQuantity":4.0,"remainingQuantity":6.0}"""
                         )
+                    request.method == "GET" && path.startsWith("/accounts/hash-123/orders") ->
+                        MockResponse().setResponseCode(200).setBody("[]")
                     request.method == "GET" && path.startsWith("/accounts/hash-123?") ->
                         MockResponse().setResponseCode(200).setBody(
                             """
@@ -883,6 +887,8 @@ class OrderRepositoryImplTest {
                         MockResponse().setResponseCode(200).setBody(
                             """{"orderId":9201,"status":"REJECTED","quantity":10.0,"filledQuantity":6.0,"remainingQuantity":4.0}"""
                         )
+                    request.method == "GET" && path.startsWith("/accounts/hash-123/orders") ->
+                        MockResponse().setResponseCode(200).setBody("[]")
                     request.method == "POST" && path == "/accounts/hash-123/orders" -> {
                         postedOcoJson = request.body.readUtf8()
                         MockResponse().setResponseCode(201).addHeader("Location", "/accounts/hash-123/orders/9202")
@@ -980,6 +986,75 @@ class OrderRepositoryImplTest {
         )
         assertTrue(rejected.isFailure)
         assertTrue(h.shadowDao.getOrdersSnapshot().isEmpty(), "Inverted OCO must not be persisted in Shadow ledger")
+    }
+
+    @Test
+    fun `CRITICAL-1 live escalated replaceOrder fails closed when another active working equity order exists or check fails`() = runTest {
+        val nowMs = 1_730_000_000_000L
+        var postCount = 0
+        var failWorkingCheck = false
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    request.method == "DELETE" && path == "/accounts/hash-123/orders/1001" ->
+                        MockResponse().setResponseCode(200)
+                    request.method == "GET" && path == "/accounts/hash-123/orders/1001" ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"orderId":1001,"status":"CANCELED","quantity":10.0,"filledQuantity":0.0,"remainingQuantity":10.0}"""
+                        )
+                    request.method == "GET" && path.startsWith("/accounts/hash-123?") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"securitiesAccount":{"positions":[{"longQuantity":10.0,"shortQuantity":0.0,"instrument":{"symbol":"GOOG","assetType":"EQUITY"}}]}}"""
+                        )
+                    request.method == "GET" && path.startsWith("/accounts/hash-123/orders") ->
+                        if (failWorkingCheck) {
+                            MockResponse().setResponseCode(503)
+                        } else {
+                            MockResponse().setResponseCode(200).setBody(
+                                """[{"orderId":1002,"status":"WORKING","enteredTime":"${Instant.ofEpochMilli(nowMs)}","orderLegCollection":[{"instruction":"SELL","quantity":10.0,"instrument":{"symbol":"GOOG","assetType":"EQUITY"}}]}]"""
+                            )
+                        }
+                    request.method == "POST" && path == "/accounts/hash-123/orders" -> {
+                        postCount++
+                        MockResponse().setResponseCode(201).addHeader("Location", "/accounts/hash-123/orders/1003")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val h = createHarness(isLive = true, nowProvider = { nowMs })
+        val ticket = sampleEquityTicket(ExecutionMode.LIVE).copy(
+            legs = listOf(OrderLeg("GOOG", AssetCategory.EQUITY, OrderSide.SELL, 10))
+        )
+
+        // Case 1: Active working order 1002 != 1001 exists on GOOG -> must abort before POST
+        val blockedByConflict = h.repo.replaceOrder(
+            accountHash = "hash-123",
+            oldOrderId = "1001",
+            replacementTicket = ticket,
+            risksAcknowledged = true,
+            cancelToReplaceDelayMs = 0L,
+            allowTerminalOrPartialReprice = true
+        )
+        assertTrue(blockedByConflict.isFailure)
+        assertEquals(0, postCount)
+        assertTrue(h.auditDao.entries.any { it.category == "REPLACE_ABORTED_CONFLICTING_WORKING_ORDER" })
+
+        // Case 2: Working orders query returns HTTP 503 -> must fail closed with 0 POSTs
+        failWorkingCheck = true
+        val blockedByError = h.repo.replaceOrder(
+            accountHash = "hash-123",
+            oldOrderId = "1001",
+            replacementTicket = ticket,
+            risksAcknowledged = true,
+            cancelToReplaceDelayMs = 0L,
+            allowTerminalOrPartialReprice = true
+        )
+        assertTrue(blockedByError.isFailure)
+        assertEquals(0, postCount)
+        assertTrue(h.auditDao.entries.any { it.category == "REPLACE_ABORTED_WORKING_ORDERS_CHECK_FAILED" })
     }
 
     private fun sampleEquityTicket(mode: ExecutionMode) = OrderTicket(

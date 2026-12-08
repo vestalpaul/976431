@@ -272,6 +272,7 @@ fun MarketDetailScreen(
                     onToggleAnalyzerZones = viewModel::toggleAnalyzerZones,
                     onToggleAnalyzerAvwap = viewModel::toggleAnalyzerAvwap,
                     onToggleAnalyzerLevels = viewModel::toggleAnalyzerLevels,
+                    onToggleChandelierStop = viewModel::toggleChandelierStop,
                     onOpenTimezonePicker = { showChartTimezoneSheet = true },
                     onOpenStudiesManager = { showStudiesManagerSheet = true },
                     onToggleFullscreen = onToggleFullscreen,
@@ -307,6 +308,7 @@ fun MarketDetailScreen(
                     state = state,
                     onRetry = viewModel::retrySignals,
                     onCsvExportResult = viewModel::showSignalsMessage,
+                    onSelectChandelierAnchorMode = viewModel::setChandelierAnchorMode,
                     modifier = Modifier.weight(1f)
                 )
             }

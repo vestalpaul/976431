@@ -755,7 +755,7 @@ class OrderRepositoryImpl(
                 )
             }
 
-            if (safeQty != requestedQty) {
+            val finalTicket = if (safeQty != requestedQty) {
                 replacementTicket.copy(
                     legs = replacementTicket.legs.map { it.copy(quantity = safeQty) },
                     childOrders = replacementTicket.childOrders.map { child ->
@@ -765,6 +765,60 @@ class OrderRepositoryImpl(
             } else {
                 replacementTicket
             }
+
+            if (isLiveAtStart) {
+                val targetEquitySymbols = (finalTicket.legs + finalTicket.childOrders.flatMap { it.legs })
+                    .filter { it.category == AssetCategory.EQUITY }
+                    .map { SchwabSymbolNormalizer.toDisplaySymbol(it.symbol) }
+                    .filter { it.isNotBlank() }
+                    .toSet()
+                if (targetEquitySymbols.isNotEmpty()) {
+                    val workingOrders = getWorkingOrders(forceRefresh = true).getOrElse { err ->
+                        val checkFailMsg = "Escalated live re-price aborted: fail-closed working orders check failed (${err.message ?: "network error"})."
+                        auditLogDao.insert(
+                            AuditLogEntity(
+                                timestampEpochMs = nowProvider(),
+                                category = "REPLACE_ABORTED_WORKING_ORDERS_CHECK_FAILED",
+                                severity = "CRITICAL",
+                                symbol = primarySym,
+                                executionMode = ExecutionMode.LIVE.name,
+                                message = checkFailMsg
+                            )
+                        )
+                        error(checkFailMsg)
+                    }
+                    val conflicting = workingOrders.filter { wo ->
+                        if (wo.orderId.trim() == cleanOldId) return@filter false
+                        val isEquityOrder = !wo.hasOptionLegs &&
+                            wo.hasEquityLegs &&
+                            (wo.assetType.equals(AssetCategory.EQUITY.name, ignoreCase = true) ||
+                                wo.assetType.equals("OCO", ignoreCase = true)) &&
+                            wo.strategyType.uppercase() !in MULTI_LEG_OPTION_STRATEGIES &&
+                            !isOccOptionSymbol(wo.symbol)
+                        val orderSymbols = wo.legSymbols.ifEmpty { setOf(wo.symbol) }
+                        val symMatch = orderSymbols.any { sym ->
+                            SchwabSymbolNormalizer.toDisplaySymbol(sym) in targetEquitySymbols
+                        }
+                        isEquityOrder && symMatch && wo.status.uppercase() in SchwabOrderStatuses.ACTIVE_WORKING_STATUSES
+                    }
+                    if (conflicting.isNotEmpty()) {
+                        val conflictIds = conflicting.joinToString(", ") { it.orderId }
+                        val conflictMsg = "Escalated live re-price aborted (double-sell prevented): active working equity order(s) $conflictIds still open on ${targetEquitySymbols.joinToString(", ")}. Cancel them first."
+                        auditLogDao.insert(
+                            AuditLogEntity(
+                                timestampEpochMs = nowProvider(),
+                                category = "REPLACE_ABORTED_CONFLICTING_WORKING_ORDER",
+                                severity = "CRITICAL",
+                                symbol = primarySym,
+                                executionMode = ExecutionMode.LIVE.name,
+                                message = conflictMsg
+                            )
+                        )
+                        error(conflictMsg)
+                    }
+                }
+            }
+            finalTicket
         } else {
             // Strict Walk-Up path: fail closed if ANY partial fill occurred or order not CANCELED
             if (confirmedStatus == "PARTIALLY_FILLED" || statusSnapshot.filledQuantity > 0.0) {

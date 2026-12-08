@@ -58,6 +58,12 @@ class SentinelDeepLinkActivity : Activity() {
                     MainActivity.EXTRA_STAGE_IS_ESCALATED_REPRICE,
                     incoming.getBooleanExtra(MainActivity.EXTRA_STAGE_IS_ESCALATED_REPRICE, false)
                 )
+                if (incoming.hasExtra(MainActivity.EXTRA_STAGE_SENTINEL_RULE_ID)) {
+                    putExtra(
+                        MainActivity.EXTRA_STAGE_SENTINEL_RULE_ID,
+                        incoming.getLongExtra(MainActivity.EXTRA_STAGE_SENTINEL_RULE_ID, -1L)
+                    )
+                }
             }
         }
         startActivity(forward)

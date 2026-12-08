@@ -1,5 +1,6 @@
 package com.schwabquant.app.domain.repository
 
+import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.SentinelRule
 import com.schwabquant.app.domain.model.SentinelRuleStatus
 import kotlinx.coroutines.flow.Flow
@@ -19,7 +20,10 @@ interface SentinelRepository {
         note: String?,
         lastSubmittedOrderId: String? = null
     )
-    suspend fun disarmAllRules()
+    suspend fun disarmAllRules(
+        executionMode: ExecutionMode,
+        note: String = "Disarmed by user"
+    )
     suspend fun deleteRule(ruleId: Long)
     suspend fun recordAuditEvent(
         category: String,

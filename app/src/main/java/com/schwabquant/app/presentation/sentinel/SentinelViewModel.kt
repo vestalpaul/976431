@@ -174,29 +174,43 @@ class SentinelViewModel @Inject constructor(
     }
 
     fun stopSentinel(context: Context) {
-        SentinelForegroundService.stopSafely(context)
-        setFeedback("24/5 Sentinel stopped.", isError = false)
+        if (runtimeCoordinator.activeExecutionCount.value > 0) {
+            SentinelForegroundService.requestStopSafely(context)
+            setFeedback("Draining in-flight exit before stopping 24/5 Sentinel.", isError = false)
+        } else {
+            SentinelForegroundService.stopSafely(context)
+            setFeedback("24/5 Sentinel stopped.", isError = false)
+        }
     }
 
     fun disarmAllRules(context: Context) {
         viewModelScope.launch {
-            sentinelRepository.disarmAllRules()
+            val activeMode = preferences.executionMode.first()
+            sentinelRepository.disarmAllRules(
+                executionMode = activeMode,
+                note = "Disarmed from Sentinel Command Center"
+            )
             runtimeCoordinator.clearAllTrackers()
             sentinelRepository.recordAuditEvent(
                 category = "SENTINEL_DISARM_ALL",
                 severity = "WARNING",
                 symbol = null,
-                executionMode = uiState.value.executionMode.name,
-                message = "Disarmed all active Sentinel rules from Sentinel Command Center."
+                executionMode = activeMode.name,
+                message = "Disarmed all active ${activeMode.name} Sentinel rules from Sentinel Command Center."
             )
-            SentinelForegroundService.stopSafely(context)
-            setFeedback("All armed Sentinel rules disarmed.", isError = false)
+            if (runtimeCoordinator.activeExecutionCount.value > 0) {
+                SentinelForegroundService.requestStopSafely(context)
+                setFeedback("Armed ${activeMode.name} rules disarmed; draining in-flight exit before stop.", isError = false)
+            } else {
+                SentinelForegroundService.stopSafely(context)
+                setFeedback("All armed ${activeMode.name} Sentinel rules disarmed.", isError = false)
+            }
         }
     }
 
     fun addRule(input: NewSentinelRuleInput, context: Context): Boolean {
         val cleanSym = SchwabSymbolNormalizer.toDisplaySymbol(input.symbol)
-        if (cleanSym.isBlank()) {
+        if (!DeepLinkIntentSanitizer.isValidEquitySymbol(cleanSym)) {
             setFeedback("Enter a valid equity symbol (e.g., GOOG, SPY, BRK.B).", isError = true)
             return false
         }
@@ -211,45 +225,52 @@ class SentinelViewModel @Inject constructor(
             return false
         }
 
+        val defaultHoldSec = if (input.ruleType == SentinelRuleType.TAKE_PROFIT) 0 else 15
+        val defaultMinTicks = if (input.ruleType == SentinelRuleType.TAKE_PROFIT) 1 else 3
+
         val collar = input.slippageCollarPct.trim().toDoubleOrNull()
             ?.takeIf { it.isFinite() }?.coerceIn(0.0, 10.0) ?: 0.35
-        val holdSec = input.holdSeconds.trim().toIntOrNull()?.coerceIn(0, 300) ?: 15
-        val minTicks = input.minConsecutiveTicks.trim().toIntOrNull()?.coerceIn(1, 20) ?: 3
+        val holdSec = input.holdSeconds.trim().toIntOrNull()?.coerceIn(0, 300) ?: defaultHoldSec
+        val minTicks = input.minConsecutiveTicks.trim().toIntOrNull()?.coerceIn(1, 20) ?: defaultMinTicks
         val maxSpread = input.maxSpreadPct.trim().toDoubleOrNull()
             ?.takeIf { it.isFinite() }?.coerceIn(0.1, 25.0) ?: 1.5
-        val sweepBuf = input.sweepBufferPct.trim().toDoubleOrNull()
-            ?.takeIf { it.isFinite() }?.coerceIn(0.0, 15.0) ?: 0.0
+        val sweepBuf = if (input.ruleType == SentinelRuleType.TAKE_PROFIT) {
+            0.0
+        } else {
+            input.sweepBufferPct.trim().toDoubleOrNull()
+                ?.takeIf { it.isFinite() }?.coerceIn(0.0, 15.0) ?: 0.0
+        }
         val lookback = input.antiKnifeLookbackMinutes.trim().toIntOrNull()?.coerceIn(1, 120) ?: 10
         val bounce = input.antiKnifeBouncePct.trim().toDoubleOrNull()
             ?.takeIf { it.isFinite() }?.coerceIn(0.05, 10.0) ?: 0.25
 
-        val rule = SentinelRule(
-            symbol = cleanSym,
-            category = AssetCategory.EQUITY,
-            ruleType = input.ruleType,
-            triggerPrice = triggerBd,
-            quantity = qty,
-            slippageCollarPct = collar,
-            holdSeconds = holdSec,
-            minConsecutiveTicks = minTicks,
-            maxSpreadPct = maxSpread,
-            sweepBufferPct = sweepBuf,
-            antiKnifeLookbackMinutes = lookback,
-            antiKnifeBouncePct = bounce,
-            isShortPosition = input.isShortPosition || input.ruleType == SentinelRuleType.SHORT_STOP_LOSS,
-            session = TradingSession.SEAMLESS,
-            status = SentinelRuleStatus.ARMED,
-            executionMode = uiState.value.executionMode
-        )
-
         viewModelScope.launch {
             runCatching {
+                val activeMode = preferences.executionMode.first()
+                val rule = SentinelRule(
+                    symbol = cleanSym,
+                    category = AssetCategory.EQUITY,
+                    ruleType = input.ruleType,
+                    triggerPrice = triggerBd,
+                    quantity = qty,
+                    slippageCollarPct = collar,
+                    holdSeconds = holdSec,
+                    minConsecutiveTicks = minTicks,
+                    maxSpreadPct = maxSpread,
+                    sweepBufferPct = sweepBuf,
+                    antiKnifeLookbackMinutes = lookback,
+                    antiKnifeBouncePct = bounce,
+                    isShortPosition = input.isShortPosition || input.ruleType == SentinelRuleType.SHORT_STOP_LOSS,
+                    session = TradingSession.SEAMLESS,
+                    status = SentinelRuleStatus.ARMED,
+                    executionMode = activeMode
+                )
                 val id = sentinelRepository.upsertRule(rule)
                 sentinelRepository.recordAuditEvent(
                     category = "SENTINEL_RULE_ARMED",
                     severity = "INFO",
                     symbol = cleanSym,
-                    executionMode = uiState.value.executionMode.name,
+                    executionMode = activeMode.name,
                     message = "Armed #${id} ${rule.ruleType.displayName} on $cleanSym x$qty @ $${rule.triggerPrice.toPlainString()} (collar ${collar}%, hold ${holdSec}s/${minTicks}t)."
                 )
                 if (!uiState.value.serviceStatus.isServiceRunning) {
@@ -313,6 +334,26 @@ class SentinelViewModel @Inject constructor(
 
     fun deleteRule(ruleId: Long) {
         viewModelScope.launch {
+            val activeMode = preferences.executionMode.first()
+            val rule = sentinelRepository.getRuleById(ruleId)
+            if (rule == null) {
+                setFeedback("Sentinel rule #$ruleId not found.", isError = true)
+                return@launch
+            }
+            if (rule.executionMode != activeMode) {
+                setFeedback(
+                    "Switch to ${rule.executionMode.name} Mode before deleting ${rule.symbol} (${rule.ruleType.shortTag}).",
+                    isError = true
+                )
+                return@launch
+            }
+            if (rule.status == SentinelRuleStatus.EXECUTING) {
+                setFeedback(
+                    "Cannot delete ${rule.symbol} (${rule.ruleType.shortTag}) while execution is in flight.",
+                    isError = true
+                )
+                return@launch
+            }
             runtimeCoordinator.clearTracker(ruleId)
             sentinelRepository.deleteRule(ruleId)
             setFeedback("Deleted Sentinel rule #$ruleId.", isError = false)
@@ -320,48 +361,76 @@ class SentinelViewModel @Inject constructor(
     }
 
     fun stageOrderForRule(rule: SentinelRule) {
-        val activeMode = uiState.value.executionMode
-        if (rule.executionMode != activeMode) {
-            setFeedback(
-                "Switch to ${rule.executionMode.name} Mode to stage this rule.",
-                isError = true
-            )
-            return
+        viewModelScope.launch {
+            val activeMode = preferences.executionMode.first()
+            val latestRule = if (rule.id > 0L) sentinelRepository.getRuleById(rule.id) else rule
+            if (latestRule == null) {
+                setFeedback("Sentinel rule #${rule.id} no longer exists.", isError = true)
+                return@launch
+            }
+            if (latestRule.executionMode != activeMode) {
+                setFeedback(
+                    "Switch to ${latestRule.executionMode.name} Mode to stage this rule.",
+                    isError = true
+                )
+                return@launch
+            }
+            if (latestRule.status == SentinelRuleStatus.UNFILLED_ESCALATED) {
+                stageEscalatedExitRepriceInternal(latestRule, activeMode)
+                return@launch
+            }
+            val quote = uiState.value.liveQuotes[latestRule.symbol]
+            val draft = when {
+                latestRule.ruleType == SentinelRuleType.DIP_BUY_ANTI_KNIFE && quote != null ->
+                    alertBuilder.buildDipBuyStagingPayload(latestRule, quote).stagedOrderDraft
+                else ->
+                    alertBuilder.buildOvernightAlert(
+                        latestRule,
+                        quote ?: LiveEquityQuote(
+                            symbol = latestRule.symbol,
+                            bidPrice = latestRule.triggerPrice.toDouble(),
+                            askPrice = latestRule.triggerPrice.toDouble()
+                        )
+                    ).stagedOrderDraft
+            }
+            stagedOrderHolder.stageDraft(draft)
         }
-        if (rule.status == SentinelRuleStatus.UNFILLED_ESCALATED) {
-            stageEscalatedExitReprice(rule)
-            return
-        }
-        val quote = uiState.value.liveQuotes[rule.symbol]
-        val draft = when {
-            rule.ruleType == SentinelRuleType.DIP_BUY_ANTI_KNIFE && quote != null ->
-                alertBuilder.buildDipBuyStagingPayload(rule, quote).stagedOrderDraft
-            else ->
-                alertBuilder.buildOvernightAlert(
-                    rule,
-                    quote ?: LiveEquityQuote(
-                        symbol = rule.symbol,
-                        bidPrice = rule.triggerPrice.toDouble(),
-                        askPrice = rule.triggerPrice.toDouble()
-                    )
-                ).stagedOrderDraft
-        }
-        stagedOrderHolder.stageDraft(draft)
     }
 
     fun stageEscalatedExitReprice(rule: SentinelRule) {
-        val activeMode = uiState.value.executionMode
-        if (rule.executionMode != activeMode) {
+        viewModelScope.launch {
+            val activeMode = preferences.executionMode.first()
+            val latestRule = if (rule.id > 0L) sentinelRepository.getRuleById(rule.id) else rule
+            if (latestRule == null) {
+                setFeedback("Sentinel rule #${rule.id} no longer exists.", isError = true)
+                return@launch
+            }
+            stageEscalatedExitRepriceInternal(latestRule, activeMode)
+        }
+    }
+
+    private fun stageEscalatedExitRepriceInternal(
+        latestRule: SentinelRule,
+        activeMode: ExecutionMode
+    ) {
+        if (latestRule.executionMode != activeMode) {
             setFeedback(
-                "Switch to ${rule.executionMode.name} Mode to re-price this rule.",
+                "Switch to ${latestRule.executionMode.name} Mode to re-price this rule.",
                 isError = true
             )
             return
         }
-        val displaySym = SchwabSymbolNormalizer.toDisplaySymbol(rule.symbol)
-        val quote = uiState.value.liveQuotes[displaySym] ?: uiState.value.liveQuotes[rule.symbol]
-        val expectsShortCover = rule.ruleType == SentinelRuleType.SHORT_STOP_LOSS ||
-            (rule.ruleType == SentinelRuleType.TAKE_PROFIT && rule.isShortPosition)
+        if (latestRule.status != SentinelRuleStatus.UNFILLED_ESCALATED) {
+            setFeedback(
+                "Cannot stage exit re-price for ${latestRule.symbol} #${latestRule.id}: rule is ${latestRule.status.label}.",
+                isError = true
+            )
+            return
+        }
+        val displaySym = SchwabSymbolNormalizer.toDisplaySymbol(latestRule.symbol)
+        val quote = uiState.value.liveQuotes[displaySym] ?: uiState.value.liveQuotes[latestRule.symbol]
+        val expectsShortCover = latestRule.ruleType == SentinelRuleType.SHORT_STOP_LOSS ||
+            (latestRule.ruleType == SentinelRuleType.TAKE_PROFIT && latestRule.isShortPosition)
         val netPosQty = uiState.value.heldEquityPositions
             .filter { SchwabSymbolNormalizer.toDisplaySymbol(it.symbol) == displaySym }
             .sumOf { it.quantity.toDouble() }
@@ -371,9 +440,9 @@ class SentinelViewModel @Inject constructor(
             if (netPosQty > 0.0) floor(netPosQty).toInt() else null
         }
         val draft = alertBuilder.buildUnfilledRepriceDraft(
-            rule = rule,
+            rule = latestRule,
             quote = quote,
-            priorOrderId = rule.lastSubmittedOrderId ?: "ESCALATED",
+            priorOrderId = latestRule.lastSubmittedOrderId ?: "ESCALATED",
             heldPositionWholeShares = heldWholeShares
         )
         stagedOrderHolder.stageDraft(draft)
@@ -432,7 +501,7 @@ class SentinelViewModel @Inject constructor(
     fun cancelWorkingOrder(orderId: String) {
         viewModelScope.launch {
             val targetOrder = uiState.value.workingOrders.firstOrNull { it.orderId == orderId }
-            val mode = targetOrder?.executionMode ?: uiState.value.executionMode
+            val mode = targetOrder?.executionMode ?: preferences.executionMode.first()
             orderRepository.cancelOrder("", orderId, mode)
                 .onSuccess { setFeedback("Canceled order $orderId.", isError = false) }
                 .onFailure { err -> setFeedback(err.message ?: "Cancel failed.", isError = true) }

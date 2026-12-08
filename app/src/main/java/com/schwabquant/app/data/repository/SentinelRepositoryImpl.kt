@@ -99,8 +99,12 @@ class SentinelRepositoryImpl @Inject constructor(
         )
     }
 
-    override suspend fun disarmAllRules() {
-        sentinelRuleDao.disarmAll(System.currentTimeMillis())
+    override suspend fun disarmAllRules(executionMode: ExecutionMode, note: String) {
+        sentinelRuleDao.disarmAllForMode(
+            isShadowMode = (executionMode == ExecutionMode.SHADOW),
+            note = note,
+            updatedAtEpochMs = System.currentTimeMillis()
+        )
     }
 
     override suspend fun deleteRule(ruleId: Long) {

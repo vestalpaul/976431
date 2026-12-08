@@ -23,11 +23,14 @@ import com.schwabquant.app.domain.model.PortfolioDataSource
 import com.schwabquant.app.domain.model.PortfolioSnapshot
 import com.schwabquant.app.domain.model.ReplaceOrderOutcome
 import com.schwabquant.app.domain.model.RiskRuleCode
+import com.schwabquant.app.domain.model.SentinelRuleStatus
 import com.schwabquant.app.domain.model.StagedOrderHolder
 import com.schwabquant.app.domain.model.TradingSession
+import com.schwabquant.app.domain.model.WorkingOrder
 import com.schwabquant.app.domain.repository.MarketDataRepository
 import com.schwabquant.app.domain.repository.OrderRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
+import com.schwabquant.app.domain.repository.SentinelRepository
 import com.schwabquant.app.domain.usecase.EvaluatePreTradeRisksUseCase
 import com.schwabquant.app.domain.usecase.MidPriceWalkUpController
 import io.mockk.coEvery
@@ -786,6 +789,7 @@ class OrderTicketViewModelTest {
         val marketDataRepository: MarketDataRepository,
         val biometricGate: BiometricGate,
         val walkUpController: MidPriceWalkUpController,
+        val sentinelRepository: SentinelRepository,
         val livePortfolioFlow: MutableStateFlow<PortfolioSnapshot?>,
         val isLiveFlow: MutableStateFlow<Boolean>,
         val modeFlow: MutableStateFlow<ExecutionMode>
@@ -823,6 +827,7 @@ class OrderTicketViewModelTest {
         }
         val evaluatePreTradeRisksUseCase = EvaluatePreTradeRisksUseCase()
         val walkUpController = walkUpControllerOverride ?: MidPriceWalkUpController(orderRepository)
+        val sentinelRepository = mockk<SentinelRepository>(relaxed = true)
 
         val viewModel = OrderTicketViewModel(
             stagedOrderHolder = stagedOrderHolder,
@@ -833,7 +838,8 @@ class OrderTicketViewModelTest {
             orderRepository = orderRepository,
             biometricGate = biometricGate,
             credentialVault = credentialVault,
-            walkUpController = walkUpController
+            walkUpController = walkUpController,
+            sentinelRepository = sentinelRepository
         )
         return Harness(
             viewModel = viewModel,
@@ -843,6 +849,7 @@ class OrderTicketViewModelTest {
             marketDataRepository = marketDataRepository,
             biometricGate = biometricGate,
             walkUpController = walkUpController,
+            sentinelRepository = sentinelRepository,
             livePortfolioFlow = livePortfolioFlow,
             isLiveFlow = isLiveFlow,
             modeFlow = modeFlow
@@ -1074,6 +1081,7 @@ class OrderTicketViewModelTest {
         val activity = mockk<FragmentActivity>(relaxed = true)
 
         harness.stagedOrderHolder.stageBlankOrder(symbol = "GOOG", spotPrice = 270.0)
+        harness.viewModel.selectSingleLegSide(OrderSide.BUY)
         harness.viewModel.updateLimitPrice("269.50")
         harness.viewModel.setWalkUpEnabled(true)
         harness.viewModel.updateWalkUpCeiling("271.00")
@@ -1119,6 +1127,217 @@ class OrderTicketViewModelTest {
         testScheduler.runCurrent()
         verify(exactly = 2) { walkUpSpy.cancelWalkUp(any()) }
 
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `CRITICAL-1 consecutive escalated re-price reconciles sentinelRuleId to ORD-2 then transitions to TRIGGERED_FILLED`() = runTest(mainDispatcher) {
+        val harness = createHarness(isLive = false)
+        val collectJob = backgroundScope.launch { harness.viewModel.uiState.collect {} }
+
+        val ruleDraft1 = OrderDraft(
+            strategyCategory = OrderStrategyCategory.SINGLE_EQUITY,
+            underlyingSymbol = "GOOG",
+            orderType = OrderType.LIMIT,
+            session = TradingSession.SEAMLESS,
+            duration = OrderDuration.DAY,
+            limitPrice = BigDecimal("268.00"),
+            legs = listOf(OrderLeg("GOOG", AssetCategory.EQUITY, OrderSide.SELL, 5)),
+            replacePriorOrderId = "SHADOW-1",
+            isEscalatedReprice = true,
+            sentinelRuleId = 88L
+        )
+        coEvery {
+            harness.orderRepository.replaceOrder(
+                accountHash = "SHADOW_PAPER",
+                oldOrderId = "SHADOW-1",
+                replacementTicket = any(),
+                risksAcknowledged = true,
+                overriddenRiskCodes = any(),
+                cancelToReplaceDelayMs = any(),
+                allowTerminalOrPartialReprice = true
+            )
+        } returns Result.success(
+            ReplaceOrderOutcome.Replaced(
+                OrderSubmissionResult(
+                    orderId = "SHADOW-2",
+                    executionMode = ExecutionMode.SHADOW,
+                    status = "WORKING",
+                    message = "Replaced",
+                    submittedAtEpochMs = 1_000L
+                )
+            )
+        )
+
+        harness.stagedOrderHolder.stageDraft(ruleDraft1)
+        advanceUntilIdle()
+        harness.viewModel.reviewAndSubmit()
+        advanceUntilIdle()
+        if (harness.viewModel.uiState.value.pendingRiskAssessment != null) {
+            harness.viewModel.acknowledgeRisksAndContinue()
+        }
+        harness.viewModel.onBiometricSwipeCompleted(null)
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) {
+            harness.sentinelRepository.updateRuleStatusWithNote(
+                ruleId = 88L,
+                status = SentinelRuleStatus.UNFILLED_ESCALATED,
+                note = match { it.contains("SHADOW-2") },
+                lastSubmittedOrderId = "SHADOW-2"
+            )
+        }
+
+        // Second re-price targets SHADOW-2 (never SHADOW-1) and marks TRIGGERED_FILLED when filled
+        coEvery {
+            harness.orderRepository.replaceOrder(
+                accountHash = "SHADOW_PAPER",
+                oldOrderId = "SHADOW-2",
+                replacementTicket = any(),
+                risksAcknowledged = true,
+                overriddenRiskCodes = any(),
+                cancelToReplaceDelayMs = any(),
+                allowTerminalOrPartialReprice = true
+            )
+        } returns Result.success(
+            ReplaceOrderOutcome.Replaced(
+                OrderSubmissionResult(
+                    orderId = "SHADOW-3",
+                    executionMode = ExecutionMode.SHADOW,
+                    status = "FILLED",
+                    message = "Filled",
+                    submittedAtEpochMs = 2_000L
+                )
+            )
+        )
+
+        harness.stagedOrderHolder.stageDraft(ruleDraft1.copy(replacePriorOrderId = "SHADOW-2", limitPrice = BigDecimal("267.00")))
+        advanceUntilIdle()
+        harness.viewModel.reviewAndSubmit()
+        advanceUntilIdle()
+        if (harness.viewModel.uiState.value.pendingRiskAssessment != null) {
+            harness.viewModel.acknowledgeRisksAndContinue()
+        }
+        harness.viewModel.onBiometricSwipeCompleted(null)
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) {
+            harness.orderRepository.replaceOrder(
+                accountHash = "SHADOW_PAPER",
+                oldOrderId = "SHADOW-2",
+                replacementTicket = any(),
+                risksAcknowledged = true,
+                overriddenRiskCodes = any(),
+                cancelToReplaceDelayMs = any(),
+                allowTerminalOrPartialReprice = true
+            )
+        }
+        coVerify(exactly = 1) {
+            harness.sentinelRepository.updateRuleStatusWithNote(
+                ruleId = 88L,
+                status = SentinelRuleStatus.TRIGGERED_FILLED,
+                note = any(),
+                lastSubmittedOrderId = "SHADOW-3"
+            )
+        }
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `HIGH-1 escalated reprice with null replacePriorOrderId fails closed when live working order exists`() = runTest(mainDispatcher) {
+        val harness = createHarness(isLive = true)
+        val collectJob = backgroundScope.launch { harness.viewModel.uiState.collect {} }
+        harness.livePortfolioFlow.value = healthyLiveSnapshot()
+        every { harness.biometricGate.canAuthenticate() } returns true
+        coEvery { harness.biometricGate.authenticate(any(), any(), any()) } returns BiometricAuthResult.Succeeded
+
+        coEvery { harness.orderRepository.getWorkingOrders(forceRefresh = true) } returns Result.success(
+            listOf(
+                WorkingOrder(
+                    orderId = "LIVE-999",
+                    executionMode = ExecutionMode.LIVE,
+                    symbol = "SPY",
+                    underlyingSymbol = "SPY",
+                    strategyType = "SINGLE",
+                    orderType = "LIMIT",
+                    session = "SEAMLESS",
+                    duration = "DAY",
+                    status = "WORKING",
+                    limitPrice = "548.00",
+                    stopPrice = null,
+                    fillPrice = null,
+                    quantity = 10,
+                    legsSummary = "SELL 10x SPY",
+                    submittedAtEpochMs = 1_000L,
+                    filledAtEpochMs = null,
+                    assetType = "EQUITY",
+                    legSymbols = setOf("SPY"),
+                    hasOptionLegs = false,
+                    hasEquityLegs = true
+                )
+            )
+        )
+
+        harness.stagedOrderHolder.stageDraft(
+            OrderDraft(
+                strategyCategory = OrderStrategyCategory.SINGLE_EQUITY,
+                underlyingSymbol = "SPY",
+                orderType = OrderType.LIMIT,
+                session = TradingSession.SEAMLESS,
+                duration = OrderDuration.DAY,
+                limitPrice = BigDecimal("547.00"),
+                legs = listOf(OrderLeg("SPY", AssetCategory.EQUITY, OrderSide.SELL, 10)),
+                replacePriorOrderId = null,
+                isEscalatedReprice = true,
+                sentinelRuleId = 91L
+            )
+        )
+        advanceUntilIdle()
+
+        val activity = mockk<FragmentActivity>(relaxed = true)
+        harness.viewModel.reviewAndSubmit()
+        advanceUntilIdle()
+        if (harness.viewModel.uiState.value.pendingRiskAssessment != null) {
+            harness.viewModel.acknowledgeRisksAndContinue()
+        }
+        harness.viewModel.onBiometricSwipeCompleted(activity)
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) { harness.orderRepository.getWorkingOrders(forceRefresh = true) }
+        coVerify(exactly = 0) { harness.orderRepository.submitOrder(any(), any(), any(), any()) }
+        assertTrue(harness.viewModel.uiState.value.globalMessage.orEmpty().contains("LIVE-999"))
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `MEDIUM-2 validateOrderPrices rejects Walk-Up BUY below limit and SELL above limit`() = runTest(mainDispatcher) {
+        val harness = createHarness(isLive = false)
+        val collectJob = backgroundScope.launch { harness.viewModel.uiState.collect {} }
+
+        // BUY with hardMaxCeiling < limitPrice -> rejected before review
+        harness.stagedOrderHolder.stageBlankOrder(symbol = "GOOG", spotPrice = 270.0)
+        advanceUntilIdle()
+        harness.viewModel.selectSingleLegSide(OrderSide.BUY)
+        harness.viewModel.updateLimitPrice("270.00")
+        harness.viewModel.setWalkUpEnabled(true)
+        harness.viewModel.updateWalkUpCeiling("269.00")
+        harness.viewModel.reviewAndSubmit()
+        advanceUntilIdle()
+
+        assertFalse(harness.viewModel.uiState.value.readyForBiometricSwipe)
+        assertTrue(harness.viewModel.uiState.value.globalMessage.orEmpty().contains(">="))
+
+        // SELL with hardMinFloor > limitPrice -> rejected before review
+        harness.viewModel.consumeGlobalMessage()
+        harness.viewModel.selectSingleLegSide(OrderSide.SELL)
+        harness.viewModel.updateLimitPrice("270.00")
+        harness.viewModel.setWalkUpEnabled(true)
+        harness.viewModel.updateWalkUpCeiling("271.00")
+        harness.viewModel.reviewAndSubmit()
+        advanceUntilIdle()
+
+        assertFalse(harness.viewModel.uiState.value.readyForBiometricSwipe)
+        assertTrue(harness.viewModel.uiState.value.globalMessage.orEmpty().contains("<="))
         collectJob.cancel()
     }
 }

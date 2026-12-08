@@ -1,6 +1,7 @@
 package com.schwabquant.app.domain.usecase
 
 import com.schwabquant.app.domain.model.ExecutionMode
+import com.schwabquant.app.domain.model.OrderLeg
 import com.schwabquant.app.domain.model.OrderStatusSnapshot
 import com.schwabquant.app.domain.model.OrderTicket
 import com.schwabquant.app.domain.model.OrderType
@@ -63,7 +64,8 @@ class MidPriceWalkUpController(
     private val sessionLock = Any()
     private val lifecycleMutex = Mutex()
     private val executionMutex = Mutex()
-    private val latestSubmittedOrder = AtomicReference<ActiveOrderContext?>(null)
+    private val latestSubmittedOrderByMode: Map<ExecutionMode, AtomicReference<ActiveOrderContext?>> =
+        enumValues<ExecutionMode>().associateWith { AtomicReference<ActiveOrderContext?>(null) }
     private val operationEpoch = AtomicLong(0L)
     private val pendingCancelJobRef = AtomicReference<Job?>(null)
 
@@ -71,7 +73,21 @@ class MidPriceWalkUpController(
     private var activeJob: Job? = null
 
     @Volatile
+    private var activeExecutionMode: ExecutionMode? = null
+
+    @Volatile
     private var lastKnownScope: CoroutineScope? = null
+
+    private fun slotFor(mode: ExecutionMode): AtomicReference<ActiveOrderContext?> =
+        latestSubmittedOrderByMode.getValue(mode)
+
+    fun hasActiveOrTrackedOrder(mode: ExecutionMode): Boolean {
+        val hasTracked = slotFor(mode).get()?.orderId?.isNotBlank() == true
+        val hasActiveJob = synchronized(sessionLock) {
+            activeJob?.isActive == true && activeExecutionMode == mode
+        }
+        return hasTracked || hasActiveJob
+    }
 
     @Volatile
     private var manualPromptAckCallback: (() -> Unit)? = null
@@ -100,10 +116,14 @@ class MidPriceWalkUpController(
             return
         }
 
-        // H-2 Safeguard: Reject null or non-positive limit price / ceiling (no silent $1.00 fallback)
+        // H-2 + LOW-1 + MEDIUM-2 Safeguard: Validate post-rounding positive prices, step > 0, and directional ceiling/floor
         val rawInitialPrice = initialTicket.limitPrice
-        if (rawInitialPrice == null || rawInitialPrice <= BigDecimal.ZERO || hardMaxCeiling <= BigDecimal.ZERO) {
-            val msg = "Walk-Up rejected: valid positive limit price and max ceiling are required."
+        if (rawInitialPrice == null ||
+            rawInitialPrice <= BigDecimal.ZERO ||
+            hardMaxCeiling <= BigDecimal.ZERO ||
+            stepAmount <= BigDecimal.ZERO
+        ) {
+            val msg = "Walk-Up rejected: valid positive limit price, ceiling/floor, and step amount are required."
             _state.value = WalkUpState(isActive = false, statusMessage = msg)
             onTerminalEvent(msg)
             return
@@ -111,13 +131,35 @@ class MidPriceWalkUpController(
 
         val initialPrice = rawInitialPrice.setScale(2, RoundingMode.HALF_UP)
         val ceiling = hardMaxCeiling.setScale(2, RoundingMode.HALF_UP)
-        val isDebitOrder = initialTicket.orderType != OrderType.NET_CREDIT &&
-            !(initialTicket.orderType == OrderType.LIMIT &&
-                initialTicket.legs.size == 1 &&
-                initialTicket.legs.first().side.name.startsWith("SELL"))
+        val stepDelta = stepAmount.setScale(2, RoundingMode.HALF_UP)
+        if (initialPrice <= BigDecimal.ZERO ||
+            ceiling <= BigDecimal.ZERO ||
+            stepDelta <= BigDecimal.ZERO
+        ) {
+            val msg = "Walk-Up rejected: post-rounding limit price ($$initialPrice), ceiling/floor ($$ceiling), and step amount ($$stepDelta) must be > 0.00."
+            _state.value = WalkUpState(isActive = false, statusMessage = msg)
+            onTerminalEvent(msg)
+            return
+        }
+
+        val isDebitOrder = isDebitOrder(initialTicket.orderType, initialTicket.legs)
+        if (isDebitOrder && ceiling < initialPrice) {
+            val msg = "Walk-Up rejected: Hard Max Walk-Up ceiling ($$ceiling) must be >= initial limit price ($$initialPrice)."
+            _state.value = WalkUpState(isActive = false, statusMessage = msg)
+            onTerminalEvent(msg)
+            return
+        }
+        if (!isDebitOrder && ceiling > initialPrice) {
+            val msg = "Walk-Up rejected: Hard Min Walk-Down floor ($$ceiling) must be <= initial limit price ($$initialPrice)."
+            _state.value = WalkUpState(isActive = false, statusMessage = msg)
+            onTerminalEvent(msg)
+            return
+        }
+
         val startingTicket = initialTicket.copy(limitPrice = initialPrice)
-        val stepDelta = stepAmount
         val intervalSec = intervalSeconds.coerceIn(5, 300)
+        val targetMode = startingTicket.executionMode
+        val modeSlot = slotFor(targetMode)
 
         val myEpoch = operationEpoch.incrementAndGet()
         synchronized(sessionLock) {
@@ -147,6 +189,7 @@ class MidPriceWalkUpController(
                         cancelOrderOnCoroutineCancel = true
                         val current = activeJob
                         activeJob = null
+                        activeExecutionMode = null
                         manualPromptAckCallback = null
                         current
                     }
@@ -156,13 +199,13 @@ class MidPriceWalkUpController(
                     }
                     if (operationEpoch.get() != myEpoch) return@withLock
 
-                    val prev = latestSubmittedOrder.get()
+                    val prev = modeSlot.get()
                     if (prev != null && prev.orderId.isNotBlank()) {
-                        val verifiedZeroFillCancel = verifyPriorOrderCanceledFailClosed(prev, onTerminalEvent)
+                        val verifiedZeroFillCancel = verifyPriorOrderCanceledFailClosed(prev, modeSlot, onTerminalEvent)
                         if (!verifiedZeroFillCancel) {
                             return@withLock
                         }
-                        latestSubmittedOrder.compareAndSet(prev, null)
+                        modeSlot.compareAndSet(prev, null)
                     }
 
                     if (operationEpoch.get() != myEpoch) return@withLock
@@ -186,6 +229,7 @@ class MidPriceWalkUpController(
                             )
                         }
                         activeJob = job
+                        activeExecutionMode = targetMode
                         launchedJob = job
                     }
                     launchedJob?.start()
@@ -208,12 +252,13 @@ class MidPriceWalkUpController(
 
     private fun handlePriorOrderFilledOnRestart(
         prev: ActiveOrderContext,
+        modeSlot: AtomicReference<ActiveOrderContext?>,
         snap: OrderStatusSnapshot,
         onTerminalEvent: (String) -> Unit
     ): Boolean {
         prev.cancelError = null
         prev.cancelClaimed.set(true)
-        latestSubmittedOrder.compareAndSet(prev, null)
+        modeSlot.compareAndSet(prev, null)
         val msg = "Prior walk-up order ${prev.orderId} filled (${formatFilledQty(snap.filledQuantity)} qty, status=${snap.normalizedStatus}) — aborted restart to prevent duplicate fill; verify position before retrying."
         _state.value = WalkUpState(isActive = false, orderId = prev.orderId, statusMessage = msg)
         onTerminalEvent(msg)
@@ -222,6 +267,7 @@ class MidPriceWalkUpController(
 
     private suspend fun verifyPriorOrderCanceledFailClosed(
         prev: ActiveOrderContext,
+        modeSlot: AtomicReference<ActiveOrderContext?>,
         onTerminalEvent: (String) -> Unit
     ): Boolean {
         // H-2: Query broker status first unless a fresh DELETE just fired in finally and needs settlement delay
@@ -231,11 +277,11 @@ class MidPriceWalkUpController(
                 if (isTerminalZeroFill(initialSnap)) {
                     prev.cancelError = null
                     prev.cancelClaimed.set(true)
-                    latestSubmittedOrder.compareAndSet(prev, null)
+                    modeSlot.compareAndSet(prev, null)
                     return true
                 }
                 if (isTerminalWithFill(initialSnap)) {
-                    return handlePriorOrderFilledOnRestart(prev, initialSnap, onTerminalEvent)
+                    return handlePriorOrderFilledOnRestart(prev, modeSlot, initialSnap, onTerminalEvent)
                 }
             }
 
@@ -252,11 +298,11 @@ class MidPriceWalkUpController(
                     if (postFailSnap != null) {
                         if (isTerminalZeroFill(postFailSnap)) {
                             prev.cancelError = null
-                            latestSubmittedOrder.compareAndSet(prev, null)
+                            modeSlot.compareAndSet(prev, null)
                             return true
                         }
                         if (isTerminalWithFill(postFailSnap)) {
-                            return handlePriorOrderFilledOnRestart(prev, postFailSnap, onTerminalEvent)
+                            return handlePriorOrderFilledOnRestart(prev, modeSlot, postFailSnap, onTerminalEvent)
                         }
                     }
                     val errMsg = cancelRes.exceptionOrNull()?.message ?: "cancel failed"
@@ -291,11 +337,11 @@ class MidPriceWalkUpController(
             }
         if (isTerminalZeroFill(priorSnap)) {
             prev.cancelError = null
-            latestSubmittedOrder.compareAndSet(prev, null)
+            modeSlot.compareAndSet(prev, null)
             return true
         }
         if (isTerminalWithFill(priorSnap)) {
-            return handlePriorOrderFilledOnRestart(prev, priorSnap, onTerminalEvent)
+            return handlePriorOrderFilledOnRestart(prev, modeSlot, priorSnap, onTerminalEvent)
         }
         val msg = "Walk-Up restart aborted: prior order ${prev.orderId} remained ${priorSnap.normalizedStatus} (filled=${priorSnap.filledQuantity})."
         _state.value = WalkUpState(isActive = false, orderId = prev.orderId, statusMessage = msg)
@@ -316,6 +362,7 @@ class MidPriceWalkUpController(
         onTerminalEvent: (String) -> Unit
     ) {
         executionMutex.withLock {
+            val modeSlot = slotFor(startingTicketInitial.executionMode)
             var trackedCtx: ActiveOrderContext? = null
             var cleanTerminalExit = false
 
@@ -339,7 +386,7 @@ class MidPriceWalkUpController(
                                     scope = scope
                                 )
                                 newlySubmittedCtx = ctx
-                                latestSubmittedOrder.set(ctx)
+                                modeSlot.set(ctx)
                             }
                         }
                     }
@@ -366,7 +413,7 @@ class MidPriceWalkUpController(
 
                 if (initialStatus == "UNTRACKED" || initialSubmission.orderId.isBlank()) {
                     cleanTerminalExit = true
-                    latestSubmittedOrder.set(null)
+                    modeSlot.set(null)
                     _state.value = WalkUpState(
                         isActive = false,
                         statusMessage = "Walk-Up halted: initial order accepted without tracking ID — verify in Schwab."
@@ -381,7 +428,7 @@ class MidPriceWalkUpController(
 
                 if (initialStatus == "FILLED") {
                     cleanTerminalExit = true
-                    latestSubmittedOrder.set(null)
+                    modeSlot.set(null)
                     _state.value = WalkUpState(
                         isActive = false,
                         orderId = activeOrderId,
@@ -427,7 +474,7 @@ class MidPriceWalkUpController(
 
                     if (statusSnapshot.isConfirmedFullyFilled) {
                         cleanTerminalExit = true
-                        trackedCtx?.let { latestSubmittedOrder.compareAndSet(it, null) }
+                        trackedCtx?.let { modeSlot.compareAndSet(it, null) }
                         _state.value = WalkUpState(
                             isActive = false,
                             orderId = activeOrderId,
@@ -441,7 +488,7 @@ class MidPriceWalkUpController(
 
                     if (liveStatus == "PARTIALLY_FILLED" || statusSnapshot.filledQuantity > 0.0) {
                         cleanTerminalExit = true
-                        trackedCtx?.let { latestSubmittedOrder.compareAndSet(it, null) }
+                        trackedCtx?.let { modeSlot.compareAndSet(it, null) }
                         val filledQty = statusSnapshot.filledQuantity
                         val remQty = statusSnapshot.remainingQuantity ?: 0.0
                         _state.value = WalkUpState(
@@ -458,7 +505,7 @@ class MidPriceWalkUpController(
 
                     if (liveStatus in TERMINAL_NON_WORKING_STATUSES) {
                         cleanTerminalExit = true
-                        trackedCtx?.let { latestSubmittedOrder.compareAndSet(it, null) }
+                        trackedCtx?.let { modeSlot.compareAndSet(it, null) }
                         _state.value = WalkUpState(
                             isActive = false,
                             orderId = activeOrderId,
@@ -482,7 +529,7 @@ class MidPriceWalkUpController(
                     if (ceilingReached) {
                         cleanTerminalExit = true
                         // M-3 Safeguard: Transfer ownership of resting limit order to Working Orders
-                        trackedCtx?.let { latestSubmittedOrder.compareAndSet(it, null) }
+                        trackedCtx?.let { modeSlot.compareAndSet(it, null) }
                         _state.value = WalkUpState(
                             isActive = false,
                             orderId = activeOrderId,
@@ -542,9 +589,9 @@ class MidPriceWalkUpController(
                                     scope = scope
                                 )
                                 replacedCtx = nextCtx
-                                latestSubmittedOrder.set(nextCtx)
+                                modeSlot.set(nextCtx)
                             } else {
-                                latestSubmittedOrder.set(null)
+                                modeSlot.set(null)
                             }
                         }
                     }.getOrElse { err ->
@@ -571,7 +618,7 @@ class MidPriceWalkUpController(
 
                             if (repStatus == "UNTRACKED" || rep.orderId.isBlank()) {
                                 cleanTerminalExit = true
-                                latestSubmittedOrder.set(null)
+                                modeSlot.set(null)
                                 _state.value = WalkUpState(
                                     isActive = false,
                                     orderId = rep.orderId.ifBlank { null },
@@ -585,7 +632,7 @@ class MidPriceWalkUpController(
 
                             if (repStatus == "FILLED") {
                                 cleanTerminalExit = true
-                                latestSubmittedOrder.set(null)
+                                modeSlot.set(null)
                                 _state.value = WalkUpState(
                                     isActive = false,
                                     orderId = rep.orderId,
@@ -606,7 +653,7 @@ class MidPriceWalkUpController(
                         is ReplaceOrderOutcome.AbortedAlreadyFilled -> {
                             cleanTerminalExit = true
                             trackedCtx?.cancelClaimed?.set(true)
-                            trackedCtx?.let { latestSubmittedOrder.compareAndSet(it, null) }
+                            trackedCtx?.let { modeSlot.compareAndSet(it, null) }
                             trackedCtx = null
                             val detail = if (outcome.filledQuantity > 0.0 && outcome.remainingQuantity > 0.0) {
                                 "${outcome.priorStatus} (filled=${outcome.filledQuantity.toInt()}, remaining=${outcome.remainingQuantity.toInt()})"
@@ -642,7 +689,7 @@ class MidPriceWalkUpController(
                 }
             } finally {
                 // C-4/C-5 + H-2 Safeguard: NonCancellable cancel on coroutine cancellation; inspect broker status on failure
-                val orphanCtx = trackedCtx ?: latestSubmittedOrder.get()
+                val orphanCtx = trackedCtx ?: modeSlot.get()
                 if (!cleanTerminalExit && cancelOrderOnCoroutineCancel && orphanCtx != null && orphanCtx.orderId.isNotBlank()) {
                     if (orphanCtx.cancelClaimed.compareAndSet(false, true)) {
                         withContext(NonCancellable) {
@@ -660,9 +707,9 @@ class MidPriceWalkUpController(
                                 if (postFailSnap != null && isTerminalZeroFill(postFailSnap)) {
                                     orphanCtx.cancelError = null
                                     orphanCtx.settleWaitNeeded = false
-                                    latestSubmittedOrder.compareAndSet(orphanCtx, null)
+                                    modeSlot.compareAndSet(orphanCtx, null)
                                 } else if (postFailSnap != null && isTerminalWithFill(postFailSnap)) {
-                                    // Keep latestSubmittedOrder so caller surfaces the fill and blocks duplicate restart
+                                    // Keep modeSlot so caller surfaces the fill and blocks duplicate restart
                                     orphanCtx.cancelError = null
                                     orphanCtx.settleWaitNeeded = false
                                 } else {
@@ -694,9 +741,12 @@ class MidPriceWalkUpController(
     fun cancelWalkUp(cancelWorkingOrder: Boolean = true) {
         // C-2/C-3 + H-3: Capture epoch synchronously; never mutate cancelOrderOnCoroutineCancel unlocked
         val cancelEpoch = operationEpoch.incrementAndGet()
-        val cancelScope = synchronized(sessionLock) {
+        val (activeModeSnap, cancelScope) = synchronized(sessionLock) {
             manualPromptAckCallback = null
-            latestSubmittedOrder.get()?.scope ?: lastKnownScope
+            val m = activeExecutionMode
+            val ctx = (m?.let { slotFor(it).get() })
+                ?: ExecutionMode.entries.firstNotNullOfOrNull { slotFor(it).get() }
+            m to (ctx?.scope ?: lastKnownScope)
         }
 
         if (cancelScope == null) {
@@ -704,11 +754,14 @@ class MidPriceWalkUpController(
                 cancelOrderOnCoroutineCancel = cancelWorkingOrder
                 val j = activeJob
                 activeJob = null
-                j to latestSubmittedOrder.get()
+                activeExecutionMode = null
+                val ctx = (activeModeSnap?.let { slotFor(it).get() })
+                    ?: ExecutionMode.entries.firstNotNullOfOrNull { slotFor(it).get() }
+                j to ctx
             }
             jobToCancel?.cancel()
             if (!cancelWorkingOrder && hadTracked != null) {
-                latestSubmittedOrder.compareAndSet(hadTracked, null)
+                slotFor(hadTracked.executionMode).compareAndSet(hadTracked, null)
             }
             _state.value = WalkUpState(
                 isActive = false,
@@ -728,27 +781,30 @@ class MidPriceWalkUpController(
                         }
                     }
                     lifecycleMutex.withLock {
-                        // H-3: Check epoch BEFORE mutating cancelOrderOnCoroutineCancel, activeJob, or latestSubmittedOrder
+                        // H-3: Check epoch BEFORE mutating cancelOrderOnCoroutineCancel, activeJob, or tracked order slot
                         if (operationEpoch.get() != cancelEpoch) return@withLock
 
-                        val jobToCancel = synchronized(sessionLock) {
+                        val (jobToCancel, modeToCancel) = synchronized(sessionLock) {
                             cancelOrderOnCoroutineCancel = cancelWorkingOrder
                             manualPromptAckCallback = null
                             val current = activeJob
+                            val currentMode = activeExecutionMode
                             activeJob = null
-                            current
+                            activeExecutionMode = null
+                            current to currentMode
                         }
                         if (jobToCancel != null) {
                             runCatching { jobToCancel.cancelAndJoin() }
                         }
                         if (operationEpoch.get() != cancelEpoch) return@withLock
 
-                        val ctx = latestSubmittedOrder.get()
+                        val ctx = (modeToCancel?.let { slotFor(it).get() })
+                            ?: ExecutionMode.entries.firstNotNullOfOrNull { slotFor(it).get() }
                         if (cancelWorkingOrder && ctx != null && ctx.orderId.isNotBlank()) {
-                            cancelTrackedOrderForStopLocked(ctx)
+                            cancelTrackedOrderForStopLocked(ctx, slotFor(ctx.executionMode))
                         } else {
                             if (!cancelWorkingOrder && ctx != null) {
-                                latestSubmittedOrder.compareAndSet(ctx, null)
+                                slotFor(ctx.executionMode).compareAndSet(ctx, null)
                             }
                             _state.value = WalkUpState(
                                 isActive = false,
@@ -765,11 +821,73 @@ class MidPriceWalkUpController(
         }
     }
 
-    private suspend fun cancelTrackedOrderForStopLocked(ctx: ActiveOrderContext) {
-        // H-2: Query broker status first so already-terminal orders clear latestSubmittedOrder cleanly
+    suspend fun cancelWalkUpAndAwait(
+        mode: ExecutionMode? = null,
+        cancelWorkingOrder: Boolean = true
+    ): Result<Unit> {
+        val cancelEpoch = operationEpoch.incrementAndGet()
+        synchronized(sessionLock) {
+            manualPromptAckCallback = null
+        }
+        while (true) {
+            val pending = pendingCancelJobRef.get()
+            if (pending == null || pending.isCompleted) break
+            runCatching { pending.join() }
+        }
+        return lifecycleMutex.withLock {
+            if (operationEpoch.get() != cancelEpoch) {
+                return@withLock Result.failure(
+                    CancellationException("Walk-Up cancel superseded by newer Walk-Up operation.")
+                )
+            }
+            val jobToCancel = synchronized(sessionLock) {
+                if (mode == null || activeExecutionMode == mode) {
+                    cancelOrderOnCoroutineCancel = cancelWorkingOrder
+                    manualPromptAckCallback = null
+                    val current = activeJob
+                    activeJob = null
+                    activeExecutionMode = null
+                    current
+                } else {
+                    null
+                }
+            }
+            if (jobToCancel != null) {
+                runCatching { jobToCancel.cancelAndJoin() }
+            }
+            val targetModes = if (mode != null) listOf(mode) else ExecutionMode.entries
+            for (targetMode in targetModes) {
+                val slot = slotFor(targetMode)
+                val ctx = slot.get()
+                if (ctx != null && ctx.orderId.isNotBlank()) {
+                    if (cancelWorkingOrder) {
+                        val res = cancelTrackedOrderForStopLocked(ctx, slot)
+                        if (res.isFailure) {
+                            return@withLock res
+                        }
+                    } else {
+                        slot.compareAndSet(ctx, null)
+                    }
+                }
+            }
+            if (jobToCancel != null && _state.value.isActive) {
+                _state.value = WalkUpState(
+                    isActive = false,
+                    statusMessage = "Mid-Price Walk-Up canceled."
+                )
+            }
+            Result.success(Unit)
+        }
+    }
+
+    private suspend fun cancelTrackedOrderForStopLocked(
+        ctx: ActiveOrderContext,
+        modeSlot: AtomicReference<ActiveOrderContext?>
+    ): Result<Unit> {
+        // H-2: Query broker status first so already-terminal orders clear modeSlot cleanly
         val initialSnap = orderRepository.getOrderStatus(ctx.accountHash, ctx.orderId).getOrNull()
-        if (initialSnap != null && applyTerminalBrokerSnapshotOnCancel(ctx, initialSnap)) {
-            return
+        if (initialSnap != null && applyTerminalBrokerSnapshotOnCancel(ctx, modeSlot, initialSnap)) {
+            return Result.success(Unit)
         }
 
         _state.value = WalkUpState(
@@ -789,59 +907,66 @@ class MidPriceWalkUpController(
                 ctx.cancelError = null
                 ctx.settleWaitNeeded = true
                 val afterCancelSnap = orderRepository.getOrderStatus(ctx.accountHash, ctx.orderId).getOrNull()
-                if (afterCancelSnap != null && applyTerminalBrokerSnapshotOnCancel(ctx, afterCancelSnap)) {
-                    return
+                if (afterCancelSnap != null && applyTerminalBrokerSnapshotOnCancel(ctx, modeSlot, afterCancelSnap)) {
+                    return Result.success(Unit)
                 }
                 _state.value = WalkUpState(
                     isActive = false,
                     orderId = ctx.orderId,
                     statusMessage = "Mid-Price Walk-Up canceled (order ${ctx.orderId} canceled)."
                 )
+                return Result.success(Unit)
             } else {
                 val afterFailureSnap = orderRepository.getOrderStatus(ctx.accountHash, ctx.orderId).getOrNull()
-                if (afterFailureSnap != null && applyTerminalBrokerSnapshotOnCancel(ctx, afterFailureSnap)) {
-                    return
+                if (afterFailureSnap != null && applyTerminalBrokerSnapshotOnCancel(ctx, modeSlot, afterFailureSnap)) {
+                    return Result.success(Unit)
                 }
                 val errMsg = res.exceptionOrNull()?.message ?: "cancel failed"
                 ctx.cancelError = errMsg
                 ctx.cancelClaimed.set(false)
+                val statusMsg = "Mid-Price Walk-Up stopped, but canceling order ${ctx.orderId} failed: $errMsg"
                 _state.value = WalkUpState(
                     isActive = false,
                     orderId = ctx.orderId,
-                    statusMessage = "Mid-Price Walk-Up stopped, but canceling order ${ctx.orderId} failed: $errMsg"
+                    statusMessage = statusMsg
                 )
+                return Result.failure(IllegalStateException(statusMsg, res.exceptionOrNull()))
             }
         } else if (ctx.cancelError != null) {
             val recoverySnap = orderRepository.getOrderStatus(ctx.accountHash, ctx.orderId).getOrNull()
-            if (recoverySnap != null && applyTerminalBrokerSnapshotOnCancel(ctx, recoverySnap)) {
-                return
+            if (recoverySnap != null && applyTerminalBrokerSnapshotOnCancel(ctx, modeSlot, recoverySnap)) {
+                return Result.success(Unit)
             }
+            val statusMsg = "Mid-Price Walk-Up stopped, but canceling order ${ctx.orderId} failed: ${ctx.cancelError}"
             _state.value = WalkUpState(
                 isActive = false,
                 orderId = ctx.orderId,
-                statusMessage = "Mid-Price Walk-Up stopped, but canceling order ${ctx.orderId} failed: ${ctx.cancelError}"
+                statusMessage = statusMsg
             )
+            return Result.failure(IllegalStateException(statusMsg))
         } else {
             val afterPriorCancelSnap = orderRepository.getOrderStatus(ctx.accountHash, ctx.orderId).getOrNull()
-            if (afterPriorCancelSnap != null && applyTerminalBrokerSnapshotOnCancel(ctx, afterPriorCancelSnap)) {
-                return
+            if (afterPriorCancelSnap != null && applyTerminalBrokerSnapshotOnCancel(ctx, modeSlot, afterPriorCancelSnap)) {
+                return Result.success(Unit)
             }
             _state.value = WalkUpState(
                 isActive = false,
                 orderId = ctx.orderId,
                 statusMessage = "Mid-Price Walk-Up canceled (order ${ctx.orderId} canceled)."
             )
+            return Result.success(Unit)
         }
     }
 
     private fun applyTerminalBrokerSnapshotOnCancel(
         ctx: ActiveOrderContext,
+        modeSlot: AtomicReference<ActiveOrderContext?>,
         snap: OrderStatusSnapshot
     ): Boolean {
         if (isTerminalZeroFill(snap)) {
             ctx.cancelError = null
             ctx.cancelClaimed.set(true)
-            latestSubmittedOrder.compareAndSet(ctx, null)
+            modeSlot.compareAndSet(ctx, null)
             _state.value = WalkUpState(
                 isActive = false,
                 orderId = ctx.orderId,
@@ -852,7 +977,7 @@ class MidPriceWalkUpController(
         if (isTerminalWithFill(snap)) {
             ctx.cancelError = null
             ctx.cancelClaimed.set(true)
-            latestSubmittedOrder.compareAndSet(ctx, null)
+            modeSlot.compareAndSet(ctx, null)
             _state.value = WalkUpState(
                 isActive = false,
                 orderId = ctx.orderId,
@@ -889,5 +1014,11 @@ class MidPriceWalkUpController(
             "REJECTED",
             "EXPIRED"
         )
+
+        fun isDebitOrder(orderType: OrderType, legs: List<OrderLeg>): Boolean =
+            orderType != OrderType.NET_CREDIT &&
+                !(orderType == OrderType.LIMIT &&
+                    legs.size == 1 &&
+                    legs.first().side.name.startsWith("SELL"))
     }
 }

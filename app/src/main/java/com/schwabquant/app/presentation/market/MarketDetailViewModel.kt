@@ -30,6 +30,14 @@ import com.schwabquant.app.core.quant.VolRankCalculator
 import com.schwabquant.app.core.quant.analyzer.AnalyzerChartOverlayBuilder
 import com.schwabquant.app.core.quant.analyzer.AnalyzerChartOverlaysPayload
 import com.schwabquant.app.core.quant.analyzer.StockAnalyzerEngine
+import com.schwabquant.app.core.quant.chandelier.ChandelierAnchorMode
+import com.schwabquant.app.core.quant.chandelier.ChandelierBar
+import com.schwabquant.app.core.quant.chandelier.ChandelierConfig
+import com.schwabquant.app.core.quant.chandelier.ChandelierEvent
+import com.schwabquant.app.core.quant.chandelier.ChandelierExitEngine
+import com.schwabquant.app.core.quant.chandelier.ChandelierPhase
+import com.schwabquant.app.core.quant.chandelier.ChandelierTickRounder
+import com.schwabquant.app.core.quant.chandelier.PositionSide
 import com.schwabquant.app.core.quant.studies.ComputedStudyOutput
 import com.schwabquant.app.core.quant.studies.StudyBarInput
 import com.schwabquant.app.core.quant.studies.StudyInstance
@@ -139,6 +147,23 @@ enum class MarketDetailTab(val label: String) {
 
 typealias MarketDataOrigin = com.schwabquant.app.domain.model.MarketDataOrigin
 
+data class ChandelierTelemetryUiModel(
+    val side: PositionSide,
+    val anchorMode: ChandelierAnchorMode,
+    val phase: ChandelierPhase,
+    val activeStop: Double,
+    val entryReferencePrice: Double,
+    val initialStop: Double,
+    val peakR: Double,
+    val activeK: Double,
+    val atr: Double?,
+    val atrReady: Boolean,
+    val atrPeriod: Int,
+    val stopDistancePct: Double?,
+    val isPositionAnchored: Boolean,
+    val triggered: Boolean
+)
+
 data class MarketDetailUiState(
     val symbol: String = "SPY",
     val activeTab: MarketDetailTab = MarketDetailTab.CHART,
@@ -211,6 +236,8 @@ data class MarketDetailUiState(
     val newsFeed: MarketNewsFeedResult? = null,
     val isLoadingNews: Boolean = false,
     val newsErrorMessage: String? = null,
+    val chandelierAnchorMode: ChandelierAnchorMode = ChandelierAnchorMode.HIGHEST_CLOSE,
+    val chandelierTelemetry: ChandelierTelemetryUiModel? = null,
     val snackbarMessage: String? = null
 ) {
     val isShowingDemoData: Boolean
@@ -361,6 +388,7 @@ class MarketDetailViewModel(
     private var quotePollJob: Job? = null
     private var studyComputeJob: Job? = null
     private var bridgeSerializeJob: Job? = null
+    private var chandelierComputeJob: Job? = null
     private var newsLoadJob: Job? = null
     private var isScreenVisible = false
     private var currentThemeType: AppThemeType = AppThemeType.OLED_NIGHT
@@ -415,6 +443,7 @@ class MarketDetailViewModel(
         signalsRefreshJob = null
         studyComputeJob?.cancel()
         bridgeSerializeJob?.cancel()
+        chandelierComputeJob?.cancel()
         newsLoadJob?.cancel()
         activeBridgeMinEpochSeconds = null
         activeChainLoadMode = null
@@ -467,6 +496,7 @@ class MarketDetailViewModel(
                 newsFeed = null,
                 isLoadingNews = false,
                 newsErrorMessage = null,
+                chandelierTelemetry = null,
                 analyzerChartOverlays = null,
                 analyzerOverlayOrigin = MarketDataOrigin.NONE,
                 analyzerOverlaysJson = null
@@ -481,6 +511,7 @@ class MarketDetailViewModel(
         if (_state.value.timeframe == timeframe) return
         studyComputeJob?.cancel()
         bridgeSerializeJob?.cancel()
+        chandelierComputeJob?.cancel()
         activeBridgeMinEpochSeconds = null
         _state.update { cur ->
             val updated = cur.copy(timeframe = timeframe, crosshair = CrosshairTelemetry())
@@ -713,6 +744,14 @@ class MarketDetailViewModel(
         if (_state.value.overlayToggles.anyAnalyzerOverlayEnabled) {
             loadSignalsIfNeeded()
         }
+    }
+
+    fun toggleChandelierStop() = updateToggles { copy(showChandelierStop = !showChandelierStop) }
+
+    fun setChandelierAnchorMode(mode: ChandelierAnchorMode) {
+        if (_state.value.chandelierAnchorMode == mode) return
+        _state.update { it.copy(chandelierAnchorMode = mode) }
+        recomputeChandelierTelemetry()
     }
 
     fun cycleRsiMode() {
@@ -1055,12 +1094,16 @@ class MarketDetailViewModel(
         viewModelScope.launch {
             val activeMode = preferences.executionMode.first()
             val symbol = _state.value.symbol
+            val isTakeProfit = ruleType == SentinelRuleType.TAKE_PROFIT
             val rule = SentinelRule(
                 symbol = symbol,
                 category = AssetCategory.EQUITY,
                 ruleType = ruleType,
                 triggerPrice = triggerPrice,
                 quantity = quantity,
+                holdSeconds = if (isTakeProfit) 0 else 15,
+                minConsecutiveTicks = if (isTakeProfit) 1 else 3,
+                sweepBufferPct = 0.0,
                 isShortPosition = ruleType == SentinelRuleType.SHORT_STOP_LOSS,
                 session = TradingSession.SEAMLESS,
                 status = SentinelRuleStatus.ARMED,
@@ -1515,6 +1558,7 @@ class MarketDetailViewModel(
         signalsRefreshJob?.cancel()
         studyComputeJob?.cancel()
         bridgeSerializeJob?.cancel()
+        chandelierComputeJob?.cancel()
         newsLoadJob?.cancel()
         activeBridgeMinEpochSeconds = null
     }
@@ -2018,6 +2062,7 @@ class MarketDetailViewModel(
                 }
                 if (shouldPurgeDemoChart) {
                     bridgeSerializeJob?.cancel()
+                    chandelierComputeJob?.cancel()
                     activeBridgeMinEpochSeconds = null
                 }
                 if (cancelShadowChartJob) {
@@ -2116,11 +2161,14 @@ class MarketDetailViewModel(
                         },
                         analyzerChartOverlays = nextOverlays,
                         analyzerOverlayOrigin = nextOverlayOrigin,
-                        analyzerOverlaysJson = ChartBridgePayloadBuilder.serializeAnalyzerOverlays(nextOverlays)
+                        analyzerOverlaysJson = ChartBridgePayloadBuilder.serializeAnalyzerOverlays(nextOverlays),
+                        chandelierTelemetry = if (shouldPurgeDemoChart) null else latest.chandelierTelemetry
                     ).withUpdatedLegend()
                 }
                 if (willReloadLiveChart) {
                     loadCandles(_state.value.symbol, _state.value.timeframe, forceRefresh = true)
+                } else if (!shouldPurgeDemoChart && _state.value.candles.isNotEmpty()) {
+                    recomputeChandelierTelemetry()
                 }
                 if (willReloadLiveChain) {
                     loadChainAndOptimizer(_state.value.symbol, forceRefresh = true)
@@ -2354,6 +2402,7 @@ class MarketDetailViewModel(
     private fun loadCandles(symbol: String, timeframe: ChartTimeframe, forceRefresh: Boolean) {
         val loadGen = tickerLoadGeneration.get()
         chartLoadJob?.cancel()
+        chandelierComputeJob?.cancel()
         activeCandleLoadMode = null
         chartLoadJob = viewModelScope.launch {
             _state.update { it.copy(isLoadingChart = true) }
@@ -2431,9 +2480,12 @@ class MarketDetailViewModel(
                 val studyZone = ChartTimeframeMapper.NEW_YORK_ZONE
                 val activeStudiesSnap = _state.value.activeStudies
                 val togglesSnap = _state.value.overlayToggles
+                val anchorModeSnap = _state.value.chandelierAnchorMode
+                val accountHashSnap = latestAccountSummary?.accountHash
+                val positionsSnap = latestUnderlyingPositions.toList()
                 val themeSnap = ChartThemeMapper.fromAppTheme(currentThemeType)
-                val (computedStudiesNow, chartDataResult, studiesPayloadJsonNow) = if (finalCandles.isEmpty()) {
-                    Triple(emptyList<ComputedStudyOutput>(), null, null)
+                val (computedStudiesNow, chartDataResult, studiesPayloadJsonNow, chandelierNow) = if (finalCandles.isEmpty()) {
+                    ChartComputationOutputs(emptyList(), null, null, null)
                 } else {
                     withContext(defaultDispatcher) {
                         val computed = toSStudyEngine.computeAll(
@@ -2460,7 +2512,15 @@ class MarketDetailViewModel(
                             timeframe = timeframe,
                             minEpochSeconds = chartRes.minEpochSeconds
                         )
-                        Triple(computed, chartRes, studiesJson)
+                        val chandelier = computeChandelierTelemetry(
+                            candles = finalCandles,
+                            timeframe = timeframe,
+                            executionMode = commitMode,
+                            accountHash = accountHashSnap,
+                            positions = positionsSnap,
+                            anchorMode = anchorModeSnap
+                        )
+                        ChartComputationOutputs(computed, chartRes, studiesJson, chandelier)
                     }
                 }
                 val finalChartOrigin = when {
@@ -2487,6 +2547,7 @@ class MarketDetailViewModel(
                             computedStudies = computedStudiesNow,
                             chartDataJson = chartDataResult?.json,
                             studiesPayloadJson = studiesPayloadJsonNow,
+                            chandelierTelemetry = chandelierNow,
                             chartResetCounter = latest.chartResetCounter + 1,
                             latestLiveBar = null,
                             spotPrice = nextSpot,
@@ -3148,6 +3209,263 @@ class MarketDetailViewModel(
         )
         return payload to report.origin
     }
+
+    private fun recomputeChandelierTelemetry() {
+        val snap = _state.value
+        val loadGen = tickerLoadGeneration.get()
+        val targetSymbol = snap.symbol
+        val candles = snap.candles
+        val timeframe = snap.timeframe
+        val mode = snap.executionMode
+        val anchorMode = snap.chandelierAnchorMode
+        val accountHash = latestAccountSummary?.accountHash
+        val positions = latestUnderlyingPositions.toList()
+
+        chandelierComputeJob?.cancel()
+        if (candles.isEmpty()) {
+            _state.update { it.copy(chandelierTelemetry = null) }
+            return
+        }
+        chandelierComputeJob = viewModelScope.launch {
+            try {
+                val computed = withContext(defaultDispatcher) {
+                    computeChandelierTelemetry(
+                        candles = candles,
+                        timeframe = timeframe,
+                        executionMode = mode,
+                        accountHash = accountHash,
+                        positions = positions,
+                        anchorMode = anchorMode
+                    )
+                }
+                if (loadGen != tickerLoadGeneration.get() ||
+                    !matchesSymbol(_state.value.symbol, targetSymbol)
+                ) {
+                    return@launch
+                }
+                _state.update { latest ->
+                    if (loadGen != tickerLoadGeneration.get() ||
+                        !matchesSymbol(latest.symbol, targetSymbol) ||
+                        latest.timeframe != timeframe ||
+                        latest.chandelierAnchorMode != anchorMode ||
+                        latest.executionMode != mode
+                    ) {
+                        latest
+                    } else {
+                        latest.copy(chandelierTelemetry = computed)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            }
+        }
+    }
+
+    private fun computeChandelierTelemetry(
+        candles: List<ChartCandle>,
+        timeframe: ChartTimeframe,
+        executionMode: ExecutionMode,
+        accountHash: String?,
+        positions: List<Position>,
+        anchorMode: ChandelierAnchorMode
+    ): ChandelierTelemetryUiModel? {
+        val bars = candles.mapNotNull { candle ->
+            val o = candle.open
+            val h = candle.high
+            val l = candle.low
+            val c = candle.close
+            if (!o.isFinite() || !h.isFinite() || !l.isFinite() || !c.isFinite() ||
+                o <= 0.0 || h <= 0.0 || l <= 0.0 || c <= 0.0 ||
+                h < maxOf(o, c) || l > minOf(o, c)
+            ) {
+                null
+            } else {
+                ChandelierBar(
+                    epochSeconds = candle.epochSeconds,
+                    open = o,
+                    high = h,
+                    low = l,
+                    close = c,
+                    isSettled = true,
+                    isEntryBar = false
+                )
+            }
+        }
+        if (bars.size < 2) return null
+
+        val isIntraday = timeframe.isIntraday
+        val atrPeriod = if (isIntraday) {
+            ChandelierConfig.DEFAULT_INTRADAY_ATR_PERIOD
+        } else {
+            ChandelierConfig.DEFAULT_SWING_ATR_PERIOD
+        }
+        val kTiers = if (isIntraday) {
+            ChandelierConfig.DEFAULT_INTRADAY_K_TIERS
+        } else {
+            ChandelierConfig.DEFAULT_SWING_K_TIERS
+        }
+
+        // Shadow-Mode Firewall: never leak SHADOW_PAPER or shadow positions into LIVE mode.
+        val normalizedHash = accountHash?.trim().orEmpty()
+        val isShadowAccount = normalizedHash.equals("SHADOW_PAPER", ignoreCase = true) ||
+            normalizedHash.equals("SHADOW", ignoreCase = true)
+        val allowPosition = executionMode == ExecutionMode.SHADOW || !isShadowAccount
+        val heldEquity = if (allowPosition) {
+            positions.firstOrNull { pos ->
+                pos.category == AssetCategory.EQUITY &&
+                    pos.averageCost > BigDecimal.ZERO &&
+                    pos.quantity.compareTo(BigDecimal.ZERO) != 0 &&
+                    (executionMode == ExecutionMode.SHADOW || !pos.isShadowPosition)
+            }
+        } else {
+            null
+        }
+
+        val side: PositionSide
+        val isPositionAnchored: Boolean
+        val startIdx: Int
+        val entryPrice: Double
+        val rawInitialStop: Double
+
+        if (heldEquity != null) {
+            side = if (heldEquity.quantity < BigDecimal.ZERO) PositionSide.SHORT else PositionSide.LONG
+            isPositionAnchored = true
+            entryPrice = heldEquity.averageCost.toDouble()
+            if (!entryPrice.isFinite() || entryPrice <= 0.0) return null
+            startIdx = if (bars.size > atrPeriod) {
+                maxOf(atrPeriod, bars.size - 20).coerceAtMost(bars.size - 1)
+            } else {
+                0
+            }
+            val warmSeed = if (startIdx > 0) {
+                ChandelierExitEngine.warmUpAtr(bars.subList(0, startIdx), atrPeriod)
+            } else {
+                null
+            }
+            val atrOffset = if (warmSeed?.atrReady == true && warmSeed.atr.isFinite() && warmSeed.atr > 0.0) {
+                warmSeed.atr * 2.0
+            } else {
+                entryPrice * 0.02
+            }
+            val offset = maxOf(atrOffset, entryPrice * 0.02, 0.02)
+            rawInitialStop = if (side == PositionSide.LONG) {
+                (entryPrice - offset).coerceAtLeast(entryPrice * 0.5)
+            } else {
+                entryPrice + offset
+            }
+        } else {
+            side = PositionSide.LONG
+            isPositionAnchored = false
+            val baseSplit = if (bars.size > atrPeriod) {
+                maxOf(atrPeriod, bars.size - 20).coerceAtMost(bars.size - 1)
+            } else {
+                0
+            }
+            val searchEndExclusive = (bars.size - 1).coerceAtLeast(baseSplit + 1)
+            var swingLowIdx = baseSplit
+            var minLow = bars[baseSplit].low
+            for (idx in (baseSplit + 1) until searchEndExclusive) {
+                if (bars[idx].low < minLow) {
+                    minLow = bars[idx].low
+                    swingLowIdx = idx
+                }
+            }
+            startIdx = swingLowIdx
+            val warmSeed = if (startIdx > 0) {
+                ChandelierExitEngine.warmUpAtr(bars.subList(0, startIdx), atrPeriod)
+            } else {
+                null
+            }
+            val anchorBar = bars[startIdx]
+            entryPrice = anchorBar.close
+            if (!entryPrice.isFinite() || entryPrice <= 0.0) return null
+            val atrOffset = if (warmSeed?.atrReady == true && warmSeed.atr.isFinite() && warmSeed.atr > 0.0) {
+                warmSeed.atr * 2.0
+            } else {
+                entryPrice * 0.015
+            }
+            rawInitialStop = if (anchorBar.low < entryPrice - 0.02) {
+                anchorBar.low
+            } else {
+                (entryPrice - maxOf(atrOffset, 0.02)).coerceAtLeast(entryPrice * 0.5)
+            }
+        }
+
+        val warmSeed = if (startIdx > 0) {
+            ChandelierExitEngine.warmUpAtr(bars.subList(0, startIdx), atrPeriod)
+        } else {
+            null
+        }
+        val safeInitialStop = run {
+            val rounded = ChandelierTickRounder.roundConservative(rawInitialStop, side)
+            val validSide = if (side == PositionSide.LONG) rounded < entryPrice else rounded > entryPrice
+            if (validSide && rounded.isFinite() && rounded > 0.0) {
+                rounded
+            } else {
+                val fallback = if (side == PositionSide.LONG) entryPrice * 0.95 else entryPrice * 1.05
+                val roundedFallback = ChandelierTickRounder.roundConservative(fallback, side)
+                val fallbackValid = if (side == PositionSide.LONG) {
+                    roundedFallback < entryPrice
+                } else {
+                    roundedFallback > entryPrice
+                }
+                if (!fallbackValid || !roundedFallback.isFinite() || roundedFallback <= 0.0) return null
+                roundedFallback
+            }
+        }
+
+        val config = ChandelierConfig(
+            side = side,
+            atrPeriod = atrPeriod,
+            anchorMode = anchorMode,
+            kTiers = kTiers
+        )
+        var state = ChandelierExitEngine.initialize(
+            config = config,
+            entryPrice = entryPrice,
+            initialStop = safeInitialStop,
+            entryEpochSeconds = bars[startIdx].epochSeconds,
+            atrSeed = warmSeed
+        )
+        var lastEvent: ChandelierEvent? = null
+        for (idx in startIdx until bars.size) {
+            val bar = if (idx == startIdx) bars[idx].copy(isEntryBar = true) else bars[idx]
+            val result = ChandelierExitEngine.step(state, bar)
+            state = result.nextState
+            lastEvent = result.event
+        }
+
+        val finalStop = state.activeStop
+        if (!finalStop.isFinite() || finalStop <= 0.0) return null
+        val atrVal = state.atr?.takeIf { state.atrReady && it.isFinite() }
+        val peakRVal = state.peakR.takeIf { it.isFinite() } ?: 0.0
+        val activeKVal = state.activeK.takeIf { it.isFinite() } ?: kTiers.first().kMultiplier
+        val stopDist = lastEvent?.stopDistancePct?.takeIf { it.isFinite() }
+
+        return ChandelierTelemetryUiModel(
+            side = side,
+            anchorMode = anchorMode,
+            phase = state.phase,
+            activeStop = finalStop,
+            entryReferencePrice = state.entryPrice,
+            initialStop = state.initialStop,
+            peakR = peakRVal,
+            activeK = activeKVal,
+            atr = atrVal,
+            atrReady = state.atrReady && atrVal != null,
+            atrPeriod = atrPeriod,
+            stopDistancePct = stopDist,
+            isPositionAnchored = isPositionAnchored,
+            triggered = state.phase == ChandelierPhase.TRIGGERED
+        )
+    }
+
+    private data class ChartComputationOutputs(
+        val computedStudies: List<ComputedStudyOutput>,
+        val chartDataResult: ChartBridgePayloadBuilder.SerializedChartDataResult?,
+        val studiesPayloadJson: String?,
+        val chandelierTelemetry: ChandelierTelemetryUiModel?
+    )
 
     private fun postMessage(msg: String) {
         _state.update { it.copy(snackbarMessage = msg) }

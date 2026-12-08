@@ -14,6 +14,7 @@ import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.repository.AuthRepository
 import com.schwabquant.app.domain.repository.AuthSessionState
 import com.schwabquant.app.domain.repository.StoredCredentialsForm
+import com.schwabquant.app.domain.usecase.MidPriceWalkUpController
 import com.schwabquant.app.presentation.theme.AppThemeType
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,7 +47,8 @@ class SettingsViewModel @Inject constructor(
     private val preferences: AppPreferencesDataStore,
     private val authRepository: AuthRepository,
     private val biometricGate: BiometricGate,
-    private val credentialVault: CredentialVault
+    private val credentialVault: CredentialVault,
+    private val walkUpController: MidPriceWalkUpController
 ) : ViewModel() {
 
     private val biometricStatusState = MutableStateFlow(biometricGate.getHardwareStatus())
@@ -123,6 +125,20 @@ class SettingsViewModel @Inject constructor(
         if (!enableLive) {
             showLiveDialogState.value = false
             viewModelScope.launch {
+                if (walkUpController.hasActiveOrTrackedOrder(ExecutionMode.LIVE)) {
+                    isBusyState.value = true
+                    val cancelResult = walkUpController.cancelWalkUpAndAwait(
+                        mode = ExecutionMode.LIVE,
+                        cancelWorkingOrder = true
+                    )
+                    isBusyState.value = false
+                    if (cancelResult.isFailure) {
+                        statusMessageState.value = null
+                        errorMessageState.value = cancelResult.exceptionOrNull()?.message
+                            ?: "Cannot switch to Shadow Mode: failed to cancel active LIVE Walk-Up order."
+                        return@launch
+                    }
+                }
                 preferences.setLiveMode(false)
                 statusMessageState.value = "Switched to Shadow Mode (paper execution)."
             }

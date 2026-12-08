@@ -563,6 +563,88 @@ class MidPriceWalkUpControllerTest {
         assertTrue("ORD-2" in repo.canceledOrderIds)
     }
 
+    @Test
+    fun `HIGH-2 LIVE cancel failure retains LIVE slot without locking out SHADOW Walk-Up`() = runTest {
+        val repo = FakeWalkUpOrderRepository()
+        val controller = MidPriceWalkUpController(repo, restartCancelSettlementDelayMs = 0L)
+        val liveTicket = OrderTicket(
+            accountHash = "HASH_LIVE",
+            executionMode = ExecutionMode.LIVE,
+            orderType = OrderType.LIMIT,
+            session = TradingSession.NORMAL,
+            duration = OrderDuration.DAY,
+            limitPrice = BigDecimal("2.00"),
+            legs = listOf(OrderLeg("IWM   261218C00235000", AssetCategory.OPTION, OrderSide.BUY_TO_OPEN, 1))
+        )
+
+        controller.startWalkUp(this, liveTicket, BigDecimal("2.30"), intervalSeconds = 10)
+        runCurrent()
+        assertEquals("ORD-1", controller.state.value.orderId)
+
+        // Fail LIVE cancel while ORD-1 remains WORKING
+        repo.failCancelOrder = true
+        controller.cancelWalkUp(cancelWorkingOrder = true)
+        runCurrent()
+        assertTrue(controller.hasActiveOrTrackedOrder(ExecutionMode.LIVE))
+        assertFalse(controller.hasActiveOrTrackedOrder(ExecutionMode.SHADOW))
+
+        // SHADOW Walk-Up must start unblocked despite failed LIVE slot
+        repo.failCancelOrder = false
+        val shadowTicket = liveTicket.copy(
+            accountHash = "SHADOW_PAPER",
+            executionMode = ExecutionMode.SHADOW,
+            limitPrice = BigDecimal("3.00")
+        )
+        controller.startWalkUp(this, shadowTicket, BigDecimal("3.30"), intervalSeconds = 10)
+        runCurrent()
+        assertTrue(controller.state.value.isActive)
+        assertEquals("ORD-2", controller.state.value.orderId)
+        assertFalse("ORD-1" in repo.canceledOrderIds)
+
+        controller.cancelWalkUp(cancelWorkingOrder = true)
+        runCurrent()
+    }
+
+    @Test
+    fun `MEDIUM-2 and LOW-1 startWalkUp rejects inverted directional ceiling or floor and non-positive rounded stepAmount`() = runTest {
+        val repo = FakeWalkUpOrderRepository()
+        val controller = MidPriceWalkUpController(repo)
+
+        val buyTicket = OrderTicket(
+            accountHash = "SHADOW_PAPER",
+            executionMode = ExecutionMode.SHADOW,
+            orderType = OrderType.NET_DEBIT,
+            session = TradingSession.NORMAL,
+            duration = OrderDuration.DAY,
+            limitPrice = BigDecimal("5.00"),
+            legs = listOf(OrderLeg("IWM   261218C00235000", AssetCategory.OPTION, OrderSide.BUY_TO_OPEN, 1))
+        )
+        controller.startWalkUp(this, buyTicket, hardMaxCeiling = BigDecimal("4.90"))
+        runCurrent()
+        assertFalse(controller.state.value.isActive)
+        assertEquals(0, repo.submittedTickets.size)
+
+        val sellTicket = buyTicket.copy(
+            orderType = OrderType.NET_CREDIT,
+            legs = listOf(OrderLeg("IWM   261218C00235000", AssetCategory.OPTION, OrderSide.SELL_TO_OPEN, 1))
+        )
+        controller.startWalkUp(this, sellTicket, hardMaxCeiling = BigDecimal("5.10"))
+        runCurrent()
+        assertFalse(controller.state.value.isActive)
+        assertEquals(0, repo.submittedTickets.size)
+
+        // Sub-half-cent stepAmount rounds to 0.00 and must be rejected
+        controller.startWalkUp(this, buyTicket, hardMaxCeiling = BigDecimal("5.50"), stepAmount = BigDecimal("0.004"))
+        runCurrent()
+        assertFalse(controller.state.value.isActive)
+        assertEquals(0, repo.submittedTickets.size)
+
+        controller.startWalkUp(this, buyTicket, hardMaxCeiling = BigDecimal("5.50"), stepAmount = BigDecimal.ZERO)
+        runCurrent()
+        assertFalse(controller.state.value.isActive)
+        assertEquals(0, repo.submittedTickets.size)
+    }
+
     private class FakeWalkUpOrderRepository : OrderRepository {
         private var nextId = 1
         val submittedTickets = mutableListOf<OrderTicket>()

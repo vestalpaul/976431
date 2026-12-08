@@ -54,7 +54,8 @@ data class ChartOverlayToggles(
     val rsiMode: RsiPaneMode = RsiPaneMode.RSI_14,
     val showAnalyzerZones: Boolean = false,
     val showAnalyzerAvwap: Boolean = false,
-    val showAnalyzerLevels: Boolean = false
+    val showAnalyzerLevels: Boolean = false,
+    val showChandelierStop: Boolean = false
 ) {
     val anyAnalyzerOverlayEnabled: Boolean
         get() = showAnalyzerZones || showAnalyzerAvwap || showAnalyzerLevels
@@ -652,13 +653,43 @@ object ChartBridgePayloadBuilder {
     }
 }
 
+fun buildChandelierStopPriceLine(
+    activeStop: Double?,
+    enabled: Boolean
+): JsPriceLine? {
+    if (!enabled || activeStop == null || !activeStop.isFinite() || activeStop <= 0.0) {
+        return null
+    }
+    val rounded = roundBridgeDouble(activeStop)
+    if (!rounded.isFinite() || rounded <= 0.0) return null
+    return JsPriceLine(
+        price = rounded,
+        color = "#F59E0B",
+        lineWidth = 2,
+        dashed = true,
+        title = "CHANDELIER STOP"
+    )
+}
+
 fun resolveEffectiveBasePriceLines(
     baseLines: List<JsPriceLine>,
-    analyzerOverlays: AnalyzerChartOverlaysPayload?
+    analyzerOverlays: AnalyzerChartOverlaysPayload?,
+    chandelierStopLine: JsPriceLine? = null
 ): List<JsPriceLine> {
     val hasAnalyzerPositionCost = analyzerOverlays?.keyLevels?.any {
         it.style == AnalyzerChartOverlayBuilder.STYLE_POSITION_COST
     } == true
-    if (!hasAnalyzerPositionCost) return baseLines
-    return baseLines.filterNot { it.title == "AVG" }
+    val filteredBase = if (hasAnalyzerPositionCost) {
+        baseLines.filterNot { it.title == "AVG" }
+    } else {
+        baseLines
+    }
+    return if (chandelierStopLine != null &&
+        chandelierStopLine.price.isFinite() &&
+        chandelierStopLine.price > 0.0
+    ) {
+        filteredBase + chandelierStopLine
+    } else {
+        filteredBase
+    }
 }

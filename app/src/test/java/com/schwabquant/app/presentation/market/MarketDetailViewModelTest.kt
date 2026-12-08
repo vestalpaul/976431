@@ -28,10 +28,13 @@ import com.schwabquant.app.core.quant.analyzer.LadderStateMachine
 import com.schwabquant.app.core.quant.analyzer.SectorOddsGroup
 import com.schwabquant.app.core.quant.analyzer.StockAnalyzerEngine
 import com.schwabquant.app.core.quant.analyzer.SupportResistanceZoneDetector
+import com.schwabquant.app.core.quant.chandelier.ChandelierAnchorMode
+import com.schwabquant.app.core.quant.chandelier.PositionSide
 import com.schwabquant.app.core.quant.studies.StudyPane
 import com.schwabquant.app.core.quant.studies.StudyType
 import com.schwabquant.app.core.quant.studies.ToSStudyCatalog
 import com.schwabquant.app.core.quant.studies.ToSStudyEngine
+import com.schwabquant.app.domain.model.AccountSummary
 import com.schwabquant.app.domain.model.AssetCategory
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.FundamentalSummary
@@ -62,6 +65,7 @@ import com.schwabquant.app.presentation.market.chart.ChartDataPayload
 import com.schwabquant.app.presentation.market.chart.ChartStudiesBridgePayload
 import com.schwabquant.app.presentation.market.chart.CrosshairTelemetry
 import com.schwabquant.app.presentation.market.chart.JsPriceLine
+import com.schwabquant.app.presentation.market.chart.buildChandelierStopPriceLine
 import com.schwabquant.app.presentation.market.chart.resolveEffectiveBasePriceLines
 import com.schwabquant.app.presentation.market.chart.sanitizeJsonForJsLiteral
 import com.schwabquant.app.presentation.navigation.NavRoutes
@@ -2356,6 +2360,251 @@ class MarketDetailViewModelTest {
                 volume = 2_000_000L + idx * 10_000L
             )
         }
+    }
+
+    private fun buildDailyTestCandles(
+        closes: List<Double>,
+        endDate: java.time.LocalDate = java.time.LocalDate.of(2026, 11, 20)
+    ): List<ChartCandle> {
+        val dates = mutableListOf<java.time.LocalDate>()
+        var cur = endDate
+        repeat(closes.size) {
+            dates.add(cur)
+            cur = cur.minusDays(1)
+            while (cur.dayOfWeek == java.time.DayOfWeek.SATURDAY || cur.dayOfWeek == java.time.DayOfWeek.SUNDAY) {
+                cur = cur.minusDays(1)
+            }
+        }
+        dates.reverse()
+        return closes.mapIndexed { idx, c ->
+            val epoch = dates[idx].atTime(16, 0).atZone(nyZone).toEpochSecond()
+            ChartCandle(
+                epochSeconds = epoch,
+                open = c - 0.5,
+                high = c + 1.0,
+                low = c - 1.0,
+                close = c,
+                volume = 2_000_000L + idx * 10_000L
+            )
+        }
+    }
+
+    @Test
+    fun `V2-5-2 ChandelierTelemetryUiModel populates deterministically for POSITION and PREVIEW anchors`() = runTest {
+        val closes = (0 until 40).map { idx -> 100.0 + idx * 1.5 }
+        val candles = buildDailyTestCandles(closes)
+
+        val flatHarness = createHarness(
+            symbol = "NVDA",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            liveCandles = candles,
+            initialExecutionMode = ExecutionMode.SHADOW
+        )
+        awaitInitialLoad(flatHarness.viewModel)
+
+        val previewTelemetry = flatHarness.viewModel.uiState.value.chandelierTelemetry
+        assertNotNull(previewTelemetry)
+        assertFalse(previewTelemetry!!.isPositionAnchored)
+        assertTrue(previewTelemetry.atrReady)
+        assertEquals(22, previewTelemetry.atrPeriod)
+        assertTrue(previewTelemetry.activeStop.isFinite() && previewTelemetry.activeStop > 0.0)
+        assertEquals(ChandelierAnchorMode.HIGHEST_CLOSE, previewTelemetry.anchorMode)
+
+        val heldPos = Position(
+            symbol = "NVDA",
+            underlyingSymbol = "NVDA",
+            category = AssetCategory.EQUITY,
+            quantity = java.math.BigDecimal("50"),
+            averageCost = java.math.BigDecimal("112.00"),
+            markPrice = java.math.BigDecimal("158.50"),
+            marketValue = java.math.BigDecimal("7925.00"),
+            unrealizedPnl = java.math.BigDecimal("2325.00"),
+            unrealizedPnlPercent = 41.5,
+            underlyingSpot = 158.50,
+            isShadowPosition = true
+        )
+        val posHarness = createHarness(
+            symbol = "NVDA",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            liveCandles = candles,
+            positions = listOf(heldPos),
+            initialExecutionMode = ExecutionMode.SHADOW
+        )
+        awaitInitialLoad(posHarness.viewModel)
+
+        val posTelemetry = posHarness.viewModel.uiState.value.chandelierTelemetry
+        assertNotNull(posTelemetry)
+        assertTrue(posTelemetry!!.isPositionAnchored)
+        assertEquals(PositionSide.LONG, posTelemetry.side)
+        assertEquals(112.0, posTelemetry.entryReferencePrice, 1e-6)
+        assertTrue(posTelemetry.activeStop.isFinite() && posTelemetry.activeStop > 0.0)
+    }
+
+    @Test
+    fun `V2-5-2 Shadow-Mode Firewall blocks SHADOW_PAPER positions in LIVE mode and purges demo Chandelier on SHADOW-to-LIVE`() = runTest {
+        val closes = (0 until 35).map { idx -> 200.0 + idx * 1.0 }
+        val liveCandles = buildDailyTestCandles(closes)
+        val shadowPos = Position(
+            symbol = "SPY",
+            underlyingSymbol = "SPY",
+            category = AssetCategory.EQUITY,
+            quantity = java.math.BigDecimal("25"),
+            averageCost = java.math.BigDecimal("185.00"),
+            markPrice = java.math.BigDecimal("234.00"),
+            marketValue = java.math.BigDecimal("5850.00"),
+            unrealizedPnl = java.math.BigDecimal("1225.00"),
+            unrealizedPnlPercent = 26.5,
+            underlyingSpot = 234.00,
+            isShadowPosition = true
+        )
+        val shadowAccount = AccountSummary(
+            accountHash = "SHADOW_PAPER",
+            maskedAccountNumber = "SHADOW",
+            executionMode = ExecutionMode.SHADOW,
+            netLiquidationValue = java.math.BigDecimal("100000"),
+            cashBalance = java.math.BigDecimal("50000"),
+            buyingPower = java.math.BigDecimal("100000"),
+            optionBuyingPower = java.math.BigDecimal("100000"),
+            dayPnl = java.math.BigDecimal.ZERO,
+            dayPnlPercent = 0.0,
+            portfolioSpyBetaWeightedDelta = 0.0,
+            updatedAtEpochMs = 1_795_120_000_000L
+        )
+
+        val liveHarness = createHarness(
+            symbol = "SPY",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            liveCandles = liveCandles,
+            positions = listOf(shadowPos),
+            accountSummary = shadowAccount,
+            initialExecutionMode = ExecutionMode.LIVE
+        )
+        awaitInitialLoad(liveHarness.viewModel)
+
+        val liveTelemetry = liveHarness.viewModel.uiState.value.chandelierTelemetry
+        assertNotNull(liveTelemetry)
+        assertFalse(liveTelemetry!!.isPositionAnchored)
+        assertNotEquals(185.0, liveTelemetry.entryReferencePrice, 1e-6)
+
+        val transitionHarness = createHarness(
+            symbol = "SPY",
+            authStatus = OAuthStatus.UNAUTHENTICATED,
+            positions = listOf(shadowPos),
+            accountSummary = shadowAccount,
+            initialExecutionMode = ExecutionMode.SHADOW
+        )
+        awaitInitialLoad(transitionHarness.viewModel)
+        assertEquals(com.schwabquant.app.domain.model.MarketDataOrigin.DEMO, transitionHarness.viewModel.uiState.value.chartDataOrigin)
+        assertNotNull(transitionHarness.viewModel.uiState.value.chandelierTelemetry)
+
+        transitionHarness.executionModeFlow.value = ExecutionMode.LIVE
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(ExecutionMode.LIVE, transitionHarness.viewModel.uiState.value.executionMode)
+        assertEquals(com.schwabquant.app.domain.model.MarketDataOrigin.NONE, transitionHarness.viewModel.uiState.value.chartDataOrigin)
+        assertNull(transitionHarness.viewModel.uiState.value.chandelierTelemetry)
+    }
+
+    @Test
+    fun `V2-5-2 setChandelierAnchorMode toggles HIGHEST_CLOSE vs HIGHEST_HIGH and reflects upper wick`() = runTest {
+        val baseCandles = buildDailyTestCandles((0 until 35).map { idx -> 100.0 + idx * 0.8 })
+        val wickIdx = baseCandles.lastIndex - 1
+        val candlesWithWick = baseCandles.mapIndexed { idx, bar ->
+            if (idx == wickIdx) {
+                bar.copy(high = bar.close + 25.0)
+            } else {
+                bar
+            }
+        }
+        val heldPos = Position(
+            symbol = "AAPL",
+            underlyingSymbol = "AAPL",
+            category = AssetCategory.EQUITY,
+            quantity = java.math.BigDecimal("10"),
+            averageCost = java.math.BigDecimal("102.00"),
+            markPrice = java.math.BigDecimal("127.00"),
+            marketValue = java.math.BigDecimal("1270.00"),
+            unrealizedPnl = java.math.BigDecimal("250.00"),
+            unrealizedPnlPercent = 24.5,
+            underlyingSpot = 127.00,
+            isShadowPosition = true
+        )
+
+        val harness = createHarness(
+            symbol = "AAPL",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            liveCandles = candlesWithWick,
+            positions = listOf(heldPos),
+            initialExecutionMode = ExecutionMode.SHADOW
+        )
+        awaitInitialLoad(harness.viewModel)
+
+        val closeStop = harness.viewModel.uiState.value.chandelierTelemetry!!.activeStop
+        assertEquals(ChandelierAnchorMode.HIGHEST_CLOSE, harness.viewModel.uiState.value.chandelierTelemetry!!.anchorMode)
+
+        harness.viewModel.setChandelierAnchorMode(ChandelierAnchorMode.HIGHEST_HIGH)
+        testScheduler.advanceUntilIdle()
+
+        val highTelemetry = harness.viewModel.uiState.value.chandelierTelemetry!!
+        assertEquals(ChandelierAnchorMode.HIGHEST_HIGH, highTelemetry.anchorMode)
+        assertTrue(highTelemetry.activeStop > closeStop)
+    }
+
+    @Test
+    fun `V2-5-2 toggleChandelierStop emits finite CHANDELIER STOP JsPriceLine when enabled and omits when off`() = runTest {
+        val candles = buildDailyTestCandles((0 until 35).map { idx -> 150.0 + idx * 1.0 })
+        val harness = createHarness(
+            symbol = "SPY",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            liveCandles = candles,
+            initialExecutionMode = ExecutionMode.SHADOW
+        )
+        awaitInitialLoad(harness.viewModel)
+
+        assertFalse(harness.viewModel.uiState.value.overlayToggles.showChandelierStop)
+        val initialStop = harness.viewModel.uiState.value.chandelierTelemetry?.activeStop
+        assertNotNull(initialStop)
+        assertNull(
+            buildChandelierStopPriceLine(
+                activeStop = initialStop,
+                enabled = harness.viewModel.uiState.value.overlayToggles.showChandelierStop
+            )
+        )
+
+        harness.viewModel.toggleChandelierStop()
+        testScheduler.runCurrent()
+
+        val snap = harness.viewModel.uiState.value
+        assertTrue(snap.overlayToggles.showChandelierStop)
+        val chandelierLine = buildChandelierStopPriceLine(
+            activeStop = snap.chandelierTelemetry?.activeStop,
+            enabled = snap.overlayToggles.showChandelierStop
+        )
+        assertNotNull(chandelierLine)
+        assertEquals("CHANDELIER STOP", chandelierLine!!.title)
+        assertTrue(chandelierLine.price.isFinite() && chandelierLine.price > 0.0)
+
+        val combined = resolveEffectiveBasePriceLines(
+            baseLines = snap.baseOverlayPriceLines,
+            analyzerOverlays = snap.analyzerChartOverlays,
+            chandelierStopLine = chandelierLine
+        )
+        assertTrue(combined.any { it.title == "CHANDELIER STOP" && it.price == chandelierLine.price })
+
+        harness.viewModel.toggleChandelierStop()
+        testScheduler.runCurrent()
+        assertFalse(harness.viewModel.uiState.value.overlayToggles.showChandelierStop)
+        val offLine = buildChandelierStopPriceLine(
+            activeStop = harness.viewModel.uiState.value.chandelierTelemetry?.activeStop,
+            enabled = harness.viewModel.uiState.value.overlayToggles.showChandelierStop
+        )
+        assertNull(offLine)
+        val combinedOff = resolveEffectiveBasePriceLines(
+            baseLines = harness.viewModel.uiState.value.baseOverlayPriceLines,
+            analyzerOverlays = harness.viewModel.uiState.value.analyzerChartOverlays,
+            chandelierStopLine = offLine
+        )
+        assertFalse(combinedOff.any { it.title == "CHANDELIER STOP" })
     }
 
     private fun nvdaOptionPos(

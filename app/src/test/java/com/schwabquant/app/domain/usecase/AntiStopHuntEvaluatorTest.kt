@@ -476,4 +476,77 @@ class AntiStopHuntEvaluatorTest {
         )
         assertEquals(0, spreadBlowoutStaleBid.tracker.consecutiveBreachTicks)
     }
+
+    @Test
+    fun `LOW-2 rejects NaN or Infinity quotes, bounds rollingBidHistory to 256, and ignores flat ticks in anti-knife`() {
+        val rule = longStopRule()
+        val nanBid = evaluator.evaluateTick(
+            rule = rule,
+            quote = LiveEquityQuote("GOOG", bidPrice = Double.NaN, askPrice = 270.0, securityStatus = "Normal"),
+            session = MarketSessionWindow.REGULAR,
+            nowEpochMs = 1_000L
+        )
+        assertEquals(MicrostructureEvalOutcome.IGNORED_BAD_QUOTE_OR_HALTED, nanBid.outcome)
+
+        val infAsk = evaluator.evaluateTick(
+            rule = rule,
+            quote = LiveEquityQuote("GOOG", bidPrice = 269.0, askPrice = Double.POSITIVE_INFINITY, securityStatus = "Normal"),
+            session = MarketSessionWindow.REGULAR,
+            nowEpochMs = 2_000L
+        )
+        assertEquals(MicrostructureEvalOutcome.IGNORED_BAD_QUOTE_OR_HALTED, infAsk.outcome)
+
+        val dipRule = SentinelRule(
+            id = 4L,
+            symbol = "MSFT",
+            ruleType = SentinelRuleType.DIP_BUY_ANTI_KNIFE,
+            triggerPrice = BigDecimal("400.00"),
+            quantity = 10,
+            minConsecutiveTicks = 2,
+            antiKnifeLookbackMinutes = 120,
+            antiKnifeBouncePct = 0.25
+        )
+        var tracker = RuleEvaluationTracker()
+        // Feed 400 ticks -> rollingBidHistory must stay capped at MAX_ROLLING_BID_HISTORY (256)
+        for (i in 0 until 400) {
+            val px = 405.0 - (i % 3) * 0.1
+            tracker = evaluator.evaluateTick(
+                rule = dipRule,
+                quote = LiveEquityQuote("MSFT", bidPrice = px, askPrice = px + 0.10, securityStatus = "Normal"),
+                session = MarketSessionWindow.REGULAR,
+                tracker = tracker,
+                nowEpochMs = 10_000L + i * 1_000L
+            ).tracker
+        }
+        assertEquals(AntiStopHuntEvaluator.MAX_ROLLING_BID_HISTORY, tracker.rollingBidHistory.size)
+
+        // Flat ticks (bid == prevBid) must NOT advance consecutiveRisingTicks
+        val lowRes = evaluator.evaluateTick(
+            rule = dipRule,
+            quote = LiveEquityQuote("MSFT", bidPrice = 390.00, askPrice = 390.10, securityStatus = "Normal"),
+            session = MarketSessionWindow.REGULAR,
+            tracker = RuleEvaluationTracker(),
+            nowEpochMs = 1_000L
+        )
+        assertEquals(0, lowRes.tracker.consecutiveRisingTicks)
+
+        val firstRise = evaluator.evaluateTick(
+            rule = dipRule,
+            quote = LiveEquityQuote("MSFT", bidPrice = 392.00, askPrice = 392.10, securityStatus = "Normal"),
+            session = MarketSessionWindow.REGULAR,
+            tracker = lowRes.tracker,
+            nowEpochMs = 2_000L
+        )
+        assertEquals(1, firstRise.tracker.consecutiveRisingTicks)
+
+        val flatTick = evaluator.evaluateTick(
+            rule = dipRule,
+            quote = LiveEquityQuote("MSFT", bidPrice = 392.00, askPrice = 392.10, securityStatus = "Normal"),
+            session = MarketSessionWindow.REGULAR,
+            tracker = firstRise.tracker,
+            nowEpochMs = 3_000L
+        )
+        assertEquals(MicrostructureEvalOutcome.ANTI_KNIFE_FALLING_BLOCKED, flatTick.outcome)
+        assertEquals(1, flatTick.tracker.consecutiveRisingTicks)
+    }
 }

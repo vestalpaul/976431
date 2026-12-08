@@ -233,7 +233,8 @@ class OvernightAlertBuilder @Inject constructor() {
             sourceLabel = "Re-Price Escalated Exit ($displaySym #${trackablePriorId ?: priorOrderId})",
             simulateImmediateMidFill = false,
             replacePriorOrderId = trackablePriorId,
-            isEscalatedReprice = true
+            isEscalatedReprice = true,
+            sentinelRuleId = rule.id.takeIf { it > 0L }
         )
     }
 

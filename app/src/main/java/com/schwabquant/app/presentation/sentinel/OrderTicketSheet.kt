@@ -46,6 +46,7 @@ import com.schwabquant.app.domain.model.OrderSide
 import com.schwabquant.app.domain.model.OrderStrategyCategory
 import com.schwabquant.app.domain.model.OrderType
 import com.schwabquant.app.domain.model.TradingSession
+import com.schwabquant.app.domain.usecase.MidPriceWalkUpController
 import com.schwabquant.app.presentation.components.BiometricSwipeConfirmBar
 import com.schwabquant.app.presentation.components.RiskWarningDialog
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
@@ -449,9 +450,13 @@ fun OrderTicketSheet(
                                         value = state.walkUpCeilingInput,
                                         onValueChange = viewModel::updateWalkUpCeiling,
                                         label = {
+                                            val isDebitWalkUp = MidPriceWalkUpController.isDebitOrder(
+                                                state.orderType,
+                                                state.legs
+                                            )
                                             Text(
-                                                if (state.orderType == OrderType.NET_CREDIT) "Floor Credit ($)"
-                                                else "Hard Max Walk-Up ($)"
+                                                if (isDebitWalkUp) "Hard Max Walk-Up ($)"
+                                                else "Hard Min Walk-Down Floor ($)"
                                             )
                                         },
                                         singleLine = true,

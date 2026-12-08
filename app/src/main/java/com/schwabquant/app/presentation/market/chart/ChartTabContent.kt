@@ -59,6 +59,7 @@ fun ChartTabContent(
     onToggleAnalyzerZones: () -> Unit,
     onToggleAnalyzerAvwap: () -> Unit,
     onToggleAnalyzerLevels: () -> Unit,
+    onToggleChandelierStop: () -> Unit = {},
     onOpenTimezonePicker: () -> Unit,
     onOpenStudiesManager: () -> Unit,
     onClearStrategyOverlay: () -> Unit,
@@ -80,11 +81,18 @@ fun ChartTabContent(
         state.baseOverlayPriceLines,
         state.analyzerChartOverlays,
         state.previewStrategyLines,
+        state.chandelierTelemetry,
+        state.overlayToggles.showChandelierStop,
         themePayload
     ) {
+        val chandelierLine = buildChandelierStopPriceLine(
+            activeStop = state.chandelierTelemetry?.activeStop,
+            enabled = state.overlayToggles.showChandelierStop
+        )
         val effectiveBaseLines = resolveEffectiveBasePriceLines(
             baseLines = state.baseOverlayPriceLines,
-            analyzerOverlays = state.analyzerChartOverlays
+            analyzerOverlays = state.analyzerChartOverlays,
+            chandelierStopLine = chandelierLine
         )
         val strategyLines = state.previewStrategyLines.map { line ->
             JsPriceLine(
@@ -276,6 +284,13 @@ fun ChartTabContent(
                         selected = state.overlayToggles.showAnalyzerLevels,
                         onClick = onToggleAnalyzerLevels,
                         label = { Text("Levels") }
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = state.overlayToggles.showChandelierStop,
+                        onClick = onToggleChandelierStop,
+                        label = { Text("Chandelier") }
                     )
                 }
             }

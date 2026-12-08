@@ -68,7 +68,9 @@ class AntiStopHuntEvaluator @Inject constructor() {
                     detailMessage = "Suppressed: securityStatus=$statusText."
                 )
             }
-            if (bid == null || ask == null || bid <= 0.0 || ask <= 0.0 || ask < bid) {
+            if (bid == null || ask == null || !bid.isFinite() || !ask.isFinite() ||
+                bid <= 0.0 || ask <= 0.0 || ask < bid
+            ) {
                 return MicrostructureEvalResult(
                     outcome = MicrostructureEvalOutcome.IGNORED_BAD_QUOTE_OR_HALTED,
                     tracker = resetBreachTracker,
@@ -140,7 +142,8 @@ class AntiStopHuntEvaluator @Inject constructor() {
 
         // 3. Anti-Falling-Knife Rule (DIP_BUY_ANTI_KNIFE — always biometric-gated alert, never auto-executes)
         if (rule.ruleType == SentinelRuleType.DIP_BUY_ANTI_KNIFE) {
-            val evalBid = bid ?: quote.markPrice ?: quote.lastPrice
+            val evalBid = (bid ?: quote.markPrice ?: quote.lastPrice)
+                ?.takeIf { it.isFinite() && it > 0.0 }
                 ?: return MicrostructureEvalResult(
                     outcome = MicrostructureEvalOutcome.IGNORED_BAD_QUOTE_OR_HALTED,
                     tracker = resetBreachTracker,
@@ -280,8 +283,9 @@ class AntiStopHuntEvaluator @Inject constructor() {
     ): MicrostructureEvalResult {
         val trigger = rule.triggerPrice.toDouble()
         val lookbackMs = rule.antiKnifeLookbackMinutes.coerceAtLeast(1).toLong() * 60_000L
-        val prunedHistory = tracker.rollingBidHistory
-            .filter { (ts, _) -> (nowEpochMs - ts) <= lookbackMs } + (nowEpochMs to bid)
+        val prunedHistory = (tracker.rollingBidHistory
+            .filter { (ts, _) -> (nowEpochMs - ts) <= lookbackMs } + (nowEpochMs to bid))
+            .takeLast(MAX_ROLLING_BID_HISTORY)
         val rollingLow = prunedHistory.minOf { it.second }
 
         if (bid > trigger) {
@@ -318,9 +322,31 @@ class AntiStopHuntEvaluator @Inject constructor() {
             )
         }
 
-        val risingTicks = if (prevBid == null) 1 else tracker.consecutiveRisingTicks + 1
-        val bouncePct = if (rollingLow > 0.0) ((bid - rollingLow) / rollingLow) * 100.0 else 0.0
         val requiredTicks = rule.minConsecutiveTicks.coerceAtLeast(1)
+        if (prevBid == null || bid <= prevBid) {
+            val heldRisingTicks = if (prevBid == null) 0 else tracker.consecutiveRisingTicks
+            val updated = tracker.copy(
+                rollingBidHistory = prunedHistory,
+                consecutiveRisingTicks = heldRisingTicks,
+                lastBid = bid
+            )
+            val waitMsg = if (prevBid == null) {
+                "Dip observed @ $${fmt2(bid)} (rolling low $${fmt2(rollingLow)}) — awaiting rising ticks."
+            } else {
+                "Flat bid $${fmt2(bid)} — awaiting strictly rising tick [$heldRisingTicks/$requiredTicks]."
+            }
+            return MicrostructureEvalResult(
+                outcome = MicrostructureEvalOutcome.ANTI_KNIFE_FALLING_BLOCKED,
+                tracker = updated,
+                evaluatedPrice = bid,
+                spreadPct = spreadPct,
+                elapsedSeconds = 0,
+                detailMessage = waitMsg
+            )
+        }
+
+        val risingTicks = tracker.consecutiveRisingTicks + 1
+        val bouncePct = if (rollingLow > 0.0) ((bid - rollingLow) / rollingLow) * 100.0 else 0.0
         val updated = tracker.copy(
             rollingBidHistory = prunedHistory,
             consecutiveRisingTicks = risingTicks,
@@ -360,5 +386,6 @@ class AntiStopHuntEvaluator @Inject constructor() {
     companion object {
         const val DEFAULT_RTH_MAX_SPREAD_PCT = 0.5
         const val DEFAULT_EXT_MAX_SPREAD_PCT = 1.5
+        const val MAX_ROLLING_BID_HISTORY = 256
     }
 }

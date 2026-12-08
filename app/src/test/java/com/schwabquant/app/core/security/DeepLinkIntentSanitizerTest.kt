@@ -3,6 +3,9 @@ package com.schwabquant.app.core.security
 import com.schwabquant.app.domain.model.AssetCategory
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.OrderSide
+import com.schwabquant.app.domain.model.SentinelRule
+import com.schwabquant.app.domain.model.SentinelRuleStatus
+import com.schwabquant.app.domain.model.SentinelRuleType
 import com.schwabquant.app.presentation.navigation.NavRoutes
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -264,5 +267,74 @@ class DeepLinkIntentSanitizerTest {
         // Unauthenticated external deep-links must never resolve marketDetail routes
         assertNull(DeepLinkIntentSanitizer.sanitizeNavDestination(NavRoutes.MARKET_DETAIL_ROUTE))
         assertNull(DeepLinkIntentSanitizer.sanitizeNavDestination(NavRoutes.marketDetail("SPY")))
+    }
+
+    @Test
+    fun `CRITICAL-1 validates sentinelRuleId and reconciles stale notification orderId against latest Room rule`() {
+        val invalidZeroRuleId = DeepLinkIntentSanitizer.parseAndSanitizeStageOrder(
+            raw = RawStageOrderIntentData(
+                internalToken = InternalIntentAuth.token,
+                executionMode = ExecutionMode.LIVE.name,
+                symbol = "GOOG",
+                side = OrderSide.SELL.name,
+                quantity = 10,
+                limitPrice = "268.00",
+                sourceLabel = "Re-Price Escalated Exit (GOOG #1001)",
+                replacePriorOrderId = "1001",
+                isEscalatedReprice = true,
+                sentinelRuleId = 0L
+            ),
+            activeMode = ExecutionMode.LIVE
+        )
+        assertTrue(invalidZeroRuleId is DeepLinkStageResult.Rejected)
+
+        val parsed = DeepLinkIntentSanitizer.parseAndSanitizeStageOrder(
+            raw = RawStageOrderIntentData(
+                internalToken = InternalIntentAuth.token,
+                executionMode = ExecutionMode.LIVE.name,
+                symbol = "GOOG",
+                side = OrderSide.SELL.name,
+                quantity = 10,
+                limitPrice = "268.00",
+                sourceLabel = "Re-Price Escalated Exit (GOOG #1001)",
+                replacePriorOrderId = "1001",
+                isEscalatedReprice = true,
+                sentinelRuleId = 42L
+            ),
+            activeMode = ExecutionMode.LIVE
+        ) as DeepLinkStageResult.ValidDraft
+        assertEquals(42L, parsed.draft.sentinelRuleId)
+
+        val baseRule = SentinelRule(
+            id = 42L,
+            symbol = "GOOG",
+            ruleType = SentinelRuleType.LONG_STOP_LOSS,
+            triggerPrice = BigDecimal("270.00"),
+            quantity = 10,
+            status = SentinelRuleStatus.UNFILLED_ESCALATED,
+            executionMode = ExecutionMode.LIVE,
+            lastSubmittedOrderId = "1002"
+        )
+        val upgraded = DeepLinkIntentSanitizer.reconcileEscalatedRepriceDraft(
+            draft = parsed.draft,
+            latestRule = baseRule,
+            activeMode = ExecutionMode.LIVE
+        )
+        assertTrue(upgraded is DeepLinkStageResult.ValidDraft)
+        assertEquals("1002", (upgraded as DeepLinkStageResult.ValidDraft).draft.replacePriorOrderId)
+
+        val filledRefused = DeepLinkIntentSanitizer.reconcileEscalatedRepriceDraft(
+            draft = parsed.draft,
+            latestRule = baseRule.copy(status = SentinelRuleStatus.TRIGGERED_FILLED),
+            activeMode = ExecutionMode.LIVE
+        )
+        assertTrue(filledRefused is DeepLinkStageResult.Rejected)
+
+        val deletedRefused = DeepLinkIntentSanitizer.reconcileEscalatedRepriceDraft(
+            draft = parsed.draft,
+            latestRule = null,
+            activeMode = ExecutionMode.LIVE
+        )
+        assertTrue(deletedRefused is DeepLinkStageResult.Rejected)
     }
 }

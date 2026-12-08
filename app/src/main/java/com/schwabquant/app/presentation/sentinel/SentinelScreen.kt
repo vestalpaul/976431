@@ -89,8 +89,10 @@ fun SentinelScreen(
     var showAddRuleSheet by rememberSaveable { mutableStateOf(false) }
     var selectedSimRuleId by rememberSaveable { mutableLongStateOf(-1L) }
 
-    val armedCount = remember(state.rules) {
-        state.rules.count { it.status == SentinelRuleStatus.ARMED }
+    val armedCount = remember(state.rules, state.executionMode) {
+        state.rules.count {
+            it.executionMode == state.executionMode && it.status == SentinelRuleStatus.ARMED
+        }
     }
 
     val shadowSimRules = remember(state.rules) {
@@ -482,7 +484,11 @@ private fun SentinelRuleCard(
                         enabled = !isModeMismatch && rule.status != SentinelRuleStatus.EXECUTING,
                         onCheckedChange = { onToggleArmed() }
                     )
-                    IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
+                    IconButton(
+                        onClick = onDelete,
+                        enabled = !isModeMismatch && rule.status != SentinelRuleStatus.EXECUTING,
+                        modifier = Modifier.size(32.dp)
+                    ) {
                         Icon(
                             imageVector = Icons.Filled.Delete,
                             contentDescription = "Delete rule",
@@ -718,6 +724,16 @@ private fun AddSentinelRuleBottomSheet(
     var antiKnifeLookback by rememberSaveable { mutableStateOf("10") }
     var antiKnifeBounce by rememberSaveable { mutableStateOf("0.25") }
     var isShortPos by rememberSaveable { mutableStateOf(false) }
+    var showAdvancedBadPrintFilter by rememberSaveable { mutableStateOf(false) }
+
+    val applyRuleTypeDefaults: (SentinelRuleType) -> Unit = { nextType ->
+        val defaults = SentinelRuleFormHelper.defaultsFor(nextType)
+        holdSeconds = defaults.holdSeconds
+        minTicks = defaults.minConsecutiveTicks
+        maxSpreadPct = defaults.maxSpreadPct
+        sweepBufferPct = defaults.sweepBufferPct
+        showAdvancedBadPrintFilter = false
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -761,11 +777,13 @@ private fun AddSentinelRuleBottomSheet(
                                 val mark = pos.markPrice.toDouble().takeIf { it > 0.0 } ?: 100.0
                                 if (isShort) {
                                     ruleType = SentinelRuleType.SHORT_STOP_LOSS
+                                    applyRuleTypeDefaults(SentinelRuleType.SHORT_STOP_LOSS)
                                     triggerPrice = BigDecimal.valueOf(mark * 1.03)
                                         .setScale(2, RoundingMode.HALF_UP)
                                         .toPlainString()
                                 } else {
                                     ruleType = SentinelRuleType.LONG_STOP_LOSS
+                                    applyRuleTypeDefaults(SentinelRuleType.LONG_STOP_LOSS)
                                     triggerPrice = BigDecimal.valueOf(mark * 0.97)
                                         .setScale(2, RoundingMode.HALF_UP)
                                         .toPlainString()
@@ -794,6 +812,7 @@ private fun AddSentinelRuleBottomSheet(
                         selected = ruleType == type,
                         onClick = {
                             ruleType = type
+                            applyRuleTypeDefaults(type)
                             if (type == SentinelRuleType.SHORT_STOP_LOSS) isShortPos = true
                             if (type == SentinelRuleType.LONG_STOP_LOSS || type == SentinelRuleType.DIP_BUY_ANTI_KNIFE) {
                                 isShortPos = false
@@ -847,6 +866,39 @@ private fun AddSentinelRuleBottomSheet(
                 )
             }
 
+            val limitPreview = remember(
+                triggerPrice,
+                slippageCollarPct,
+                maxSpreadPct,
+                ruleType,
+                isShortPos
+            ) {
+                SentinelRuleFormHelper.computeSeamlessLimitPreview(
+                    triggerPriceText = triggerPrice,
+                    collarPctText = slippageCollarPct,
+                    maxSpreadPctText = maxSpreadPct,
+                    ruleType = ruleType,
+                    isShortPosition = isShortPos
+                )
+            }
+
+            if (limitPreview != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "SEAMLESS LIMIT DAY: ${limitPreview.formattedLimitPrice} (${limitPreview.orderSideLabel})",
+                        style = SchwabQuantTheme.numericTypography.badgeMono,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    if (limitPreview.isCollarTighterThanSpread) {
+                        Text(
+                            text = "Hint: Collar (${slippageCollarPct.ifBlank { "0.0" }}%) is tighter than Max Spread (${maxSpreadPct.ifBlank { "1.5" }}%) — extended-hours fills may miss if spread widens.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SchwabQuantTheme.colors.warning
+                        )
+                    }
+                }
+            }
+
             if (ruleType == SentinelRuleType.TAKE_PROFIT || ruleType == SentinelRuleType.OVERNIGHT_PRICE_ALERT) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -866,53 +918,99 @@ private fun AddSentinelRuleBottomSheet(
 
             HorizontalDivider()
             Text(
-                text = "Anti-Stop-Hunt Microstructure Guards",
+                text = SentinelRuleFormHelper.guardSectionTitle(ruleType),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                OutlinedTextField(
-                    value = holdSeconds,
-                    onValueChange = { holdSeconds = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("Hold Timer (s)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = minTicks,
-                    onValueChange = { minTicks = it.filter { ch -> ch.isDigit() } },
-                    label = { Text("Min Ticks") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            if (ruleType == SentinelRuleType.TAKE_PROFIT) {
                 OutlinedTextField(
                     value = maxSpreadPct,
                     onValueChange = { maxSpreadPct = sanitizeDecimalInput(it) },
                     label = { Text("Max Spread (%)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
-                    value = sweepBufferPct,
-                    onValueChange = { sweepBufferPct = sanitizeDecimalInput(it) },
-                    label = { Text("Sweep Hard Floor (%)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.weight(1f)
-                )
+
+                TextButton(
+                    onClick = { showAdvancedBadPrintFilter = !showAdvancedBadPrintFilter },
+                    contentPadding = PaddingValues(horizontal = 0.dp, vertical = 2.dp)
+                ) {
+                    val togglePrefix = if (showAdvancedBadPrintFilter) "Hide" else "Show"
+                    Text(
+                        text = "$togglePrefix Advanced Bad-Print Filter (Hold: ${holdSeconds.ifBlank { "0" }}s • Min Ticks: ${minTicks.ifBlank { "1" }})",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+
+                if (showAdvancedBadPrintFilter) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = holdSeconds,
+                            onValueChange = { holdSeconds = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Hold Timer (s)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = minTicks,
+                            onValueChange = { minTicks = it.filter { ch -> ch.isDigit() } },
+                            label = { Text("Min Ticks") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = holdSeconds,
+                        onValueChange = { holdSeconds = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Hold Timer (s)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = minTicks,
+                        onValueChange = { minTicks = it.filter { ch -> ch.isDigit() } },
+                        label = { Text("Min Ticks") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = maxSpreadPct,
+                        onValueChange = { maxSpreadPct = sanitizeDecimalInput(it) },
+                        label = { Text("Max Spread (%)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = sweepBufferPct,
+                        onValueChange = { sweepBufferPct = sanitizeDecimalInput(it) },
+                        label = { Text("Sweep Hard Floor (%)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
 
             if (ruleType == SentinelRuleType.DIP_BUY_ANTI_KNIFE) {
@@ -975,7 +1073,7 @@ private fun AddSentinelRuleBottomSheet(
                                 holdSeconds = holdSeconds,
                                 minConsecutiveTicks = minTicks,
                                 maxSpreadPct = maxSpreadPct,
-                                sweepBufferPct = sweepBufferPct,
+                                sweepBufferPct = if (ruleType == SentinelRuleType.TAKE_PROFIT) "0.0" else sweepBufferPct,
                                 antiKnifeLookbackMinutes = antiKnifeLookback,
                                 antiKnifeBouncePct = antiKnifeBounce,
                                 isShortPosition = isShortPos

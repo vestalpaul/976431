@@ -119,14 +119,14 @@ class SentinelExecutionStateMachineTest {
         assertTrue(outcome is SentinelExecutionOutcome.Filled)
         // Step 2: Conflicting working order was canceled
         assertEquals(listOf("CONF-101"), orderRepo.canceledOrderIds)
-        // Step 5: Submitted with SEAMLESS + LIMIT + DAY, clamped qty 12, collar 0.50% -> 269.00 * 0.995 = 267.66
+        // Step 5: Submitted with SEAMLESS + LIMIT + DAY, clamped qty 12, collar 0.50% -> FLOOR(269.00 * 0.995) = 267.65
         val ticket = orderRepo.submittedTickets.single()
         assertEquals(TradingSession.SEAMLESS, ticket.session)
         assertEquals(OrderType.LIMIT, ticket.orderType)
         assertEquals(OrderDuration.DAY, ticket.duration)
         assertEquals(OrderSide.SELL, ticket.legs.single().side)
         assertEquals(12, ticket.legs.single().quantity)
-        assertEquals(BigDecimal("267.66"), ticket.limitPrice)
+        assertEquals(BigDecimal("267.65"), ticket.limitPrice)
         assertEquals(SentinelRuleStatus.TRIGGERED_FILLED, sentinelRepo.getRuleById(10L)?.status)
     }
 
@@ -1143,8 +1143,8 @@ class SentinelExecutionStateMachineTest {
 
         assertTrue(outcome is SentinelExecutionOutcome.Filled)
         val ticket = orderRepo.submittedTickets.single()
-        // Fallback collar 0.35% on bid 269.00 -> 269.00 * (1 - 0.0035) = 268.06
-        assertEquals(BigDecimal("268.06"), ticket.limitPrice)
+        // Fallback collar 0.35% on bid 269.00 -> FLOOR(269.00 * (1 - 0.0035)) = 268.05
+        assertEquals(BigDecimal("268.05"), ticket.limitPrice)
     }
 
     @Test
@@ -1255,6 +1255,87 @@ class SentinelExecutionStateMachineTest {
         assertTrue("SENTINEL_EXIT_UNFILLED_ESCALATED" !in sentinelRepo.auditEvents)
     }
 
+    @Test
+    fun `HIGH-1 and LOW-3 NonCancellable persists lastSubmittedOrderId on Step 6 cancel and distinguishes broker REJECTED note`() = runTest {
+        val sentinelRepo = FakeSentinelRepository()
+        val monitorEntered = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val orderRepo = FakeOrderRepository().apply {
+            submitStatus = "WORKING"
+            polledOrderStatus = "WORKING"
+            customOrderStatusProvider = { orderId ->
+                monitorEntered.complete(Unit)
+                OrderStatusSnapshot(orderId, "WORKING", filledQuantity = 0.0, remainingQuantity = 10.0)
+            }
+        }
+        val rule = SentinelRule(
+            id = 501L,
+            symbol = "GOOG",
+            ruleType = SentinelRuleType.LONG_STOP_LOSS,
+            triggerPrice = BigDecimal("270.00"),
+            quantity = 10,
+            executionMode = ExecutionMode.LIVE
+        )
+        sentinelRepo.upsertRule(rule)
+
+        val machine = SentinelExecutionStateMachine(
+            sentinelRepository = sentinelRepo,
+            orderRepository = orderRepo,
+            portfolioRepository = FakePortfolioRepository(symbol = "GOOG", openEquityQty = 10.0),
+            alertBuilder = OvernightAlertBuilder(),
+            isLiveModeProvider = { true },
+            accountHashProvider = { "HASH_LIVE_1" },
+            accountEventsFlow = emptyFlow(),
+            settlementDelayMs = 0L,
+            fillMonitorTimeoutMs = 5_000L,
+            fillPollIntervalMs = 500L
+        )
+
+        val job = launch {
+            machine.executeTriggeredRule(
+                rule = rule,
+                quote = LiveEquityQuote("GOOG", bidPrice = 269.00, askPrice = 269.20, securityStatus = "Normal"),
+                session = MarketSessionWindow.REGULAR
+            )
+        }
+        monitorEntered.await()
+        job.cancel()
+        job.join()
+
+        val persisted = sentinelRepo.getRuleById(501L)!!
+        assertEquals(SentinelRuleStatus.UNFILLED_ESCALATED, persisted.status)
+        assertEquals("ORD-9001", persisted.lastSubmittedOrderId)
+        assertTrue(persisted.lastTriggerNote.orEmpty().contains("Monitor interrupted; verify order ORD-9001"))
+        assertTrue("SENTINEL_MONITOR_INTERRUPTED" in sentinelRepo.auditEvents)
+
+        // LOW-3: Broker REJECTED during monitor distinguishes status from 15s timeout
+        val sentinelRepo2 = FakeSentinelRepository()
+        val rule2 = rule.copy(id = 502L, executionMode = ExecutionMode.SHADOW)
+        sentinelRepo2.upsertRule(rule2)
+        val orderRepo2 = FakeOrderRepository().apply {
+            submitStatus = "WORKING"
+            polledOrderStatus = "REJECTED"
+        }
+        val machine2 = SentinelExecutionStateMachine(
+            sentinelRepository = sentinelRepo2,
+            orderRepository = orderRepo2,
+            portfolioRepository = FakePortfolioRepository(symbol = "GOOG", openEquityQty = 10.0),
+            alertBuilder = OvernightAlertBuilder(),
+            isLiveModeProvider = { false },
+            accountHashProvider = { null },
+            accountEventsFlow = emptyFlow(),
+            settlementDelayMs = 0L,
+            fillMonitorTimeoutMs = 100L,
+            fillPollIntervalMs = 10L
+        )
+        val rejectedOutcome = machine2.executeTriggeredRule(
+            rule = rule2,
+            quote = LiveEquityQuote("GOOG", bidPrice = 269.00, askPrice = 269.20, securityStatus = "Normal"),
+            session = MarketSessionWindow.REGULAR
+        )
+        assertTrue(rejectedOutcome is SentinelExecutionOutcome.UnfilledEscalated)
+        assertTrue((rejectedOutcome as SentinelExecutionOutcome.UnfilledEscalated).message.contains("REJECTED by broker"))
+    }
+
     // --- Pure-JVM Fakes ---
 
     private class FakeSentinelRepository : SentinelRepository {
@@ -1296,8 +1377,14 @@ class SentinelExecutionStateMachineTest {
                 )
             }
         }
-        override suspend fun disarmAllRules() {
-            store.replaceAll { _, r -> if (r.status == SentinelRuleStatus.ARMED) r.copy(status = SentinelRuleStatus.PAUSED) else r }
+        override suspend fun disarmAllRules(executionMode: ExecutionMode, note: String) {
+            store.replaceAll { _, r ->
+                if (r.status == SentinelRuleStatus.ARMED && r.executionMode == executionMode) {
+                    r.copy(status = SentinelRuleStatus.PAUSED, lastTriggerNote = note)
+                } else {
+                    r
+                }
+            }
         }
         override suspend fun deleteRule(ruleId: Long) {
             store.remove(ruleId)

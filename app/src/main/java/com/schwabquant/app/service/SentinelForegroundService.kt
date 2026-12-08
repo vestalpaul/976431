@@ -41,10 +41,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -103,6 +105,9 @@ class SentinelForegroundService : Service() {
 
     @Volatile
     private var isShuttingDown: Boolean = false
+
+    @Volatile
+    private var pendingShutdown: Boolean = false
 
     @Volatile
     private var hadArmedRulesInSession: Boolean = false
@@ -184,6 +189,7 @@ class SentinelForegroundService : Service() {
             ACTION_DISARM_ALL -> {
                 synchronized(sessionLock) {
                     val expectedSession = serviceSessionId.get()
+                    pendingShutdown = true
                     isShuttingDown = true
                     currentMustRemainLive = false
                     currentActiveLiveSymbols = emptySet()
@@ -196,19 +202,23 @@ class SentinelForegroundService : Service() {
                     watchdogJob?.cancel()
                     watchdogJob = null
                     synchronized(lockSync) { hasActiveModeArmedRules = false }
-                    releaseLocks()
                     shutdownJob?.cancel()
                     shutdownJob = serviceScope.launch {
-                        runCatching { sentinelRepository.disarmAllRules() }
+                        val activeMode = preferences.executionMode.first()
+                        runCatching {
+                            sentinelRepository.disarmAllRules(
+                                executionMode = activeMode,
+                                note = "Disarmed from notification / user action"
+                            )
+                        }
                         runtimeCoordinator.clearAllTrackers()
-                        val mode = if (preferences.isLiveMode.first()) ExecutionMode.LIVE.name else ExecutionMode.SHADOW.name
                         runCatching {
                             sentinelRepository.recordAuditEvent(
                                 category = "SENTINEL_DISARM_ALL",
                                 severity = "WARNING",
                                 symbol = null,
-                                executionMode = mode,
-                                message = "All armed Sentinel rules disarmed from notification / user action."
+                                executionMode = activeMode.name,
+                                message = "Armed ${activeMode.name} Sentinel rules disarmed from notification / user action."
                             )
                         }
                         performShutdownStop(expectedSessionId = expectedSession, stopStartId = startId)
@@ -241,6 +251,7 @@ class SentinelForegroundService : Service() {
             if (result.newSessionId != null) {
                 shutdownJob?.cancel()
                 shutdownJob = null
+                pendingShutdown = false
                 isShuttingDown = false
                 startMonitoringLoopsLocked(result.newSessionId)
             }
@@ -466,6 +477,7 @@ class SentinelForegroundService : Service() {
         if (quotesJob?.isActive != true) {
             quotesJob = serviceScope.launch {
                 streamerClient.equityQuotes.collect { quote ->
+                    if (isShuttingDown || pendingShutdown) return@collect
                     runtimeCoordinator.evaluateIncomingQuote(
                         quote = quote,
                         scope = serviceScope
@@ -531,6 +543,7 @@ class SentinelForegroundService : Service() {
         synchronized(sessionLock) {
             // H-4 Stale Teardown Guard: Check BEFORE canceling any jobs or disconnecting Streamer
             if (serviceSessionId.get() != expectedSessionId) return
+            pendingShutdown = true
             isShuttingDown = true
             startupJob?.cancel()
             startupJob = null
@@ -541,7 +554,6 @@ class SentinelForegroundService : Service() {
             watchdogJob?.cancel()
             watchdogJob = null
             synchronized(lockSync) { hasActiveModeArmedRules = false }
-            releaseLocks()
 
             shutdownJob?.cancel()
             shutdownJob = serviceScope.launch {
@@ -558,12 +570,14 @@ class SentinelForegroundService : Service() {
             sessionLock = sessionLock,
             serviceSessionId = serviceSessionId,
             expectedSessionId = expectedSessionId,
-            streamerClient = streamerClient
+            streamerClient = streamerClient,
+            activeExecutionCount = runtimeCoordinator.activeExecutionCount
         ) {
             eventsJob?.cancel()
             eventsJob = null
             currentMustRemainLive = false
             currentActiveLiveSymbols = emptySet()
+            pendingShutdown = false
             synchronized(lockSync) { hasActiveModeArmedRules = false }
             releaseLocks()
             runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
@@ -700,6 +714,7 @@ class SentinelForegroundService : Service() {
             putExtra(MainActivity.EXTRA_STAGE_SOURCE_LABEL, draft.sourceLabel)
             putExtra(MainActivity.EXTRA_STAGE_REPLACE_ORDER_ID, draft.replacePriorOrderId.orEmpty())
             putExtra(MainActivity.EXTRA_STAGE_IS_ESCALATED_REPRICE, draft.isEscalatedReprice)
+            draft.sentinelRuleId?.let { putExtra(MainActivity.EXTRA_STAGE_SENTINEL_RULE_ID, it) }
         }
         val stagePi = PendingIntent.getActivity(
             this,
@@ -826,6 +841,7 @@ class SentinelForegroundService : Service() {
         private const val WAKELOCK_TIMEOUT_MS = 12L * 60L * 60L * 1_000L
         private const val WAKELOCK_RENEWAL_INTERVAL_MS = 6L * 60L * 60L * 1_000L
         private const val WATCHDOG_INTERVAL_MS = 5_000L
+        const val IN_FLIGHT_DRAIN_TIMEOUT_MS = 20_000L
 
         internal data class ActionStartTransition(
             val newSessionId: Long?,
@@ -884,13 +900,30 @@ class SentinelForegroundService : Service() {
             return if (alreadyRunning) null else serviceSessionId.incrementAndGet()
         }
 
+        internal suspend fun awaitActiveExecutionsDrain(
+            activeExecutionCount: StateFlow<Int>,
+            timeoutMs: Long = IN_FLIGHT_DRAIN_TIMEOUT_MS
+        ): Boolean {
+            if (activeExecutionCount.value <= 0) return true
+            val drained = withTimeoutOrNull(timeoutMs.coerceAtLeast(0L)) {
+                activeExecutionCount.first { it <= 0 }
+                true
+            }
+            return drained == true
+        }
+
         internal suspend fun executeGuardedShutdownStop(
             sessionLock: Any,
             serviceSessionId: AtomicLong,
             expectedSessionId: Long,
             streamerClient: SchwabStreamerClient,
+            activeExecutionCount: StateFlow<Int>? = null,
+            drainTimeoutMs: Long = IN_FLIGHT_DRAIN_TIMEOUT_MS,
             onFinalTeardownLocked: () -> Unit
         ) {
+            if (activeExecutionCount != null) {
+                awaitActiveExecutionsDrain(activeExecutionCount, drainTimeoutMs)
+            }
             val (capturedGen, capturedOwnerEpoch) = synchronized(sessionLock) {
                 if (serviceSessionId.get() != expectedSessionId) return
                 streamerClient.currentConnectionGeneration() to streamerClient.currentOwnerEpoch()
@@ -997,6 +1030,17 @@ class SentinelForegroundService : Service() {
                     e.message ?: "Unable to start Sentinel Foreground Service."
                 }
                 Result.failure(IllegalStateException(msg, e))
+            }
+        }
+
+        fun requestStopSafely(context: Context) {
+            val intent = Intent(context, SentinelForegroundService::class.java).apply {
+                action = ACTION_STOP
+            }
+            runCatching {
+                ContextCompat.startForegroundService(context, intent)
+            }.onFailure {
+                stopSafely(context)
             }
         }
 

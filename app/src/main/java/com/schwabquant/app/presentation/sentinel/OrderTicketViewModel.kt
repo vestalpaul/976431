@@ -8,6 +8,7 @@ import com.schwabquant.app.core.security.BiometricGate
 import com.schwabquant.app.core.security.CredentialVault
 import com.schwabquant.app.core.security.DeepLinkIntentSanitizer
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
+import com.schwabquant.app.data.remote.dto.SchwabSymbolNormalizer
 import com.schwabquant.app.domain.model.AssetCategory
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.OrderDraft
@@ -19,16 +20,20 @@ import com.schwabquant.app.domain.model.OrderType
 import com.schwabquant.app.domain.model.PortfolioDataSource
 import com.schwabquant.app.domain.model.PreTradeRiskAssessment
 import com.schwabquant.app.domain.model.ReplaceOrderOutcome
+import com.schwabquant.app.domain.model.SchwabOrderStatuses
+import com.schwabquant.app.domain.model.SentinelRuleStatus
 import com.schwabquant.app.domain.model.StagedOrderHolder
 import com.schwabquant.app.domain.model.TradingSession
 import com.schwabquant.app.domain.model.WalkUpState
 import com.schwabquant.app.domain.repository.MarketDataRepository
 import com.schwabquant.app.domain.repository.OrderRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
+import com.schwabquant.app.domain.repository.SentinelRepository
 import com.schwabquant.app.domain.usecase.EvaluatePreTradeRisksUseCase
 import com.schwabquant.app.domain.usecase.MidPriceWalkUpController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +42,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.math.BigDecimal
 import java.math.RoundingMode
 import javax.inject.Inject
@@ -68,6 +74,7 @@ data class OrderTicketUiState(
     val walkUpState: WalkUpState = WalkUpState(),
     val replacePriorOrderId: String? = null,
     val isEscalatedReprice: Boolean = false,
+    val sentinelRuleId: Long? = null,
     val pendingRiskAssessment: PreTradeRiskAssessment? = null,
     val readyForBiometricSwipe: Boolean = false,
     val overriddenRiskCodes: List<String> = emptyList(),
@@ -86,7 +93,8 @@ class OrderTicketViewModel @Inject constructor(
     private val orderRepository: OrderRepository,
     private val biometricGate: BiometricGate,
     private val credentialVault: CredentialVault,
-    private val walkUpController: MidPriceWalkUpController
+    private val walkUpController: MidPriceWalkUpController,
+    private val sentinelRepository: SentinelRepository
 ) : ViewModel() {
 
     private val editState = MutableStateFlow(OrderTicketUiState())
@@ -132,7 +140,9 @@ class OrderTicketViewModel @Inject constructor(
                 if (previousMode != null && previousMode != mode) {
                     quoteRefreshJob?.cancel()
                     quoteRefreshJob = null
-                    walkUpController.cancelWalkUp()
+                    walkUpController.cancelWalkUp(
+                        cancelWorkingOrder = previousMode == ExecutionMode.SHADOW
+                    )
                     invalidateReviewedDraft()
                     editState.update {
                         it.copy(
@@ -157,6 +167,7 @@ class OrderTicketViewModel @Inject constructor(
                         isVisible = false,
                         replacePriorOrderId = null,
                         isEscalatedReprice = false,
+                        sentinelRuleId = null,
                         pendingRiskAssessment = null,
                         readyForBiometricSwipe = false
                     )
@@ -221,6 +232,7 @@ class OrderTicketViewModel @Inject constructor(
             walkUpCeilingInput = defaultCeiling,
             replacePriorOrderId = cleanPriorReplaceId,
             isEscalatedReprice = draft.isEscalatedReprice,
+            sentinelRuleId = draft.sentinelRuleId,
             pendingRiskAssessment = null,
             readyForBiometricSwipe = false,
             overriddenRiskCodes = emptyList(),
@@ -402,7 +414,7 @@ class OrderTicketViewModel @Inject constructor(
         val nextLimitInput = if (category == OrderStrategyCategory.OCO_BRACKET) "" else current.limitPriceInput
         val nextOcoTp = if (category == OrderStrategyCategory.OCO_BRACKET) derivedOcoTp else ""
         val nextOcoSl = if (category == OrderStrategyCategory.OCO_BRACKET) derivedOcoSl else ""
-        val walkUpAllowed = isWalkUpAllowed(category, updatedOrderType, null)
+        val walkUpAllowed = isWalkUpAllowed(category, updatedOrderType, null, false)
         invalidateReviewedDraft()
 
         editState.value = current.copy(
@@ -422,6 +434,7 @@ class OrderTicketViewModel @Inject constructor(
             walkUpEnabled = if (walkUpAllowed) current.walkUpEnabled else false,
             replacePriorOrderId = null,
             isEscalatedReprice = false,
+            sentinelRuleId = null,
             pendingRiskAssessment = null,
             readyForBiometricSwipe = false
         )
@@ -441,7 +454,7 @@ class OrderTicketViewModel @Inject constructor(
         } else {
             s.legs
         }
-        val walkUpAllowed = isWalkUpAllowed(s.strategyCategory, s.orderType, null)
+        val walkUpAllowed = isWalkUpAllowed(s.strategyCategory, s.orderType, null, false)
         invalidateReviewedDraft()
         editState.value = s.copy(
             underlyingSymbol = clean,
@@ -455,6 +468,7 @@ class OrderTicketViewModel @Inject constructor(
             walkUpEnabled = if (walkUpAllowed) s.walkUpEnabled else false,
             replacePriorOrderId = null,
             isEscalatedReprice = false,
+            sentinelRuleId = null,
             pendingRiskAssessment = null,
             readyForBiometricSwipe = false
         )
@@ -467,13 +481,14 @@ class OrderTicketViewModel @Inject constructor(
         } else {
             s.legs
         }
-        val walkUpAllowed = isWalkUpAllowed(s.strategyCategory, s.orderType, null)
+        val walkUpAllowed = isWalkUpAllowed(s.strategyCategory, s.orderType, null, false)
         invalidateReviewedDraft()
         editState.value = s.copy(
             legs = updatedLegs,
             walkUpEnabled = if (walkUpAllowed) s.walkUpEnabled else false,
             replacePriorOrderId = null,
             isEscalatedReprice = false,
+            sentinelRuleId = null,
             pendingRiskAssessment = null,
             readyForBiometricSwipe = false
         )
@@ -497,13 +512,14 @@ class OrderTicketViewModel @Inject constructor(
             quantity = qty,
             underlyingSymbol = cleanSym
         )
-        val walkUpAllowed = isWalkUpAllowed(s.strategyCategory, s.orderType, null)
+        val walkUpAllowed = isWalkUpAllowed(s.strategyCategory, s.orderType, null, false)
         invalidateReviewedDraft()
         editState.value = s.copy(
             legs = listOf(updatedFirst) + s.legs.drop(1),
             walkUpEnabled = if (walkUpAllowed) s.walkUpEnabled else false,
             replacePriorOrderId = null,
             isEscalatedReprice = false,
+            sentinelRuleId = null,
             pendingRiskAssessment = null,
             readyForBiometricSwipe = false
         )
@@ -530,7 +546,7 @@ class OrderTicketViewModel @Inject constructor(
             OrderType.STOP_LIMIT -> s.stopPriceInput
             else -> ""
         }
-        val walkUpAllowed = isWalkUpAllowed(s.strategyCategory, orderType, s.replacePriorOrderId)
+        val walkUpAllowed = isWalkUpAllowed(s.strategyCategory, orderType, s.replacePriorOrderId, s.isEscalatedReprice)
         invalidateReviewedDraft()
         editState.value = s.copy(
             orderType = orderType,
@@ -639,7 +655,7 @@ class OrderTicketViewModel @Inject constructor(
 
     fun setWalkUpEnabled(enabled: Boolean) {
         val s = editState.value
-        val walkUpAllowed = isWalkUpAllowed(s.strategyCategory, s.orderType, s.replacePriorOrderId)
+        val walkUpAllowed = isWalkUpAllowed(s.strategyCategory, s.orderType, s.replacePriorOrderId, s.isEscalatedReprice)
         val effectiveEnabled = enabled && walkUpAllowed
         invalidateReviewedDraft()
         editState.value = s.copy(
@@ -947,22 +963,62 @@ class OrderTicketViewModel @Inject constructor(
                     }
                     when (outcome) {
                         is ReplaceOrderOutcome.Replaced -> {
+                            val ruleId = draft.sentinelRuleId
+                            if (ruleId != null) {
+                                val repOrderId = outcome.result.orderId.trim()
+                                val isFilled = outcome.result.status.trim().equals("FILLED", ignoreCase = true)
+                                withContext(NonCancellable) {
+                                    if (isFilled) {
+                                        sentinelRepository.updateRuleStatusWithNote(
+                                            ruleId = ruleId,
+                                            status = SentinelRuleStatus.TRIGGERED_FILLED,
+                                            note = "Escalated exit FILLED ($repOrderId) via re-price of #$priorOrderId.",
+                                            lastSubmittedOrderId = repOrderId.takeIf { it.isNotBlank() }
+                                        )
+                                    } else {
+                                        val trackableId = repOrderId.takeIf {
+                                            it.isNotBlank() && !outcome.result.status.equals("UNTRACKED", ignoreCase = true)
+                                        }
+                                        sentinelRepository.updateRuleStatusWithNote(
+                                            ruleId = ruleId,
+                                            status = SentinelRuleStatus.UNFILLED_ESCALATED,
+                                            note = "Escalated exit re-priced: #$priorOrderId -> #${repOrderId.ifBlank { "UNTRACKED" }} (${outcome.result.status}).",
+                                            lastSubmittedOrderId = trackableId
+                                        )
+                                    }
+                                }
+                            }
                             stagedOrderHolder.clear()
                             editState.value = editState.value.copy(
                                 isVisible = false,
                                 isSubmitting = false,
                                 replacePriorOrderId = null,
+                                isEscalatedReprice = false,
+                                sentinelRuleId = null,
                                 readyForBiometricSwipe = false,
                                 swipeResetCounter = editState.value.swipeResetCounter + 1,
                                 globalMessage = "Replaced #$priorOrderId -> ${outcome.result.orderId}: ${outcome.result.message}"
                             )
                         }
                         is ReplaceOrderOutcome.AbortedAlreadyFilled -> {
+                            val ruleId = draft.sentinelRuleId
+                            if (ruleId != null && outcome.remainingQuantity <= 0.0) {
+                                withContext(NonCancellable) {
+                                    sentinelRepository.updateRuleStatusWithNote(
+                                        ruleId = ruleId,
+                                        status = SentinelRuleStatus.TRIGGERED_FILLED,
+                                        note = "Prior order #$priorOrderId already ${outcome.priorStatus} — rule marked TRIGGERED_FILLED.",
+                                        lastSubmittedOrderId = priorOrderId
+                                    )
+                                }
+                            }
                             stagedOrderHolder.clear()
                             editState.value = editState.value.copy(
                                 isVisible = false,
                                 isSubmitting = false,
                                 replacePriorOrderId = null,
+                                isEscalatedReprice = false,
+                                sentinelRuleId = null,
                                 readyForBiometricSwipe = false,
                                 swipeResetCounter = editState.value.swipeResetCounter + 1,
                                 globalMessage = "Re-price aborted (double-sell prevented): prior order #$priorOrderId reported ${outcome.priorStatus}."
@@ -986,15 +1042,79 @@ class OrderTicketViewModel @Inject constructor(
                 return@launch
             }
 
+            // HIGH-1 Safeguard: Escalated re-price with missing replacePriorOrderId (UNTRACKED / PRE_SUBMIT_ABORT)
+            // must query Schwab working orders fail-closed in LIVE mode before allowing bare submitOrder().
+            if (draft.isEscalatedReprice && isLive) {
+                val workingOrders = orderRepository.getWorkingOrders(forceRefresh = true).getOrElse { err ->
+                    editState.value = editState.value.copy(
+                        isSubmitting = false,
+                        swipeResetCounter = editState.value.swipeResetCounter + 1,
+                        globalMessage = "Escalated re-price blocked: unable to verify open working orders on Schwab (${err.message ?: "network error"}). Cancel any open working order first."
+                    )
+                    return@launch
+                }
+                val targetEquitySymbols = (ticket.legs + ticket.childOrders.flatMap { it.legs })
+                    .filter { it.category == AssetCategory.EQUITY }
+                    .map { SchwabSymbolNormalizer.toDisplaySymbol(it.symbol) }
+                    .filter { it.isNotBlank() }
+                    .toSet()
+                val conflicting = if (targetEquitySymbols.isEmpty()) {
+                    emptyList()
+                } else {
+                    workingOrders.filter { wo ->
+                        val isEquityOrder = !wo.hasOptionLegs &&
+                            wo.hasEquityLegs &&
+                            (wo.assetType.equals(AssetCategory.EQUITY.name, ignoreCase = true) ||
+                                wo.assetType.equals("OCO", ignoreCase = true)) &&
+                            !(wo.symbol.length == 21 && (wo.symbol[12] == 'C' || wo.symbol[12] == 'P'))
+                        val orderSymbols = wo.legSymbols.ifEmpty { setOf(wo.symbol) }
+                        val symMatch = orderSymbols.any { sym ->
+                            SchwabSymbolNormalizer.toDisplaySymbol(sym) in targetEquitySymbols
+                        }
+                        isEquityOrder && symMatch && wo.status.uppercase() in SchwabOrderStatuses.ACTIVE_WORKING_STATUSES
+                    }
+                }
+                if (conflicting.isNotEmpty()) {
+                    val conflictIds = conflicting.joinToString(", ") { it.orderId }
+                    editState.value = editState.value.copy(
+                        isSubmitting = false,
+                        swipeResetCounter = editState.value.swipeResetCounter + 1,
+                        globalMessage = "Escalated re-price blocked (double-sell prevented): active working equity order(s) $conflictIds open on ${targetEquitySymbols.joinToString(", ")}. Cancel the open working order first."
+                    )
+                    return@launch
+                }
+            }
+
             if (current.walkUpEnabled) {
-                val validatedLimit = ticket.limitPrice?.takeIf { it > BigDecimal.ZERO }
+                val validatedLimit = ticket.limitPrice?.setScale(2, RoundingMode.HALF_UP)
+                    ?.takeIf { it > BigDecimal.ZERO }
                 val ceiling = DeepLinkIntentSanitizer.parseStrictPositiveDecimal(current.walkUpCeilingInput)
+                    ?.setScale(2, RoundingMode.HALF_UP)
                 if (validatedLimit == null || ceiling == null) {
                     editState.value = editState.value.copy(
                         isSubmitting = false,
                         readyForBiometricSwipe = false,
                         swipeResetCounter = editState.value.swipeResetCounter + 1,
                         globalMessage = "Walk-Up requires valid positive limit price and max ceiling."
+                    )
+                    return@launch
+                }
+                val isDebitWalkUp = MidPriceWalkUpController.isDebitOrder(ticket.orderType, ticket.legs)
+                if (isDebitWalkUp && ceiling < validatedLimit) {
+                    editState.value = editState.value.copy(
+                        isSubmitting = false,
+                        readyForBiometricSwipe = false,
+                        swipeResetCounter = editState.value.swipeResetCounter + 1,
+                        globalMessage = "Hard Max Walk-Up ceiling ($$ceiling) must be >= limit price ($$validatedLimit) for debit/buy orders."
+                    )
+                    return@launch
+                }
+                if (!isDebitWalkUp && ceiling > validatedLimit) {
+                    editState.value = editState.value.copy(
+                        isSubmitting = false,
+                        readyForBiometricSwipe = false,
+                        swipeResetCounter = editState.value.swipeResetCounter + 1,
+                        globalMessage = "Hard Min Walk-Down floor ($$ceiling) must be <= limit price ($$validatedLimit) for credit/sell orders."
                     )
                     return@launch
                 }
@@ -1035,10 +1155,38 @@ class OrderTicketViewModel @Inject constructor(
                 if (!isLive) {
                     portfolioRepository.refreshShadowPortfolio()
                 }
+                val ruleId = draft.sentinelRuleId
+                if (ruleId != null && draft.isEscalatedReprice) {
+                    val subOrderId = result.orderId.trim()
+                    val isFilled = result.status.trim().equals("FILLED", ignoreCase = true)
+                    withContext(NonCancellable) {
+                        if (isFilled) {
+                            sentinelRepository.updateRuleStatusWithNote(
+                                ruleId = ruleId,
+                                status = SentinelRuleStatus.TRIGGERED_FILLED,
+                                note = "Escalated exit FILLED ($subOrderId).",
+                                lastSubmittedOrderId = subOrderId.takeIf { it.isNotBlank() }
+                            )
+                        } else {
+                            val trackableId = subOrderId.takeIf {
+                                it.isNotBlank() && !result.status.equals("UNTRACKED", ignoreCase = true)
+                            }
+                            sentinelRepository.updateRuleStatusWithNote(
+                                ruleId = ruleId,
+                                status = SentinelRuleStatus.UNFILLED_ESCALATED,
+                                note = "Escalated exit submitted (#${subOrderId.ifBlank { "UNTRACKED" }}, ${result.status}).",
+                                lastSubmittedOrderId = trackableId
+                            )
+                        }
+                    }
+                }
                 stagedOrderHolder.clear()
                 editState.value = editState.value.copy(
                     isVisible = false,
                     isSubmitting = false,
+                    replacePriorOrderId = null,
+                    isEscalatedReprice = false,
+                    sentinelRuleId = null,
                     readyForBiometricSwipe = false,
                     swipeResetCounter = editState.value.swipeResetCounter + 1,
                     globalMessage = "${result.executionMode.name} ${result.status}: ${result.message}"
@@ -1072,6 +1220,7 @@ class OrderTicketViewModel @Inject constructor(
                 isVisible = false,
                 replacePriorOrderId = null,
                 isEscalatedReprice = false,
+                sentinelRuleId = null,
                 pendingRiskAssessment = null,
                 overriddenRiskCodes = emptyList(),
                 readyForBiometricSwipe = false
@@ -1130,6 +1279,18 @@ class OrderTicketViewModel @Inject constructor(
             if (ceiling == null) {
                 return "Enter a valid positive Mid-Price Walk-Up ceiling."
             }
+            val limit = DeepLinkIntentSanitizer.parseStrictPositiveDecimal(form.limitPriceInput)
+            if (limit != null) {
+                val roundedLimit = limit.setScale(2, RoundingMode.HALF_UP)
+                val roundedCeiling = ceiling.setScale(2, RoundingMode.HALF_UP)
+                val isDebit = MidPriceWalkUpController.isDebitOrder(form.orderType, form.legs)
+                if (isDebit && roundedCeiling < roundedLimit) {
+                    return "Hard Max Walk-Up ceiling ($$roundedCeiling) must be >= limit price ($$roundedLimit) for debit/buy orders."
+                }
+                if (!isDebit && roundedCeiling > roundedLimit) {
+                    return "Hard Min Walk-Down floor ($$roundedCeiling) must be <= limit price ($$roundedLimit) for credit/sell orders."
+                }
+            }
         }
         return null
     }
@@ -1141,8 +1302,10 @@ class OrderTicketViewModel @Inject constructor(
     private fun isWalkUpAllowed(
         category: OrderStrategyCategory,
         orderType: OrderType,
-        replacePriorOrderId: String?
+        replacePriorOrderId: String?,
+        isEscalatedReprice: Boolean
     ): Boolean = replacePriorOrderId.isNullOrBlank() &&
+        !isEscalatedReprice &&
         category != OrderStrategyCategory.OCO_BRACKET &&
         orderType in setOf(OrderType.LIMIT, OrderType.NET_DEBIT, OrderType.NET_CREDIT)
 
@@ -1251,7 +1414,8 @@ class OrderTicketViewModel @Inject constructor(
             sourceLabel = s.sourceLabel,
             simulateImmediateMidFill = s.simulateImmediateMidFill,
             replacePriorOrderId = s.replacePriorOrderId,
-            isEscalatedReprice = s.isEscalatedReprice
+            isEscalatedReprice = s.isEscalatedReprice,
+            sentinelRuleId = s.sentinelRuleId
         )
     }
 

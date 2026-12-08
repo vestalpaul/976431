@@ -16,6 +16,7 @@ import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.StagedOrderHolder
 import com.schwabquant.app.domain.repository.AuthRepository
 import com.schwabquant.app.domain.repository.AuthSessionState
+import com.schwabquant.app.domain.repository.SentinelRepository
 import com.schwabquant.app.presentation.navigation.MainScaffold
 import com.schwabquant.app.presentation.navigation.NavRoutes
 import com.schwabquant.app.presentation.theme.AppThemeType
@@ -37,6 +38,9 @@ class MainActivity : FragmentActivity() {
 
     @Inject
     lateinit var stagedOrderHolder: StagedOrderHolder
+
+    @Inject
+    lateinit var sentinelRepository: SentinelRepository
 
     private val pendingNavRoute = MutableStateFlow<String?>(null)
     private val pendingNotice = MutableStateFlow<String?>(null)
@@ -93,15 +97,43 @@ class MainActivity : FragmentActivity() {
                 limitPrice = intent.getStringExtra(EXTRA_STAGE_LIMIT_PRICE),
                 sourceLabel = intent.getStringExtra(EXTRA_STAGE_SOURCE_LABEL),
                 replacePriorOrderId = intent.getStringExtra(EXTRA_STAGE_REPLACE_ORDER_ID),
-                isEscalatedReprice = intent.getBooleanExtra(EXTRA_STAGE_IS_ESCALATED_REPRICE, false)
+                isEscalatedReprice = intent.getBooleanExtra(EXTRA_STAGE_IS_ESCALATED_REPRICE, false),
+                sentinelRuleId = if (intent.hasExtra(EXTRA_STAGE_SENTINEL_RULE_ID)) {
+                    intent.getLongExtra(EXTRA_STAGE_SENTINEL_RULE_ID, -1L)
+                } else {
+                    null
+                }
             )
             setIntent(consumedIntent)
             lifecycleScope.launch {
                 val activeMode = preferencesDataStore.executionMode.first()
                 when (val parsed = DeepLinkIntentSanitizer.parseAndSanitizeStageOrder(rawData, activeMode)) {
                     is DeepLinkStageResult.ValidDraft -> {
-                        stagedOrderHolder.stageDraft(parsed.draft)
-                        pendingNavRoute.value = NavRoutes.SENTINEL
+                        val draft = parsed.draft
+                        val resolved = if (draft.isEscalatedReprice && draft.sentinelRuleId != null) {
+                            val latestRule = sentinelRepository.getRuleById(draft.sentinelRuleId)
+                            DeepLinkIntentSanitizer.reconcileEscalatedRepriceDraft(
+                                draft = draft,
+                                latestRule = latestRule,
+                                activeMode = activeMode
+                            )
+                        } else {
+                            parsed
+                        }
+                        when (resolved) {
+                            is DeepLinkStageResult.ValidDraft -> {
+                                stagedOrderHolder.stageDraft(resolved.draft)
+                                pendingNavRoute.value = NavRoutes.SENTINEL
+                            }
+                            is DeepLinkStageResult.ModeMismatch -> {
+                                pendingNotice.value = resolved.message
+                                pendingNavRoute.value = NavRoutes.SENTINEL
+                            }
+                            is DeepLinkStageResult.Rejected -> {
+                                pendingNotice.value = resolved.reason
+                                pendingNavRoute.value = NavRoutes.SENTINEL
+                            }
+                        }
                     }
                     is DeepLinkStageResult.ModeMismatch -> {
                         pendingNotice.value = parsed.message
@@ -145,5 +177,6 @@ class MainActivity : FragmentActivity() {
         const val EXTRA_STAGE_SOURCE_LABEL = "extra_stage_source_label"
         const val EXTRA_STAGE_REPLACE_ORDER_ID = "extra_stage_replace_order_id"
         const val EXTRA_STAGE_IS_ESCALATED_REPRICE = "extra_stage_is_escalated_reprice"
+        const val EXTRA_STAGE_SENTINEL_RULE_ID = "extra_stage_sentinel_rule_id"
     }
 }

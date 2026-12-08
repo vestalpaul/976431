@@ -100,7 +100,8 @@ data class OrderDraft(
     val sourceLabel: String = "Manual Order",
     val simulateImmediateMidFill: Boolean = true,
     val replacePriorOrderId: String? = null,
-    val isEscalatedReprice: Boolean = false
+    val isEscalatedReprice: Boolean = false,
+    val sentinelRuleId: Long? = null
 ) {
     fun toOrderTicket(
         accountHash: String,

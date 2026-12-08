@@ -30,6 +30,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -74,7 +75,11 @@ import com.schwabquant.app.core.quant.analyzer.ReminderAlertSeverity
 import com.schwabquant.app.core.quant.analyzer.SellingAbatementState
 import com.schwabquant.app.core.quant.analyzer.SelloffGuardState
 import com.schwabquant.app.core.quant.analyzer.TopLadderState
+import com.schwabquant.app.core.quant.chandelier.ChandelierAnchorMode
+import com.schwabquant.app.core.quant.chandelier.ChandelierPhase
+import com.schwabquant.app.core.quant.chandelier.PositionSide
 import com.schwabquant.app.domain.model.StockAnalyzerReport
+import com.schwabquant.app.presentation.market.ChandelierTelemetryUiModel
 import com.schwabquant.app.presentation.market.MarketDetailUiState
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
 import kotlinx.coroutines.Dispatchers
@@ -94,6 +99,7 @@ fun SignalsTabContent(
     state: MarketDetailUiState,
     onRetry: () -> Unit,
     onCsvExportResult: (String) -> Unit,
+    onSelectChandelierAnchorMode: (ChandelierAnchorMode) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val report = state.signalsReport
@@ -249,6 +255,15 @@ fun SignalsTabContent(
 
                             item(key = "sr_zones") {
                                 SupportResistanceBandsCard(report = report)
+                            }
+
+                            state.chandelierTelemetry?.let { chandelier ->
+                                item(key = "chandelier_exit_telemetry") {
+                                    ChandelierExitTelemetryCard(
+                                        telemetry = chandelier,
+                                        onSelectAnchorMode = onSelectChandelierAnchorMode
+                                    )
+                                }
                             }
 
                             if (report.ladder.anchoredVwaps.isNotEmpty()) {
@@ -1379,6 +1394,153 @@ private fun RawCell(
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier.width(width)
     )
+}
+
+@Composable
+private fun ChandelierExitTelemetryCard(
+    telemetry: ChandelierTelemetryUiModel,
+    onSelectAnchorMode: (ChandelierAnchorMode) -> Unit
+) {
+    val colors = SchwabQuantTheme.colors
+    val phaseLabel = when (telemetry.phase) {
+        ChandelierPhase.INITIAL_STRUCTURAL -> "INITIAL STRUCTURAL"
+        ChandelierPhase.CHANDELIER_ACTIVE -> "CHANDELIER ACTIVE"
+        ChandelierPhase.TRIGGERED -> "TRIGGERED"
+    }
+    val phaseColor = when (telemetry.phase) {
+        ChandelierPhase.INITIAL_STRUCTURAL -> colors.warning
+        ChandelierPhase.CHANDELIER_ACTIVE -> colors.profit
+        ChandelierPhase.TRIGGERED -> colors.loss
+    }
+    val provenanceLabel = if (telemetry.isPositionAnchored) "POSITION" else "PREVIEW"
+    val provenanceColor = if (telemetry.isPositionAnchored) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val closeAnchorLabel = if (telemetry.side == PositionSide.SHORT) "Lowest Close" else "Highest Close"
+    val extremeAnchorLabel = if (telemetry.side == PositionSide.SHORT) "Lowest Low" else "Highest High"
+    val distText = telemetry.stopDistancePct?.takeIf { it.isFinite() }?.let { dist ->
+        "${if (dist >= 0.0) "+" else ""}${fmt2(dist)}%"
+    } ?: "--"
+    val atrText = if (telemetry.atrReady && telemetry.atr != null) {
+        "$${fmt2(telemetry.atr)}"
+    } else {
+        "Warming"
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, colors.borderSubtle),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Chandelier Exit (Read-Only)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = provenanceColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, provenanceColor.copy(alpha = 0.55f))
+                    ) {
+                        Text(
+                            text = provenanceLabel,
+                            style = SchwabQuantTheme.numericTypography.badgeMono,
+                            color = provenanceColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = phaseColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, phaseColor.copy(alpha = 0.55f))
+                    ) {
+                        Text(
+                            text = phaseLabel,
+                            style = SchwabQuantTheme.numericTypography.badgeMono,
+                            color = phaseColor,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = telemetry.anchorMode == ChandelierAnchorMode.HIGHEST_CLOSE,
+                    onClick = { onSelectAnchorMode(ChandelierAnchorMode.HIGHEST_CLOSE) },
+                    label = { Text(closeAnchorLabel) }
+                )
+                FilterChip(
+                    selected = telemetry.anchorMode == ChandelierAnchorMode.HIGHEST_HIGH,
+                    onClick = { onSelectAnchorMode(ChandelierAnchorMode.HIGHEST_HIGH) },
+                    label = { Text(extremeAnchorLabel) }
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TelemetryMetricTile(
+                    label = "Active Stop",
+                    value = "$${fmt2(telemetry.activeStop)}",
+                    valueColor = phaseColor,
+                    modifier = Modifier.weight(1f)
+                )
+                TelemetryMetricTile(
+                    label = "Stop Dist",
+                    value = distText,
+                    modifier = Modifier.weight(1f)
+                )
+                TelemetryMetricTile(
+                    label = "Peak R",
+                    value = "${fmt2(telemetry.peakR)}R",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TelemetryMetricTile(
+                    label = "Active k",
+                    value = "${fmt1(telemetry.activeK)}x",
+                    modifier = Modifier.weight(1f)
+                )
+                TelemetryMetricTile(
+                    label = "ATR(${telemetry.atrPeriod})",
+                    value = atrText,
+                    modifier = Modifier.weight(1f)
+                )
+                TelemetryMetricTile(
+                    label = "Side",
+                    value = telemetry.side.name,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
 }
 
 private fun formatMarketCap(rawCap: Double?): String {
