@@ -63,14 +63,11 @@ class OvernightAlertBuilder @Inject constructor() {
         }
         val refPrice = rawRefPrice.takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
 
-        val safeCollarPct = rule.slippageCollarPct.takeIf { it.isFinite() && it >= 0.0 } ?: 0.35
-        val collar = safeCollarPct / 100.0
-        val rawLimit = (if (side == OrderSide.SELL) {
-            refPrice * (1.0 - collar)
-        } else {
-            refPrice * (1.0 + collar)
-        }).takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
-        val limitBd = BigDecimal.valueOf(rawLimit).setScale(2, RoundingMode.HALF_UP)
+        val limitBd = SentinelExecutionStateMachine.computeCollarLimitPrice(
+            refPrice = refPrice,
+            collarPct = rule.slippageCollarPct,
+            isBuyToCover = side != OrderSide.SELL
+        )
         val qty = rule.quantity.coerceAtLeast(1)
 
         val draft = OrderDraft(
@@ -124,10 +121,11 @@ class OvernightAlertBuilder @Inject constructor() {
             ?: quote.markPrice?.takeIf { it.isFinite() && it > 0.0 }
             ?: triggerFallback)
             .takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
-        val safeCollarPct = rule.slippageCollarPct.takeIf { it.isFinite() && it >= 0.0 } ?: 0.35
-        val collar = safeCollarPct / 100.0
-        val rawLimit = (refPrice * (1.0 + collar)).takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
-        val limitBd = BigDecimal.valueOf(rawLimit).setScale(2, RoundingMode.HALF_UP)
+        val limitBd = SentinelExecutionStateMachine.computeCollarLimitPrice(
+            refPrice = refPrice,
+            collarPct = rule.slippageCollarPct,
+            isBuyToCover = true
+        )
         val qty = rule.quantity.coerceAtLeast(1)
 
         val draft = OrderDraft(

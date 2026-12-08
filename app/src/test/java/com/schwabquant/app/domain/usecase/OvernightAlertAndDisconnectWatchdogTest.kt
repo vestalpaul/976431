@@ -232,15 +232,33 @@ class OvernightAlertAndDisconnectWatchdogTest {
         val quote = LiveEquityQuote("GOOG", bidPrice = 266.00, askPrice = 266.40, securityStatus = "Closed")
 
         val overnight = alertBuilder.buildOvernightAlert(nanRule, quote)
-        // Fallback collar 0.35%: 266.00 * (1 - 0.0035) = 265.07
-        assertEquals(BigDecimal("265.07"), overnight.stagedOrderDraft.limitPrice)
+        // Fallback collar 0.35%: FLOOR(266.00 * (1 - 0.0035)) = FLOOR(265.069) = 265.06
+        assertEquals(BigDecimal("265.06"), overnight.stagedOrderDraft.limitPrice)
 
         val dipBuy = alertBuilder.buildDipBuyStagingPayload(
             nanRule.copy(ruleType = SentinelRuleType.DIP_BUY_ANTI_KNIFE),
             quote
         )
-        // Fallback collar 0.35%: 266.40 * (1 + 0.0035) = 267.33
-        assertEquals(BigDecimal("267.33"), dipBuy.stagedOrderDraft.limitPrice)
+        // Fallback collar 0.35%: CEILING(266.40 * (1 + 0.0035)) = CEILING(267.3324) = 267.34
+        assertEquals(BigDecimal("267.34"), dipBuy.stagedOrderDraft.limitPrice)
+
+        // Exact BigDecimal collar parity ($100.00 @ 0.35% -> $100.35 BUY, $99.65 SELL)
+        val exactRule = nanRule.copy(
+            triggerPrice = BigDecimal("100.00"),
+            slippageCollarPct = 0.35
+        )
+        val exactQuote = LiveEquityQuote("GOOG", bidPrice = 100.00, askPrice = 100.00, securityStatus = "Closed")
+        assertEquals(
+            BigDecimal("99.65"),
+            alertBuilder.buildOvernightAlert(exactRule, exactQuote).stagedOrderDraft.limitPrice
+        )
+        assertEquals(
+            BigDecimal("100.35"),
+            alertBuilder.buildDipBuyStagingPayload(
+                exactRule.copy(ruleType = SentinelRuleType.DIP_BUY_ANTI_KNIFE),
+                exactQuote
+            ).stagedOrderDraft.limitPrice
+        )
 
         val reprice = alertBuilder.buildUnfilledRepriceDraft(
             rule = nanRule,

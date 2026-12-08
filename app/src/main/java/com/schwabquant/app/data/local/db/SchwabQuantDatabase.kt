@@ -34,7 +34,7 @@ import com.schwabquant.app.data.local.entity.WatchlistEntity
         PmccRollLinkEntity::class,
         PmccLedgerSyncStateEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = true
 )
 abstract class SchwabQuantDatabase : RoomDatabase() {

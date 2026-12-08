@@ -1,9 +1,12 @@
 package com.schwabquant.app.domain.repository
 
+import com.schwabquant.app.core.quant.chandelier.ChandelierPhase
+import com.schwabquant.app.core.quant.chandelier.ChandelierState
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.SentinelRule
 import com.schwabquant.app.domain.model.SentinelRuleStatus
 import kotlinx.coroutines.flow.Flow
+import java.math.BigDecimal
 
 interface SentinelRepository {
     fun observeRules(): Flow<List<SentinelRule>>
@@ -20,6 +23,17 @@ interface SentinelRepository {
         note: String?,
         lastSubmittedOrderId: String? = null
     )
+    suspend fun updateChandelierStateAndTrigger(
+        ruleId: Long,
+        state: ChandelierState,
+        lastProcessedBarEpochSeconds: Long?,
+        lastSyncedTriggerPrice: Double?,
+        newTriggerPrice: BigDecimal?
+    ): Int = 0
+    suspend fun rearmChandelierRule(
+        ruleId: Long,
+        restoredPhase: ChandelierPhase
+    ): Int = 0
     suspend fun disarmAllRules(
         executionMode: ExecutionMode,
         note: String = "Disarmed by user"

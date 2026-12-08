@@ -57,6 +57,63 @@ interface SentinelRuleDao {
         updatedAtEpochMs: Long
     )
 
+    @Query(
+        "UPDATE sentinel_rules SET " +
+            "chandelierAtr = :chandelierAtr, " +
+            "chandelierAtrReady = :chandelierAtrReady, " +
+            "chandelierTrWarmupCount = :chandelierTrWarmupCount, " +
+            "chandelierTrWarmupSum = :chandelierTrWarmupSum, " +
+            "chandelierPrevSettledClose = :chandelierPrevSettledClose, " +
+            "chandelierEmaRef = :chandelierEmaRef, " +
+            "chandelierAnchorExtreme = :chandelierAnchorExtreme, " +
+            "chandelierPeakR = :chandelierPeakR, " +
+            "chandelierActiveK = :chandelierActiveK, " +
+            "chandelierRawCandidateStop = :chandelierRawCandidateStop, " +
+            "chandelierActiveStop = :chandelierActiveStop, " +
+            "chandelierPhase = :chandelierPhase, " +
+            "chandelierBarsProcessed = :chandelierBarsProcessed, " +
+            "chandelierLastProcessedBarEpochSeconds = :lastProcessedBarEpochSeconds, " +
+            "chandelierLastSyncedTriggerPrice = :lastSyncedTriggerPrice, " +
+            "triggerPrice = COALESCE(:newTriggerPrice, triggerPrice), " +
+            "updatedAtEpochMs = :updatedAtEpochMs " +
+            "WHERE id = :ruleId AND status = 'ARMED'"
+    )
+    suspend fun updateChandelierStateAndTrigger(
+        ruleId: Long,
+        chandelierAtr: Double?,
+        chandelierAtrReady: Boolean,
+        chandelierTrWarmupCount: Int,
+        chandelierTrWarmupSum: Double,
+        chandelierPrevSettledClose: Double?,
+        chandelierEmaRef: Double?,
+        chandelierAnchorExtreme: Double,
+        chandelierPeakR: Double,
+        chandelierActiveK: Double,
+        chandelierRawCandidateStop: Double?,
+        chandelierActiveStop: Double,
+        chandelierPhase: String,
+        chandelierBarsProcessed: Int,
+        lastProcessedBarEpochSeconds: Long?,
+        lastSyncedTriggerPrice: Double?,
+        newTriggerPrice: String?,
+        updatedAtEpochMs: Long
+    ): Int
+
+    @Query(
+        "UPDATE sentinel_rules SET " +
+            "status = 'ARMED', " +
+            "lastTriggerNote = NULL, " +
+            "lastSubmittedOrderId = NULL, " +
+            "chandelierPhase = :restoredPhase, " +
+            "updatedAtEpochMs = :updatedAtEpochMs " +
+            "WHERE id = :ruleId AND status != 'EXECUTING'"
+    )
+    suspend fun rearmChandelierRule(
+        ruleId: Long,
+        restoredPhase: String,
+        updatedAtEpochMs: Long
+    ): Int
+
     @Query("DELETE FROM sentinel_rules WHERE id = :ruleId")
     suspend fun deleteById(ruleId: Long)
 }

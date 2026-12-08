@@ -1,13 +1,20 @@
 package com.schwabquant.app.presentation.sentinel
 
 import android.content.Context
+import com.schwabquant.app.core.quant.chandelier.ChandelierConfig
+import com.schwabquant.app.core.quant.chandelier.ChandelierExitEngine
+import com.schwabquant.app.core.quant.chandelier.ChandelierPhase
+import com.schwabquant.app.core.quant.chandelier.ChandelierState
+import com.schwabquant.app.core.quant.chandelier.PositionSide
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
 import com.schwabquant.app.data.remote.streamer.SchwabStreamerClient
 import com.schwabquant.app.domain.model.AssetCategory
+import com.schwabquant.app.domain.model.ChandelierBarTimeframe
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.SentinelRule
 import com.schwabquant.app.domain.model.SentinelRuleStatus
 import com.schwabquant.app.domain.model.SentinelRuleType
+import com.schwabquant.app.domain.model.SentinelTrailingMode
 import com.schwabquant.app.domain.model.StagedOrderHolder
 import com.schwabquant.app.domain.repository.OrderRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
@@ -186,6 +193,8 @@ class SentinelViewModelTest {
             executionMode = ExecutionMode.SHADOW,
             lastSubmittedOrderId = "SHADOW-ORD-12"
         )
+        coEvery { sentinelRepo.getRuleById(77L) } returns liveEscalatedRule
+        coEvery { sentinelRepo.getRuleById(78L) } returns shadowExecutingRule
 
         viewModel.toggleRuleArmed(liveEscalatedRule, ctx)
         testScheduler.runCurrent()
@@ -312,8 +321,11 @@ class SentinelViewModelTest {
         )
 
         val dipBuyDefaults = SentinelRuleFormHelper.defaultsFor(SentinelRuleType.DIP_BUY_ANTI_KNIFE)
-        assertEquals("15", dipBuyDefaults.holdSeconds)
-        assertEquals("3", dipBuyDefaults.minConsecutiveTicks)
+        assertEquals("0", dipBuyDefaults.holdSeconds)
+        assertEquals("2", dipBuyDefaults.minConsecutiveTicks)
+        assertEquals("1.5", dipBuyDefaults.maxSpreadPct)
+        assertEquals("0.0", dipBuyDefaults.sweepBufferPct)
+        assertEquals("Execution Guards", SentinelRuleFormHelper.guardSectionTitle(SentinelRuleType.DIP_BUY_ANTI_KNIFE))
     }
 
     @Test
@@ -608,6 +620,334 @@ class SentinelViewModelTest {
         viewModel.stageEscalatedExitReprice(staleUiRule)
         testScheduler.runCurrent()
         assertEquals("SHADOW-2", stagedOrderHolder.activeOrderDraft.value?.replacePriorOrderId)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `V2-6 addRule enforces Dip Buy decoupled defaults and validates opt-in Chandelier rules`() = runTest(mainDispatcher) {
+        val capturedRules = mutableListOf<SentinelRule>()
+        val sentinelRepo = mockk<SentinelRepository>(relaxed = true) {
+            every { observeRules() } returns MutableStateFlow(emptyList())
+            coEvery { upsertRule(capture(capturedRules)) } returns 303L
+        }
+        val prefs = mockk<AppPreferencesDataStore>(relaxed = true) {
+            every { executionMode } returns MutableStateFlow(ExecutionMode.SHADOW)
+        }
+        val streamer = mockk<SchwabStreamerClient>(relaxed = true) {
+            every { connectionState } returns MutableStateFlow(com.schwabquant.app.data.remote.streamer.StreamerConnectionState.DISCONNECTED)
+            every { lastHeartbeatEpochMs } returns MutableStateFlow(0L)
+            every { liveQuotesSnapshot } returns MutableStateFlow(emptyMap())
+        }
+        val coordinator = mockk<SentinelRuntimeCoordinator>(relaxed = true) {
+            every { serviceStatus } returns MutableStateFlow(
+                com.schwabquant.app.domain.model.SentinelServiceStatus(isServiceRunning = true)
+            )
+            every { ruleTelemetry } returns MutableStateFlow(emptyMap())
+        }
+        val orderRepo = mockk<OrderRepository>(relaxed = true) {
+            every { observeWorkingOrders() } returns MutableStateFlow(emptyList())
+            every { observeRecentAuditLogs(any()) } returns MutableStateFlow(emptyList())
+        }
+        val portfolioRepo = mockk<PortfolioRepository>(relaxed = true) {
+            every { observePositions(any()) } returns MutableStateFlow(emptyList())
+        }
+        val viewModel = SentinelViewModel(
+            preferences = prefs,
+            sentinelRepository = sentinelRepo,
+            streamerClient = streamer,
+            runtimeCoordinator = coordinator,
+            marketSessionResolver = MarketSessionResolver(),
+            alertBuilder = OvernightAlertBuilder(),
+            orderRepository = orderRepo,
+            portfolioRepository = portfolioRepo,
+            stagedOrderHolder = StagedOrderHolder()
+        )
+        val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
+        val ctx = mockk<Context>(relaxed = true)
+
+        // 1. Dip Buy decoupled defaults: hold=0, minTicks=2, sweepBuffer=0.0
+        assertTrue(
+            viewModel.addRule(
+                NewSentinelRuleInput(
+                    symbol = "AMD",
+                    ruleType = SentinelRuleType.DIP_BUY_ANTI_KNIFE,
+                    triggerPrice = "120.00",
+                    quantity = "5",
+                    holdSeconds = "",
+                    minConsecutiveTicks = "",
+                    sweepBufferPct = "3.0"
+                ),
+                ctx
+            )
+        )
+        testScheduler.runCurrent()
+        val dipSaved = capturedRules.last()
+        assertEquals(0, dipSaved.holdSeconds)
+        assertEquals(2, dipSaved.minConsecutiveTicks)
+        assertEquals(0.0, dipSaved.sweepBufferPct)
+        assertEquals(com.schwabquant.app.domain.model.SentinelTrailingMode.NONE, dipSaved.trailingMode)
+
+        // 2. Invalid Chandelier LONG stop >= entry is rejected
+        assertFalse(
+            viewModel.addRule(
+                NewSentinelRuleInput(
+                    symbol = "NVDA",
+                    ruleType = SentinelRuleType.LONG_STOP_LOSS,
+                    triggerPrice = "135.00",
+                    quantity = "10",
+                    trailingMode = com.schwabquant.app.domain.model.SentinelTrailingMode.CHANDELIER,
+                    chandelierEntryPrice = "130.00",
+                    chandelierInitialStop = "135.00"
+                ),
+                ctx
+            )
+        )
+
+        // 3. Valid opt-in Chandelier LONG rule saves initialized state with null ATR
+        assertTrue(
+            viewModel.addRule(
+                NewSentinelRuleInput(
+                    symbol = "NVDA",
+                    ruleType = SentinelRuleType.LONG_STOP_LOSS,
+                    triggerPrice = "122.50",
+                    quantity = "10",
+                    trailingMode = com.schwabquant.app.domain.model.SentinelTrailingMode.CHANDELIER,
+                    chandelierEntryPrice = "130.00",
+                    chandelierInitialStop = "122.50",
+                    chandelierTimeframe = com.schwabquant.app.domain.model.ChandelierBarTimeframe.M15,
+                    chandelierAnchorMode = com.schwabquant.app.core.quant.chandelier.ChandelierAnchorMode.HIGHEST_HIGH,
+                    chandelierTriggerMode = com.schwabquant.app.core.quant.chandelier.ChandelierTriggerMode.BAR_CLOSE,
+                    chandelierExtensionGuardEnabled = true
+                ),
+                ctx
+            )
+        )
+        testScheduler.runCurrent()
+        val chSaved = capturedRules.last()
+        assertEquals(com.schwabquant.app.domain.model.SentinelTrailingMode.CHANDELIER, chSaved.trailingMode)
+        assertEquals(com.schwabquant.app.domain.model.ChandelierBarTimeframe.M15, chSaved.chandelierTimeframe)
+        assertEquals(BigDecimal("122.50"), chSaved.triggerPrice)
+        assertNotNull(chSaved.chandelierState)
+        assertFalse(chSaved.chandelierState!!.atrReady)
+        assertNull(chSaved.chandelierState!!.atr)
+        assertEquals(122.50, chSaved.chandelierLastSyncedTriggerPrice!!, 1e-9)
+
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `HIGH-1 toggleRuleArmed restores non-terminal Chandelier phase, preserves lastProcessed, and fails closed if state missing`() = runTest(mainDispatcher) {
+        val longTriggeredActive = ChandelierExitEngine.initialize(
+            config = ChandelierConfig(side = PositionSide.LONG),
+            entryPrice = 100.0,
+            initialStop = 94.0,
+            entryEpochSeconds = 1_770_303_600L
+        ).copy(
+            activeStop = 97.50,
+            phase = ChandelierPhase.TRIGGERED,
+            barsProcessed = 4
+        )
+        val longTriggeredInitial = ChandelierExitEngine.initialize(
+            config = ChandelierConfig(side = PositionSide.LONG),
+            entryPrice = 100.0,
+            initialStop = 94.0,
+            entryEpochSeconds = 1_770_303_600L
+        ).copy(
+            activeStop = 94.0,
+            phase = ChandelierPhase.TRIGGERED,
+            barsProcessed = 1
+        )
+        val shortTriggeredActive = ChandelierExitEngine.initialize(
+            config = ChandelierConfig(side = PositionSide.SHORT),
+            entryPrice = 100.0,
+            initialStop = 105.0,
+            entryEpochSeconds = 1_770_303_600L
+        ).copy(
+            activeStop = 102.0,
+            phase = ChandelierPhase.TRIGGERED,
+            barsProcessed = 3
+        )
+
+        val rulesStore = linkedMapOf(
+            1L to SentinelRule(
+                id = 1L,
+                symbol = "NVDA",
+                ruleType = SentinelRuleType.LONG_STOP_LOSS,
+                triggerPrice = BigDecimal("97.50"),
+                quantity = 10,
+                status = SentinelRuleStatus.ALERTED,
+                executionMode = ExecutionMode.SHADOW,
+                lastTriggerNote = "Overnight alert fired",
+                lastSubmittedOrderId = "ORD-11",
+                trailingMode = SentinelTrailingMode.CHANDELIER,
+                chandelierTimeframe = ChandelierBarTimeframe.M15,
+                chandelierState = longTriggeredActive,
+                chandelierLastProcessedBarEpochSeconds = 1_770_305_700L
+            ),
+            2L to SentinelRule(
+                id = 2L,
+                symbol = "AAPL",
+                ruleType = SentinelRuleType.LONG_STOP_LOSS,
+                triggerPrice = BigDecimal("94.00"),
+                quantity = 5,
+                status = SentinelRuleStatus.UNFILLED_ESCALATED,
+                executionMode = ExecutionMode.SHADOW,
+                lastTriggerNote = "Escalated",
+                lastSubmittedOrderId = "ORD-22",
+                trailingMode = SentinelTrailingMode.CHANDELIER,
+                chandelierTimeframe = ChandelierBarTimeframe.M15,
+                chandelierState = longTriggeredInitial,
+                chandelierLastProcessedBarEpochSeconds = 1_770_306_600L
+            ),
+            3L to SentinelRule(
+                id = 3L,
+                symbol = "TSLA",
+                ruleType = SentinelRuleType.SHORT_STOP_LOSS,
+                triggerPrice = BigDecimal("102.00"),
+                quantity = 5,
+                isShortPosition = true,
+                status = SentinelRuleStatus.ALERTED,
+                executionMode = ExecutionMode.SHADOW,
+                lastTriggerNote = "Overnight alert fired",
+                trailingMode = SentinelTrailingMode.CHANDELIER,
+                chandelierTimeframe = ChandelierBarTimeframe.D1,
+                chandelierState = shortTriggeredActive,
+                chandelierLastProcessedBarEpochSeconds = 1_770_307_500L
+            ),
+            4L to SentinelRule(
+                id = 4L,
+                symbol = "AMD",
+                ruleType = SentinelRuleType.LONG_STOP_LOSS,
+                triggerPrice = BigDecimal("110.00"),
+                quantity = 8,
+                status = SentinelRuleStatus.ALERTED,
+                executionMode = ExecutionMode.SHADOW,
+                trailingMode = SentinelTrailingMode.CHANDELIER,
+                chandelierTimeframe = ChandelierBarTimeframe.D1,
+                chandelierState = null,
+                chandelierLastProcessedBarEpochSeconds = 1_770_308_400L
+            )
+        )
+        val rulesFlow = MutableStateFlow(rulesStore.values.toList())
+        val sentinelRepo = object : SentinelRepository {
+            override fun observeRules(): Flow<List<SentinelRule>> = rulesFlow
+            override fun observeArmedRules(): Flow<List<SentinelRule>> = emptyFlow()
+            override suspend fun getRuleById(ruleId: Long): SentinelRule? = rulesStore[ruleId]
+            override suspend fun getArmedRulesOnce(): List<SentinelRule> =
+                rulesStore.values.filter { it.status == SentinelRuleStatus.ARMED }
+            override suspend fun getRulesByStatus(status: SentinelRuleStatus): List<SentinelRule> =
+                rulesStore.values.filter { it.status == status }
+            override suspend fun upsertRule(rule: SentinelRule): Long = rule.id
+            override suspend fun updateRuleStatus(ruleId: Long, status: SentinelRuleStatus) {}
+            override suspend fun updateRuleStatusWithNote(
+                ruleId: Long,
+                status: SentinelRuleStatus,
+                note: String?,
+                lastSubmittedOrderId: String?
+            ) {}
+            override suspend fun updateChandelierStateAndTrigger(
+                ruleId: Long,
+                state: ChandelierState,
+                lastProcessedBarEpochSeconds: Long?,
+                lastSyncedTriggerPrice: Double?,
+                newTriggerPrice: BigDecimal?
+            ): Int = 0
+            override suspend fun rearmChandelierRule(ruleId: Long, restoredPhase: ChandelierPhase): Int {
+                if (restoredPhase == ChandelierPhase.TRIGGERED) return 0
+                val existing = rulesStore[ruleId] ?: return 0
+                if (existing.status == SentinelRuleStatus.EXECUTING) return 0
+                val updatedState = existing.chandelierState?.copy(phase = restoredPhase)
+                rulesStore[ruleId] = existing.copy(
+                    status = SentinelRuleStatus.ARMED,
+                    lastTriggerNote = null,
+                    lastSubmittedOrderId = null,
+                    chandelierState = updatedState
+                )
+                rulesFlow.value = rulesStore.values.toList()
+                return 1
+            }
+            override suspend fun disarmAllRules(executionMode: ExecutionMode, note: String) {}
+            override suspend fun deleteRule(ruleId: Long) {}
+            override suspend fun recordAuditEvent(
+                category: String,
+                severity: String,
+                symbol: String?,
+                executionMode: String,
+                message: String,
+                metadataJson: String?
+            ) {}
+        }
+        val prefs = mockk<AppPreferencesDataStore>(relaxed = true) {
+            every { executionMode } returns MutableStateFlow(ExecutionMode.SHADOW)
+        }
+        val streamer = mockk<SchwabStreamerClient>(relaxed = true) {
+            every { connectionState } returns MutableStateFlow(com.schwabquant.app.data.remote.streamer.StreamerConnectionState.DISCONNECTED)
+            every { lastHeartbeatEpochMs } returns MutableStateFlow(0L)
+            every { liveQuotesSnapshot } returns MutableStateFlow(emptyMap())
+        }
+        val coordinator = mockk<SentinelRuntimeCoordinator>(relaxed = true) {
+            every { serviceStatus } returns MutableStateFlow(
+                com.schwabquant.app.domain.model.SentinelServiceStatus(isServiceRunning = true)
+            )
+            every { ruleTelemetry } returns MutableStateFlow(emptyMap())
+            every { activeExecutionCount } returns MutableStateFlow(0)
+        }
+        val orderRepo = mockk<OrderRepository>(relaxed = true) {
+            every { observeWorkingOrders() } returns MutableStateFlow(emptyList())
+            every { observeRecentAuditLogs(any()) } returns MutableStateFlow(emptyList())
+        }
+        val portfolioRepo = mockk<PortfolioRepository>(relaxed = true) {
+            every { observePositions(any()) } returns MutableStateFlow(emptyList())
+        }
+        val viewModel = SentinelViewModel(
+            preferences = prefs,
+            sentinelRepository = sentinelRepo,
+            streamerClient = streamer,
+            runtimeCoordinator = coordinator,
+            marketSessionResolver = MarketSessionResolver(),
+            alertBuilder = OvernightAlertBuilder(),
+            orderRepository = orderRepo,
+            portfolioRepository = portfolioRepo,
+            stagedOrderHolder = StagedOrderHolder()
+        )
+        val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
+        val ctx = mockk<Context>(relaxed = true)
+
+        // 1. LONG with activeStop > initialStop -> CHANDELIER_ACTIVE & preserves lastProcessed
+        viewModel.toggleRuleArmed(rulesStore[1L]!!, ctx)
+        testScheduler.runCurrent()
+        val rearmed1 = rulesStore[1L]!!
+        assertEquals(SentinelRuleStatus.ARMED, rearmed1.status)
+        assertEquals(ChandelierPhase.CHANDELIER_ACTIVE, rearmed1.chandelierState!!.phase)
+        assertNull(rearmed1.lastTriggerNote)
+        assertNull(rearmed1.lastSubmittedOrderId)
+        assertEquals(1_770_305_700L, rearmed1.chandelierLastProcessedBarEpochSeconds)
+
+        // 2. LONG with activeStop == initialStop -> INITIAL_STRUCTURAL & preserves lastProcessed
+        viewModel.toggleRuleArmed(rulesStore[2L]!!, ctx)
+        testScheduler.runCurrent()
+        val rearmed2 = rulesStore[2L]!!
+        assertEquals(SentinelRuleStatus.ARMED, rearmed2.status)
+        assertEquals(ChandelierPhase.INITIAL_STRUCTURAL, rearmed2.chandelierState!!.phase)
+        assertNull(rearmed2.lastTriggerNote)
+        assertNull(rearmed2.lastSubmittedOrderId)
+        assertEquals(1_770_306_600L, rearmed2.chandelierLastProcessedBarEpochSeconds)
+
+        // 3. SHORT with activeStop < initialStop -> CHANDELIER_ACTIVE
+        viewModel.toggleRuleArmed(rulesStore[3L]!!, ctx)
+        testScheduler.runCurrent()
+        val rearmed3 = rulesStore[3L]!!
+        assertEquals(SentinelRuleStatus.ARMED, rearmed3.status)
+        assertEquals(ChandelierPhase.CHANDELIER_ACTIVE, rearmed3.chandelierState!!.phase)
+        assertEquals(1_770_307_500L, rearmed3.chandelierLastProcessedBarEpochSeconds)
+
+        // 4. Corrupt/null chandelierState -> fail closed, refuses to arm, error feedback instructs recreation
+        viewModel.toggleRuleArmed(rulesStore[4L]!!, ctx)
+        testScheduler.runCurrent()
+        assertEquals(SentinelRuleStatus.ALERTED, rulesStore[4L]!!.status)
+        assertTrue(viewModel.uiState.value.isErrorFeedback)
+        assertTrue(viewModel.uiState.value.lastFeedback?.contains("recreate", ignoreCase = true) == true)
 
         collectJob.cancel()
     }

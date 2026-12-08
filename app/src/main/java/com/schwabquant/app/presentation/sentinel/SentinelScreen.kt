@@ -60,8 +60,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.schwabquant.app.core.quant.chandelier.ChandelierAnchorMode
+import com.schwabquant.app.core.quant.chandelier.ChandelierPhase
+import com.schwabquant.app.core.quant.chandelier.ChandelierTriggerMode
 import com.schwabquant.app.data.remote.streamer.LiveEquityQuote
 import com.schwabquant.app.data.remote.streamer.StreamerConnectionState
+import com.schwabquant.app.domain.model.ChandelierBarTimeframe
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.MicrostructureEvalOutcome
 import com.schwabquant.app.domain.model.Position
@@ -69,6 +73,7 @@ import com.schwabquant.app.domain.model.RuleRuntimeTelemetry
 import com.schwabquant.app.domain.model.SentinelRule
 import com.schwabquant.app.domain.model.SentinelRuleStatus
 import com.schwabquant.app.domain.model.SentinelRuleType
+import com.schwabquant.app.domain.model.SentinelTrailingMode
 import com.schwabquant.app.domain.usecase.MarketSessionWindow
 import com.schwabquant.app.presentation.components.WorkingOrdersAndAuditCard
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
@@ -308,6 +313,7 @@ fun SentinelScreen(
     if (showAddRuleSheet) {
         AddSentinelRuleBottomSheet(
             heldPositions = state.heldEquityPositions,
+            activeExecutionMode = state.executionMode,
             onDismiss = { showAddRuleSheet = false },
             onSave = { form ->
                 val saved = viewModel.addRule(form, context)
@@ -513,6 +519,40 @@ private fun SentinelRuleCard(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
+            if (rule.trailingMode == SentinelTrailingMode.CHANDELIER) {
+                val chState = rule.chandelierState
+                val tfTag = rule.chandelierTimeframe?.dbValue ?: "1D"
+                val (phaseLabel, phaseColor) = when (chState?.phase) {
+                    ChandelierPhase.INITIAL_STRUCTURAL -> "STRUCTURAL" to colors.warning
+                    ChandelierPhase.CHANDELIER_ACTIVE -> "TRAILING" to colors.profit
+                    ChandelierPhase.TRIGGERED -> "TRIGGERED" to colors.loss
+                    null -> "CORRUPT" to colors.loss
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    StatusPill(text = "CHANDELIER ($tfTag)", color = MaterialTheme.colorScheme.primary)
+                    StatusPill(text = phaseLabel, color = phaseColor)
+                    if (chState != null) {
+                        val syncedStop = rule.chandelierLastSyncedTriggerPrice ?: chState.activeStop
+                        val atrText = if (chState.atrReady && chState.atr != null && chState.atr.isFinite()) {
+                            "ATR $${fmt2(chState.atr)}"
+                        } else {
+                            "Warming (${chState.trWarmupCount}/${chState.config.atrPeriod})"
+                        }
+                        Text(
+                            text = "S_prev $${fmt2(syncedStop)} • Peak ${fmt2(chState.peakR)}R • k ${fmt2(chState.activeK)} • $atrText",
+                            style = SchwabQuantTheme.numericTypography.badgeMono,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
             if (rule.sweepBufferPct > 0.0) {
                 Text(
                     text = "Two-Stage Sweep Hard Floor: ${fmt2(rule.sweepBufferPct)}% beyond trigger",
@@ -697,6 +737,7 @@ private fun ShadowTickReplaySimulatorCard(
 @Composable
 private fun AddSentinelRuleBottomSheet(
     heldPositions: List<Position>,
+    activeExecutionMode: ExecutionMode,
     onDismiss: () -> Unit,
     onSave: (NewSentinelRuleInput) -> Unit
 ) {
@@ -725,6 +766,20 @@ private fun AddSentinelRuleBottomSheet(
     var antiKnifeBounce by rememberSaveable { mutableStateOf("0.25") }
     var isShortPos by rememberSaveable { mutableStateOf(false) }
     var showAdvancedBadPrintFilter by rememberSaveable { mutableStateOf(false) }
+    var trailingMode by rememberSaveable { mutableStateOf(SentinelTrailingMode.NONE) }
+    var chandelierEntryPrice by rememberSaveable {
+        mutableStateOf(
+            SentinelRuleFormHelper.prefillEntryPriceForMode(
+                symbol = heldPositions.firstOrNull()?.symbol ?: "GOOG",
+                heldPositions = heldPositions,
+                activeMode = activeExecutionMode
+            ).orEmpty()
+        )
+    }
+    var chandelierTimeframe by rememberSaveable { mutableStateOf(ChandelierBarTimeframe.D1) }
+    var chandelierAnchorMode by rememberSaveable { mutableStateOf(ChandelierAnchorMode.HIGHEST_CLOSE) }
+    var chandelierTriggerMode by rememberSaveable { mutableStateOf(ChandelierTriggerMode.BAR_CLOSE) }
+    var chandelierExtensionGuardEnabled by rememberSaveable { mutableStateOf(false) }
 
     val applyRuleTypeDefaults: (SentinelRuleType) -> Unit = { nextType ->
         val defaults = SentinelRuleFormHelper.defaultsFor(nextType)
@@ -733,6 +788,9 @@ private fun AddSentinelRuleBottomSheet(
         maxSpreadPct = defaults.maxSpreadPct
         sweepBufferPct = defaults.sweepBufferPct
         showAdvancedBadPrintFilter = false
+        if (!SentinelRuleFormHelper.supportsChandelierTrailing(nextType)) {
+            trailingMode = SentinelTrailingMode.NONE
+        }
     }
 
     ModalBottomSheet(
@@ -774,6 +832,11 @@ private fun AddSentinelRuleBottomSheet(
                                 symbol = pos.symbol
                                 quantity = qtyInt.toString()
                                 isShortPos = isShort
+                                chandelierEntryPrice = SentinelRuleFormHelper.prefillEntryPriceForMode(
+                                    symbol = pos.symbol,
+                                    heldPositions = heldPositions,
+                                    activeMode = activeExecutionMode
+                                ).orEmpty()
                                 val mark = pos.markPrice.toDouble().takeIf { it > 0.0 } ?: 100.0
                                 if (isShort) {
                                     ruleType = SentinelRuleType.SHORT_STOP_LOSS
@@ -844,6 +907,9 @@ private fun AddSentinelRuleBottomSheet(
                 )
             }
 
+            val supportsChandelier = SentinelRuleFormHelper.supportsChandelierTrailing(ruleType)
+            val isChandelierSelected = supportsChandelier && trailingMode == SentinelTrailingMode.CHANDELIER
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -851,7 +917,9 @@ private fun AddSentinelRuleBottomSheet(
                 OutlinedTextField(
                     value = triggerPrice,
                     onValueChange = { triggerPrice = it },
-                    label = { Text("Trigger Price ($)") },
+                    label = {
+                        Text(if (isChandelierSelected) "Initial Structural Stop ($)" else "Trigger Price ($)")
+                    },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.weight(1f)
@@ -864,6 +932,137 @@ private fun AddSentinelRuleBottomSheet(
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            if (supportsChandelier) {
+                Text(
+                    text = "Trailing Mode",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = trailingMode == SentinelTrailingMode.NONE,
+                        onClick = { trailingMode = SentinelTrailingMode.NONE },
+                        label = { Text("Fixed Stop (Default)") }
+                    )
+                    FilterChip(
+                        selected = trailingMode == SentinelTrailingMode.CHANDELIER,
+                        onClick = {
+                            trailingMode = SentinelTrailingMode.CHANDELIER
+                            if (chandelierEntryPrice.isBlank()) {
+                                chandelierEntryPrice = SentinelRuleFormHelper.prefillEntryPriceForMode(
+                                    symbol = symbol,
+                                    heldPositions = heldPositions,
+                                    activeMode = activeExecutionMode
+                                ).orEmpty()
+                            }
+                        },
+                        label = { Text("Chandelier Exit (Auto)") }
+                    )
+                }
+
+                if (isChandelierSelected) {
+                    val preset = SentinelRuleFormHelper.chandelierPresetFor(chandelierTimeframe)
+                    OutlinedTextField(
+                        value = chandelierEntryPrice,
+                        onValueChange = { chandelierEntryPrice = sanitizeDecimalInput(it) },
+                        label = { Text("Entry Price ($)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Text(
+                        text = "Bar Timeframe • ${preset.summaryLabel}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            ChandelierBarTimeframe.D1 to "1D Swing",
+                            ChandelierBarTimeframe.M15 to "15m Intraday",
+                            ChandelierBarTimeframe.M5 to "5m Intraday"
+                        ).forEach { (tf, label) ->
+                            FilterChip(
+                                selected = chandelierTimeframe == tf,
+                                onClick = { chandelierTimeframe = tf },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Anchor Mode",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = chandelierAnchorMode == ChandelierAnchorMode.HIGHEST_CLOSE,
+                            onClick = { chandelierAnchorMode = ChandelierAnchorMode.HIGHEST_CLOSE },
+                            label = { Text("Highest Close") }
+                        )
+                        FilterChip(
+                            selected = chandelierAnchorMode == ChandelierAnchorMode.HIGHEST_HIGH,
+                            onClick = { chandelierAnchorMode = ChandelierAnchorMode.HIGHEST_HIGH },
+                            label = { Text("Highest High") }
+                        )
+                    }
+
+                    Text(
+                        text = "Trigger Mode",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = chandelierTriggerMode == ChandelierTriggerMode.BAR_CLOSE,
+                            onClick = { chandelierTriggerMode = ChandelierTriggerMode.BAR_CLOSE },
+                            label = { Text("Bar Close") }
+                        )
+                        FilterChip(
+                            selected = chandelierTriggerMode == ChandelierTriggerMode.INTRABAR_TICK,
+                            onClick = { chandelierTriggerMode = ChandelierTriggerMode.INTRABAR_TICK },
+                            label = { Text("Intrabar Tick") }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Over-Extension Guard",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Switch(
+                            checked = chandelierExtensionGuardEnabled,
+                            onCheckedChange = { chandelierExtensionGuardEnabled = it }
+                        )
+                    }
+
+                    if (chandelierTriggerMode == ChandelierTriggerMode.BAR_CLOSE) {
+                        Text(
+                            text = "Bar Close & Gap Open breaches bypass the intrabar Hold Timer while Max Spread (%) remains active.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SchwabQuantTheme.colors.warning
+                        )
+                    }
+                }
             }
 
             val limitPreview = remember(
@@ -923,7 +1122,8 @@ private fun AddSentinelRuleBottomSheet(
                 fontWeight = FontWeight.SemiBold
             )
 
-            if (ruleType == SentinelRuleType.TAKE_PROFIT) {
+            if (SentinelRuleFormHelper.usesDecoupledExecutionGuards(ruleType)) {
+                val defaultMinTicksLabel = if (ruleType == SentinelRuleType.DIP_BUY_ANTI_KNIFE) "2" else "1"
                 OutlinedTextField(
                     value = maxSpreadPct,
                     onValueChange = { maxSpreadPct = sanitizeDecimalInput(it) },
@@ -939,7 +1139,7 @@ private fun AddSentinelRuleBottomSheet(
                 ) {
                     val togglePrefix = if (showAdvancedBadPrintFilter) "Hide" else "Show"
                     Text(
-                        text = "$togglePrefix Advanced Bad-Print Filter (Hold: ${holdSeconds.ifBlank { "0" }}s • Min Ticks: ${minTicks.ifBlank { "1" }})",
+                        text = "$togglePrefix Advanced Bad-Print Filter (Hold: ${holdSeconds.ifBlank { "0" }}s • Min Ticks: ${minTicks.ifBlank { defaultMinTicksLabel }})",
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
@@ -1073,10 +1273,17 @@ private fun AddSentinelRuleBottomSheet(
                                 holdSeconds = holdSeconds,
                                 minConsecutiveTicks = minTicks,
                                 maxSpreadPct = maxSpreadPct,
-                                sweepBufferPct = if (ruleType == SentinelRuleType.TAKE_PROFIT) "0.0" else sweepBufferPct,
+                                sweepBufferPct = if (SentinelRuleFormHelper.usesDecoupledExecutionGuards(ruleType)) "0.0" else sweepBufferPct,
                                 antiKnifeLookbackMinutes = antiKnifeLookback,
                                 antiKnifeBouncePct = antiKnifeBounce,
-                                isShortPosition = isShortPos
+                                isShortPosition = isShortPos,
+                                trailingMode = if (isChandelierSelected) SentinelTrailingMode.CHANDELIER else SentinelTrailingMode.NONE,
+                                chandelierEntryPrice = chandelierEntryPrice,
+                                chandelierInitialStop = if (isChandelierSelected) triggerPrice else "",
+                                chandelierTimeframe = chandelierTimeframe,
+                                chandelierAnchorMode = chandelierAnchorMode,
+                                chandelierTriggerMode = chandelierTriggerMode,
+                                chandelierExtensionGuardEnabled = chandelierExtensionGuardEnabled
                             )
                         )
                     },

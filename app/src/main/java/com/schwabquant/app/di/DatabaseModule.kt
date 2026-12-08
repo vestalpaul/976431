@@ -250,6 +250,32 @@ object DatabaseModule {
         }
     }
 
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `trailingMode` TEXT NOT NULL DEFAULT 'NONE'")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierTimeframe` TEXT DEFAULT NULL")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierConfigJson` TEXT DEFAULT NULL")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierEntryPrice` REAL DEFAULT NULL")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierInitialStop` REAL DEFAULT NULL")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierEntryEpochSeconds` INTEGER DEFAULT NULL")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierAtr` REAL DEFAULT NULL")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierAtrReady` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierTrWarmupCount` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierTrWarmupSum` REAL NOT NULL DEFAULT 0.0")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierPrevSettledClose` REAL DEFAULT NULL")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierEmaRef` REAL DEFAULT NULL")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierAnchorExtreme` REAL DEFAULT NULL")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierPeakR` REAL NOT NULL DEFAULT 0.0")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierActiveK` REAL DEFAULT NULL")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierRawCandidateStop` REAL DEFAULT NULL")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierActiveStop` REAL DEFAULT NULL")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierPhase` TEXT DEFAULT NULL")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierBarsProcessed` INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierLastProcessedBarEpochSeconds` INTEGER DEFAULT NULL")
+            db.execSQL("ALTER TABLE `sentinel_rules` ADD COLUMN `chandelierLastSyncedTriggerPrice` REAL DEFAULT NULL")
+        }
+    }
+
     @Provides
     @Singleton
     fun provideSchwabQuantDatabase(
@@ -259,7 +285,14 @@ object DatabaseModule {
         SchwabQuantDatabase::class.java,
         "schwab_quant.db"
     )
-        .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+        .addMigrations(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5,
+            MIGRATION_5_6,
+            MIGRATION_6_7
+        )
         .build()
 
     @Provides

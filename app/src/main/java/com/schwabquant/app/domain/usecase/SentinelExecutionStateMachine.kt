@@ -39,6 +39,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
@@ -172,7 +173,9 @@ class SentinelExecutionStateMachine(
         quote: LiveEquityQuote,
         session: MarketSessionWindow,
         simulateImmediateShadowFill: Boolean = true,
-        allowSessionOverride: Boolean = false
+        allowSessionOverride: Boolean = false,
+        bypassHoldTimer: Boolean = false,
+        triggerReasonTag: String? = null
     ): SentinelExecutionOutcome {
         val displaySym = SchwabSymbolNormalizer.toDisplaySymbol(rule.symbol)
         val isLive = isLiveModeProvider()
@@ -287,11 +290,45 @@ class SentinelExecutionStateMachine(
                     SHADOW_ACCOUNT_HASH
                 }
 
+                // Defense-in-depth Max Spread guard for Chandelier bar-close / gap-open triggers
+                if (bypassHoldTimer) {
+                    val spreadQuote = latestQuoteProvider(displaySym)?.takeIf { isValidExecutionQuote(it) }
+                        ?: quote.takeIf { isValidExecutionQuote(it) }
+                    val spreadPct = spreadQuote?.spreadPct
+                    if (spreadPct != null && spreadPct.isFinite()) {
+                        val effectiveMaxSpread = if (latestRule.maxSpreadPct > 0.0) {
+                            latestRule.maxSpreadPct
+                        } else if (session == MarketSessionWindow.REGULAR) {
+                            AntiStopHuntEvaluator.DEFAULT_RTH_MAX_SPREAD_PCT
+                        } else {
+                            AntiStopHuntEvaluator.DEFAULT_EXT_MAX_SPREAD_PCT
+                        }
+                        if (spreadPct > effectiveMaxSpread) {
+                            val reason = "Chandelier exit suppressed on $displaySym: spread " +
+                                "${String.format(Locale.US, "%.2f", spreadPct)}% > max " +
+                                "${String.format(Locale.US, "%.2f", effectiveMaxSpread)}%."
+                            sentinelRepository.recordAuditEvent(
+                                category = "SENTINEL_CHANDELIER_SPREAD_SUPPRESSED",
+                                severity = "WARNING",
+                                symbol = displaySym,
+                                executionMode = currentMode.name,
+                                message = reason
+                            )
+                            return@withLock SentinelExecutionOutcome.Failed(latestRule.id, reason)
+                        }
+                    }
+                }
+
+                val triggerMeta = triggerReasonTag
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { " [$it, holdTimerBypassed=$bypassHoldTimer]" }
+                    .orEmpty()
+
                 // Persist EXECUTING immediately (recoverable by Safeguard #5 if OS kills process mid-flight)
                 sentinelRepository.updateRuleStatusWithNote(
                     ruleId = latestRule.id,
                     status = SentinelRuleStatus.EXECUTING,
-                    note = "Step 1/6: Verifying directional position on $displaySym..."
+                    note = "Step 1/6: Verifying directional position on $displaySym...$triggerMeta"
                 )
 
                 // STEP 1: Fail-closed pre-check of directional equity position BEFORE touching working orders
@@ -591,7 +628,7 @@ class SentinelExecutionStateMachine(
                     if (!isLiveBeforeSubmit) {
                         portfolioRepository.refreshShadowPortfolio()
                     }
-                    val msg = "${modeBeforeSubmit.name} exit FILLED (${submitResult.orderId}): ${exitSide.name} ${exitQty}x $displaySym @ $${submitResult.fillPrice?.toPlainString() ?: limitPrice.toPlainString()} (SEAMLESS LIMIT)."
+                    val msg = "${modeBeforeSubmit.name} exit FILLED (${submitResult.orderId}): ${exitSide.name} ${exitQty}x $displaySym @ $${submitResult.fillPrice?.toPlainString() ?: limitPrice.toPlainString()} (SEAMLESS LIMIT).$triggerMeta"
                     withContext(NonCancellable) {
                         sentinelRepository.updateRuleStatusWithNote(
                             ruleId = latestRule.id,
@@ -647,7 +684,7 @@ class SentinelExecutionStateMachine(
                     if (!isLiveBeforeSubmit) {
                         portfolioRepository.refreshShadowPortfolio()
                     }
-                    val msg = "${modeBeforeSubmit.name} exit FILLED (${submitResult.orderId}): ${exitSide.name} ${exitQty}x $displaySym @ $${limitPrice.toPlainString()}."
+                    val msg = "${modeBeforeSubmit.name} exit FILLED (${submitResult.orderId}): ${exitSide.name} ${exitQty}x $displaySym @ $${limitPrice.toPlainString()}.$triggerMeta"
                     withContext(NonCancellable) {
                         sentinelRepository.updateRuleStatusWithNote(
                             ruleId = latestRule.id,
@@ -687,7 +724,7 @@ class SentinelExecutionStateMachine(
                     if (!isLiveBeforeSubmit) {
                         portfolioRepository.refreshShadowPortfolio()
                     }
-                    val msg = "${modeBeforeSubmit.name} exit FILLED (${submitResult.orderId}): ${exitSide.name} ${exitQty}x $displaySym @ $${limitPrice.toPlainString()}."
+                    val msg = "${modeBeforeSubmit.name} exit FILLED (${submitResult.orderId}): ${exitSide.name} ${exitQty}x $displaySym @ $${limitPrice.toPlainString()}.$triggerMeta"
                     withContext(NonCancellable) {
                         sentinelRepository.updateRuleStatusWithNote(
                             ruleId = latestRule.id,
@@ -717,9 +754,9 @@ class SentinelExecutionStateMachine(
                     ""
                 }
                 val escalationMsg = if (monitorOutcome.lastStatus in TERMINAL_ABORTED_STATUSES) {
-                    "Exit order ${submitResult.orderId} ${monitorOutcome.lastStatus} by broker @ $${limitPrice.toPlainString()}$partialTag — re-price required."
+                    "Exit order ${submitResult.orderId} ${monitorOutcome.lastStatus} by broker @ $${limitPrice.toPlainString()}$partialTag — re-price required.$triggerMeta"
                 } else {
-                    "Exit order ${submitResult.orderId} unfilled after ${fillMonitorTimeoutMs / 1_000L}s @ $${limitPrice.toPlainString()}$partialTag — re-price required."
+                    "Exit order ${submitResult.orderId} unfilled after ${fillMonitorTimeoutMs / 1_000L}s @ $${limitPrice.toPlainString()}$partialTag — re-price required.$triggerMeta"
                 }
                 val updatedRuleWithOrderId = latestRule.copy(lastSubmittedOrderId = submitResult.orderId)
                 val repriceDraft = alertBuilder.buildUnfilledRepriceDraft(
@@ -1074,19 +1111,22 @@ class SentinelExecutionStateMachine(
         ): BigDecimal {
             val safeRef = refPrice.takeIf { it.isFinite() && it >= 0.01 } ?: 0.01
             val safeCollarPct = collarPct.takeIf { it.isFinite() && it >= 0.0 } ?: 0.35
-            val collarFraction = safeCollarPct / 100.0
-            val rawLimit = if (isBuyToCover) {
-                safeRef * (1.0 + collarFraction)
+            val refBd = BigDecimal.valueOf(safeRef)
+            val collarFraction = BigDecimal.valueOf(safeCollarPct).movePointLeft(2)
+            val factor = if (isBuyToCover) {
+                BigDecimal.ONE.add(collarFraction)
             } else {
-                safeRef * (1.0 - collarFraction)
+                BigDecimal.ONE.subtract(collarFraction)
             }
-            if (!rawLimit.isFinite() || rawLimit < 0.01) {
-                return BigDecimal("0.01")
+            val floorMin = BigDecimal("0.01")
+            val rawLimit = refBd.multiply(factor)
+            if (rawLimit < floorMin) {
+                return floorMin
             }
             val roundingMode = if (isBuyToCover) RoundingMode.CEILING else RoundingMode.FLOOR
-            return BigDecimal.valueOf(rawLimit)
+            return rawLimit
                 .setScale(2, roundingMode)
-                .max(BigDecimal("0.01"))
+                .max(floorMin)
         }
     }
 }

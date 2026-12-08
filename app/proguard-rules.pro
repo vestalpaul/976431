@@ -85,3 +85,6 @@
 -keep,includedescriptorclasses class com.schwabquant.app.domain.model.NewsSourceCategory** { *; }
 -keep,includedescriptorclasses class com.schwabquant.app.data.remote.api.FinnhubNewsItemDto** { *; }
 -keep,includedescriptorclasses class com.schwabquant.app.core.network.SecEdgarParser** { *; }
+
+# V2.6 Chandelier Exit @Serializable models & serializers
+-keep,includedescriptorclasses class com.schwabquant.app.core.quant.chandelier.** { *; }

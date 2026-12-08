@@ -3,6 +3,10 @@ package com.schwabquant.app.presentation.sentinel
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.schwabquant.app.core.quant.chandelier.ChandelierAnchorMode
+import com.schwabquant.app.core.quant.chandelier.ChandelierExitEngine
+import com.schwabquant.app.core.quant.chandelier.ChandelierPhase
+import com.schwabquant.app.core.quant.chandelier.ChandelierTriggerMode
 import com.schwabquant.app.core.security.DeepLinkIntentSanitizer
 import com.schwabquant.app.data.local.entity.AuditLogEntity
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
@@ -11,6 +15,7 @@ import com.schwabquant.app.data.remote.streamer.LiveEquityQuote
 import com.schwabquant.app.data.remote.streamer.SchwabStreamerClient
 import com.schwabquant.app.data.remote.streamer.StreamerConnectionState
 import com.schwabquant.app.domain.model.AssetCategory
+import com.schwabquant.app.domain.model.ChandelierBarTimeframe
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.Position
 import com.schwabquant.app.domain.model.RuleRuntimeTelemetry
@@ -18,6 +23,7 @@ import com.schwabquant.app.domain.model.SentinelRule
 import com.schwabquant.app.domain.model.SentinelRuleStatus
 import com.schwabquant.app.domain.model.SentinelRuleType
 import com.schwabquant.app.domain.model.SentinelServiceStatus
+import com.schwabquant.app.domain.model.SentinelTrailingMode
 import com.schwabquant.app.domain.model.StagedOrderHolder
 import com.schwabquant.app.domain.model.TradingSession
 import com.schwabquant.app.domain.model.WorkingOrder
@@ -27,6 +33,7 @@ import com.schwabquant.app.domain.repository.SentinelRepository
 import com.schwabquant.app.domain.usecase.MarketSessionResolver
 import com.schwabquant.app.domain.usecase.MarketSessionWindow
 import com.schwabquant.app.domain.usecase.OvernightAlertBuilder
+import com.schwabquant.app.service.SentinelChandelierCoordinator
 import com.schwabquant.app.service.SentinelForegroundService
 import com.schwabquant.app.service.SentinelRuntimeCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -58,7 +65,14 @@ data class NewSentinelRuleInput(
     val sweepBufferPct: String = "0.0",
     val antiKnifeLookbackMinutes: String = "10",
     val antiKnifeBouncePct: String = "0.25",
-    val isShortPosition: Boolean = false
+    val isShortPosition: Boolean = false,
+    val trailingMode: SentinelTrailingMode = SentinelTrailingMode.NONE,
+    val chandelierEntryPrice: String = "",
+    val chandelierInitialStop: String = "",
+    val chandelierTimeframe: ChandelierBarTimeframe = ChandelierBarTimeframe.D1,
+    val chandelierAnchorMode: ChandelierAnchorMode = ChandelierAnchorMode.HIGHEST_CLOSE,
+    val chandelierTriggerMode: ChandelierTriggerMode = ChandelierTriggerMode.BAR_CLOSE,
+    val chandelierExtensionGuardEnabled: Boolean = false
 )
 
 data class SentinelUiState(
@@ -214,19 +228,59 @@ class SentinelViewModel @Inject constructor(
             setFeedback("Enter a valid equity symbol (e.g., GOOG, SPY, BRK.B).", isError = true)
             return false
         }
-        val triggerBd = DeepLinkIntentSanitizer.parseStrictPositiveDecimal(input.triggerPrice)
-        if (triggerBd == null) {
-            setFeedback("Enter a valid positive trigger price (>= 0.01).", isError = true)
-            return false
-        }
         val qty = input.quantity.trim().toIntOrNull()
         if (qty == null || qty <= 0) {
             setFeedback("Enter a valid share quantity (>= 1).", isError = true)
             return false
         }
 
-        val defaultHoldSec = if (input.ruleType == SentinelRuleType.TAKE_PROFIT) 0 else 15
-        val defaultMinTicks = if (input.ruleType == SentinelRuleType.TAKE_PROFIT) 1 else 3
+        val effectiveTrailingMode = if (
+            input.trailingMode == SentinelTrailingMode.CHANDELIER &&
+            SentinelRuleFormHelper.supportsChandelierTrailing(input.ruleType)
+        ) {
+            SentinelTrailingMode.CHANDELIER
+        } else {
+            SentinelTrailingMode.NONE
+        }
+
+        val chandelierValid: SentinelRuleFormHelper.ChandelierValidationResult.Valid?
+        val triggerBd = if (effectiveTrailingMode == SentinelTrailingMode.CHANDELIER) {
+            val stopText = input.chandelierInitialStop.ifBlank { input.triggerPrice }
+            when (
+                val res = SentinelRuleFormHelper.validateChandelierInput(
+                    ruleType = input.ruleType,
+                    entryPriceText = input.chandelierEntryPrice,
+                    initialStopText = stopText,
+                    timeframe = input.chandelierTimeframe,
+                    anchorMode = input.chandelierAnchorMode,
+                    triggerMode = input.chandelierTriggerMode,
+                    extensionGuardEnabled = input.chandelierExtensionGuardEnabled
+                )
+            ) {
+                is SentinelRuleFormHelper.ChandelierValidationResult.Invalid -> {
+                    setFeedback(res.message, isError = true)
+                    return false
+                }
+                is SentinelRuleFormHelper.ChandelierValidationResult.Valid -> {
+                    chandelierValid = res
+                    res.normalizedInitialStopBd
+                }
+            }
+        } else {
+            chandelierValid = null
+            DeepLinkIntentSanitizer.parseStrictPositiveDecimal(input.triggerPrice) ?: run {
+                setFeedback("Enter a valid positive trigger price (>= 0.01).", isError = true)
+                return false
+            }
+        }
+
+        val usesDecoupledGuards = SentinelRuleFormHelper.usesDecoupledExecutionGuards(input.ruleType)
+        val defaultHoldSec = if (usesDecoupledGuards) 0 else 15
+        val defaultMinTicks = when (input.ruleType) {
+            SentinelRuleType.TAKE_PROFIT -> 1
+            SentinelRuleType.DIP_BUY_ANTI_KNIFE -> 2
+            else -> 3
+        }
 
         val collar = input.slippageCollarPct.trim().toDoubleOrNull()
             ?.takeIf { it.isFinite() }?.coerceIn(0.0, 10.0) ?: 0.35
@@ -234,7 +288,7 @@ class SentinelViewModel @Inject constructor(
         val minTicks = input.minConsecutiveTicks.trim().toIntOrNull()?.coerceIn(1, 20) ?: defaultMinTicks
         val maxSpread = input.maxSpreadPct.trim().toDoubleOrNull()
             ?.takeIf { it.isFinite() }?.coerceIn(0.1, 25.0) ?: 1.5
-        val sweepBuf = if (input.ruleType == SentinelRuleType.TAKE_PROFIT) {
+        val sweepBuf = if (usesDecoupledGuards) {
             0.0
         } else {
             input.sweepBufferPct.trim().toDoubleOrNull()
@@ -247,6 +301,15 @@ class SentinelViewModel @Inject constructor(
         viewModelScope.launch {
             runCatching {
                 val activeMode = preferences.executionMode.first()
+                val initialChandelierState = chandelierValid?.let { valid ->
+                    ChandelierExitEngine.initialize(
+                        config = valid.config,
+                        entryPrice = valid.entryPrice,
+                        initialStop = valid.initialStop,
+                        entryEpochSeconds = System.currentTimeMillis() / 1_000L,
+                        atrSeed = null
+                    )
+                }
                 val rule = SentinelRule(
                     symbol = cleanSym,
                     category = AssetCategory.EQUITY,
@@ -263,7 +326,12 @@ class SentinelViewModel @Inject constructor(
                     isShortPosition = input.isShortPosition || input.ruleType == SentinelRuleType.SHORT_STOP_LOSS,
                     session = TradingSession.SEAMLESS,
                     status = SentinelRuleStatus.ARMED,
-                    executionMode = activeMode
+                    executionMode = activeMode,
+                    trailingMode = effectiveTrailingMode,
+                    chandelierTimeframe = chandelierValid?.timeframe,
+                    chandelierState = initialChandelierState,
+                    chandelierLastProcessedBarEpochSeconds = null,
+                    chandelierLastSyncedTriggerPrice = initialChandelierState?.activeStop
                 )
                 val id = sentinelRepository.upsertRule(rule)
                 sentinelRepository.recordAuditEvent(
@@ -298,24 +366,50 @@ class SentinelViewModel @Inject constructor(
     fun toggleRuleArmed(rule: SentinelRule, context: Context) {
         viewModelScope.launch {
             val activeMode = preferences.executionMode.first()
-            if (rule.executionMode != activeMode) {
+            val targetRule = if (rule.id > 0L) sentinelRepository.getRuleById(rule.id) ?: rule else rule
+            if (targetRule.executionMode != activeMode) {
                 setFeedback(
-                    "Switch to ${rule.executionMode.name} Mode before modifying ${rule.symbol} (${rule.ruleType.shortTag}).",
+                    "Switch to ${targetRule.executionMode.name} Mode before modifying ${targetRule.symbol} (${targetRule.ruleType.shortTag}).",
                     isError = true
                 )
                 return@launch
             }
-            if (rule.status == SentinelRuleStatus.EXECUTING) {
+            if (targetRule.status == SentinelRuleStatus.EXECUTING) {
                 setFeedback(
-                    "Cannot arm or pause ${rule.symbol} (${rule.ruleType.shortTag}) while execution is in flight.",
+                    "Cannot arm or pause ${targetRule.symbol} (${targetRule.ruleType.shortTag}) while execution is in flight.",
                     isError = true
                 )
                 return@launch
             }
-            val shouldArm = rule.status != SentinelRuleStatus.ARMED
+            val shouldArm = targetRule.status != SentinelRuleStatus.ARMED
             if (shouldArm) {
-                runtimeCoordinator.clearTracker(rule.id)
-                sentinelRepository.updateRuleStatusWithNote(rule.id, SentinelRuleStatus.ARMED, null)
+                if (targetRule.trailingMode == SentinelTrailingMode.CHANDELIER) {
+                    val chState = targetRule.chandelierState
+                    if (chState == null) {
+                        setFeedback(
+                            "Cannot re-arm ${targetRule.symbol} (${targetRule.ruleType.shortTag}): Chandelier state is missing or corrupted. Please delete and recreate this rule.",
+                            isError = true
+                        )
+                        return@launch
+                    }
+                    val restoredPhase = if (chState.phase == ChandelierPhase.TRIGGERED) {
+                        SentinelChandelierCoordinator.restoreNonTerminalPhase(chState)
+                    } else {
+                        chState.phase
+                    }
+                    runtimeCoordinator.clearTracker(targetRule.id)
+                    val updatedRows = sentinelRepository.rearmChandelierRule(targetRule.id, restoredPhase)
+                    if (updatedRows <= 0) {
+                        setFeedback(
+                            "Unable to re-arm ${targetRule.symbol} (${targetRule.ruleType.shortTag}) — rule may be executing or deleted.",
+                            isError = true
+                        )
+                        return@launch
+                    }
+                } else {
+                    runtimeCoordinator.clearTracker(targetRule.id)
+                    sentinelRepository.updateRuleStatusWithNote(targetRule.id, SentinelRuleStatus.ARMED, null)
+                }
                 if (!uiState.value.serviceStatus.isServiceRunning) {
                     SentinelForegroundService.startSafely(context)
                         .onFailure { err ->
@@ -323,11 +417,11 @@ class SentinelViewModel @Inject constructor(
                             return@launch
                         }
                 }
-                setFeedback("Re-armed ${rule.symbol} (${rule.ruleType.shortTag}).", isError = false)
+                setFeedback("Re-armed ${targetRule.symbol} (${targetRule.ruleType.shortTag}).", isError = false)
             } else {
-                runtimeCoordinator.clearTracker(rule.id)
-                sentinelRepository.updateRuleStatusWithNote(rule.id, SentinelRuleStatus.PAUSED, "Paused by user")
-                setFeedback("Paused ${rule.symbol} (${rule.ruleType.shortTag}).", isError = false)
+                runtimeCoordinator.clearTracker(targetRule.id)
+                sentinelRepository.updateRuleStatusWithNote(targetRule.id, SentinelRuleStatus.PAUSED, "Paused by user")
+                setFeedback("Paused ${targetRule.symbol} (${targetRule.ruleType.shortTag}).", isError = false)
             }
         }
     }

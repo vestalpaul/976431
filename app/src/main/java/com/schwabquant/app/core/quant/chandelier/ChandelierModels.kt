@@ -1,24 +1,30 @@
 package com.schwabquant.app.core.quant.chandelier
 
+import kotlinx.serialization.Serializable
+
 /** Directional exposure of the position protected by the Chandelier Exit. */
+@Serializable
 enum class PositionSide {
     LONG,
     SHORT
 }
 
 /** Source price series used to track the favorable trade-anchored excursion extreme. */
+@Serializable
 enum class ChandelierAnchorMode {
     HIGHEST_CLOSE,
     HIGHEST_HIGH
 }
 
 /** Evaluation cadence for breach detection against the prior bar's committed stop. */
+@Serializable
 enum class ChandelierTriggerMode {
     BAR_CLOSE,
     INTRABAR_TICK
 }
 
 /** Lifecycle phase of the hybrid structural-to-chandelier trailing stop. */
+@Serializable
 enum class ChandelierPhase {
     INITIAL_STRUCTURAL,
     CHANDELIER_ACTIVE,
@@ -26,6 +32,7 @@ enum class ChandelierPhase {
 }
 
 /** Specific exit trigger classification emitted on breach or non-trigger evaluation. */
+@Serializable
 enum class ChandelierTriggerReason {
     NONE,
     GAP_OPEN,
@@ -34,6 +41,7 @@ enum class ChandelierTriggerReason {
 }
 
 /** Persistence policy for extension-guard multiplier compression. */
+@Serializable
 enum class ExtensionGuardMode {
     TRANSIENT,
     LATCHED
@@ -42,6 +50,7 @@ enum class ExtensionGuardMode {
 /**
  * Dynamic ATR multiplier tier activated once favorable excursion reaches [minPeakR].
  */
+@Serializable
 data class ChandelierKTier(
     val minPeakR: Double,
     val kMultiplier: Double
@@ -59,6 +68,7 @@ data class ChandelierKTier(
 /**
  * Immutable configuration for [ChandelierExitEngine].
  */
+@Serializable
 data class ChandelierConfig(
     val side: PositionSide,
     val atrPeriod: Int = DEFAULT_SWING_ATR_PERIOD,

@@ -163,6 +163,7 @@ class SentinelForegroundService : Service() {
                 eventsJob = null
                 watchdogJob?.cancel()
                 watchdogJob = null
+                runtimeCoordinator.stopChandelierPolling()
                 synchronized(lockSync) { hasActiveModeArmedRules = false }
                 releaseLocks()
                 stopSelf(startId)
@@ -201,6 +202,7 @@ class SentinelForegroundService : Service() {
                     quotesJob = null
                     watchdogJob?.cancel()
                     watchdogJob = null
+                    runtimeCoordinator.stopChandelierPolling()
                     synchronized(lockSync) { hasActiveModeArmedRules = false }
                     shutdownJob?.cancel()
                     shutdownJob = serviceScope.launch {
@@ -293,6 +295,7 @@ class SentinelForegroundService : Service() {
             eventsJob = null
             watchdogJob?.cancel()
             watchdogJob = null
+            runtimeCoordinator.stopChandelierPolling()
         }
         streamerClient.disconnect()
         synchronized(lockSync) { hasActiveModeArmedRules = false }
@@ -446,14 +449,23 @@ class SentinelForegroundService : Service() {
                             activeSymbols = symbols,
                             scope = serviceScope
                         )
-                    } else {
-                        isLiveStreamingActive = false
-                        currentActiveLiveSymbols = emptySet()
-                        if (streamerClient.connectionState.value != StreamerConnectionState.SIMULATED) {
-                            streamerClient.enterSimulatedMode()
+                        } else {
+                            isLiveStreamingActive = false
+                            currentActiveLiveSymbols = emptySet()
+                            if (streamerClient.connectionState.value != StreamerConnectionState.SIMULATED) {
+                                streamerClient.enterSimulatedMode()
+                            }
                         }
-                    }
-                } else {
+                        if (!isShuttingDown && !pendingShutdown) {
+                            runtimeCoordinator.syncChandelierPollingLoop(
+                                scope = serviceScope,
+                                activeRules = activeInMode,
+                                executionMode = mode,
+                                isShuttingDown = { isShuttingDown || pendingShutdown }
+                            )
+                        }
+                    } else {
+                        runtimeCoordinator.stopChandelierPolling()
                     currentMustRemainLive = false
                     currentActiveLiveSymbols = emptySet()
                     releaseLocks()
@@ -553,6 +565,7 @@ class SentinelForegroundService : Service() {
             quotesJob = null
             watchdogJob?.cancel()
             watchdogJob = null
+            runtimeCoordinator.stopChandelierPolling()
             synchronized(lockSync) { hasActiveModeArmedRules = false }
 
             shutdownJob?.cancel()

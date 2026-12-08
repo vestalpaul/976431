@@ -1,9 +1,12 @@
 package com.schwabquant.app.service
 
+import com.schwabquant.app.core.quant.chandelier.ChandelierPhase
+import com.schwabquant.app.core.quant.chandelier.ChandelierTriggerMode
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
 import com.schwabquant.app.data.remote.dto.SchwabSymbolNormalizer
 import com.schwabquant.app.data.remote.streamer.LiveEquityQuote
 import com.schwabquant.app.data.remote.streamer.SchwabStreamerClient
+import com.schwabquant.app.domain.model.ChandelierBarTimeframe
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.MicrostructureEvalOutcome
 import com.schwabquant.app.domain.model.OrderDraft
@@ -12,6 +15,7 @@ import com.schwabquant.app.domain.model.SentinelRule
 import com.schwabquant.app.domain.model.SentinelRuleStatus
 import com.schwabquant.app.domain.model.SentinelRuleType
 import com.schwabquant.app.domain.model.SentinelServiceStatus
+import com.schwabquant.app.domain.model.SentinelTrailingMode
 import com.schwabquant.app.domain.model.StagedOrderHolder
 import com.schwabquant.app.domain.repository.SentinelRepository
 import com.schwabquant.app.domain.usecase.AntiStopHuntEvaluator
@@ -22,10 +26,14 @@ import com.schwabquant.app.domain.usecase.OvernightAlertPayload
 import com.schwabquant.app.domain.usecase.RuleEvaluationTracker
 import com.schwabquant.app.domain.usecase.SentinelExecutionOutcome
 import com.schwabquant.app.domain.usecase.SentinelExecutionStateMachine
+import dagger.Lazy
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.DelicateCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -36,7 +44,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -86,7 +97,7 @@ sealed interface SentinelRuntimeEvent {
  * `SentinelExecutionStateMachine`, `OvernightAlertBuilder`, and the Shadow Mode Tick Replay Simulator.
  */
 @Singleton
-class SentinelRuntimeCoordinator @Inject constructor(
+class SentinelRuntimeCoordinator(
     private val sentinelRepository: SentinelRepository,
     private val antiStopHuntEvaluator: AntiStopHuntEvaluator,
     private val marketSessionResolver: MarketSessionResolver,
@@ -94,9 +105,37 @@ class SentinelRuntimeCoordinator @Inject constructor(
     private val alertBuilder: OvernightAlertBuilder,
     private val streamerClient: SchwabStreamerClient,
     private val preferences: AppPreferencesDataStore,
-    private val stagedOrderHolder: StagedOrderHolder
+    private val stagedOrderHolder: StagedOrderHolder,
+    private val chandelierCoordinator: SentinelChandelierCoordinator? = null
 ) {
+
+    @Inject
+    constructor(
+        sentinelRepository: SentinelRepository,
+        antiStopHuntEvaluator: AntiStopHuntEvaluator,
+        marketSessionResolver: MarketSessionResolver,
+        executionStateMachine: SentinelExecutionStateMachine,
+        alertBuilder: OvernightAlertBuilder,
+        streamerClient: SchwabStreamerClient,
+        preferences: AppPreferencesDataStore,
+        stagedOrderHolder: StagedOrderHolder,
+        chandelierCoordinatorLazy: Lazy<SentinelChandelierCoordinator>
+    ) : this(
+        sentinelRepository = sentinelRepository,
+        antiStopHuntEvaluator = antiStopHuntEvaluator,
+        marketSessionResolver = marketSessionResolver,
+        executionStateMachine = executionStateMachine,
+        alertBuilder = alertBuilder,
+        streamerClient = streamerClient,
+        preferences = preferences,
+        stagedOrderHolder = stagedOrderHolder,
+        chandelierCoordinator = chandelierCoordinatorLazy.get()
+    )
+
     private val trackerLock = Any()
+    private val chandelierLock = Any()
+    private var chandelierPollingJob: Job? = null
+    private var chandelierPollingSignature: String? = null
     private val trackers = ConcurrentHashMap<Long, RuleEvaluationTracker>()
     private val inFlightAlertRuleIds: MutableSet<Long> = ConcurrentHashMap.newKeySet()
 
@@ -210,6 +249,35 @@ class SentinelRuntimeCoordinator @Inject constructor(
         nowEpochMs: Long,
         scope: CoroutineScope
     ) {
+        if (rule.trailingMode == SentinelTrailingMode.CHANDELIER) {
+            val chState = rule.chandelierState
+            if (chState == null) {
+                val telemetry = RuleRuntimeTelemetry(
+                    ruleId = rule.id,
+                    outcome = MicrostructureEvalOutcome.IGNORED_BAD_QUOTE_OR_HALTED,
+                    bid = quote.bidPrice,
+                    ask = quote.askPrice,
+                    spreadPct = quote.spreadPct,
+                    detailMessage = "Corrupt Chandelier state — fail-closed (no automated execution)."
+                )
+                _ruleTelemetry.update { it + (rule.id to telemetry) }
+                return
+            }
+            if (chState.config.triggerMode == ChandelierTriggerMode.BAR_CLOSE) {
+                val tfLabel = rule.chandelierTimeframe?.dbValue ?: "1D"
+                val telemetry = RuleRuntimeTelemetry(
+                    ruleId = rule.id,
+                    outcome = MicrostructureEvalOutcome.WATCHING,
+                    bid = quote.bidPrice,
+                    ask = quote.askPrice,
+                    spreadPct = quote.spreadPct,
+                    detailMessage = "Chandelier Bar-Close ($tfLabel) — waiting for settled bar vs $${rule.triggerPrice.toPlainString()}."
+                )
+                _ruleTelemetry.update { it + (rule.id to telemetry) }
+                return
+            }
+        }
+
         val eval = synchronized(trackerLock) {
             val currentTracker = trackers[rule.id] ?: RuleEvaluationTracker()
             val evaluated = antiStopHuntEvaluator.evaluateTick(
@@ -300,19 +368,169 @@ class SentinelRuntimeCoordinator @Inject constructor(
         }
     }
 
+    fun syncChandelierPollingLoop(
+        scope: CoroutineScope,
+        activeRules: List<SentinelRule>,
+        executionMode: ExecutionMode,
+        isShuttingDown: () -> Boolean = { false }
+    ) {
+        val coordinator = chandelierCoordinator ?: return
+        val armedChandelier = activeRules.filter {
+            it.status == SentinelRuleStatus.ARMED &&
+                it.executionMode == executionMode &&
+                it.trailingMode == SentinelTrailingMode.CHANDELIER &&
+                it.chandelierTimeframe != null
+        }
+        if (armedChandelier.isEmpty() || isShuttingDown()) {
+            stopChandelierPolling()
+            return
+        }
+
+        val signature = buildString {
+            append(executionMode.name)
+            append(':')
+            armedChandelier
+                .sortedBy { it.id }
+                .forEach { r ->
+                    append(r.id)
+                    append('@')
+                    append(r.chandelierTimeframe?.dbValue)
+                    append(',')
+                }
+        }
+
+        synchronized(chandelierLock) {
+            if (chandelierPollingJob?.isActive == true && chandelierPollingSignature == signature) {
+                return
+            }
+            chandelierPollingJob?.cancel()
+            chandelierPollingSignature = signature
+            val timeframes: Set<ChandelierBarTimeframe> = armedChandelier
+                .mapNotNull { it.chandelierTimeframe }
+                .toSet()
+            chandelierPollingJob = scope.launch {
+                while (isActive && !isShuttingDown()) {
+                    coordinator.evaluateArmedChandelierRulesOnce(
+                        activeMode = executionMode,
+                        scope = scope,
+                        isShuttingDown = isShuttingDown,
+                        onTriggerSynced = { ruleId -> clearTracker(ruleId) },
+                        onTelemetryUpdate = { ruleId, telemetry ->
+                            _ruleTelemetry.update { it + (ruleId to telemetry) }
+                        },
+                        onDispatchTriggeredExit = { dispatchScope, triggeredRule, quote, session, reasonTag, rollbackPreTrigger ->
+                            launchTrackedExecution(
+                                scope = dispatchScope,
+                                rule = triggeredRule,
+                                quote = quote,
+                                session = session,
+                                bypassHoldTimer = true,
+                                triggerReasonTag = reasonTag,
+                                onNonTerminalRollback = rollbackPreTrigger
+                            )
+                        },
+                        onDispatchOvernightAlert = { dispatchScope, triggeredRule, quote, reasonTag ->
+                            dispatchChandelierOvernightAlert(
+                                scope = dispatchScope,
+                                rule = triggeredRule,
+                                quote = quote,
+                                reasonTag = reasonTag
+                            )
+                        }
+                    )
+                    if (!isActive || isShuttingDown()) break
+                    val delayMs = SentinelChandelierCoordinator.computeNextPollDelayMs(
+                        activeTimeframes = timeframes,
+                        nowInstant = Instant.now()
+                    )
+                    delay(delayMs)
+                }
+            }
+        }
+    }
+
+    fun stopChandelierPolling() {
+        synchronized(chandelierLock) {
+            chandelierPollingJob?.cancel()
+            chandelierPollingJob = null
+            chandelierPollingSignature = null
+        }
+    }
+
+    private suspend fun dispatchChandelierOvernightAlert(
+        scope: CoroutineScope,
+        rule: SentinelRule,
+        quote: LiveEquityQuote,
+        reasonTag: String
+    ): Boolean {
+        if (!scope.isActive) return false
+        if (!inFlightAlertRuleIds.add(rule.id)) return false
+        var committed = false
+        return try {
+            val payload = alertBuilder.buildOvernightAlert(rule, quote)
+            val note = "Chandelier $reasonTag @ $${rule.triggerPrice.toPlainString()} during Overnight EXTO — alert only (zero API order)."
+            withContext(NonCancellable) {
+                sentinelRepository.updateRuleStatusWithNote(
+                    rule.id,
+                    SentinelRuleStatus.ALERTED,
+                    note
+                )
+                sentinelRepository.recordAuditEvent(
+                    category = "SENTINEL_CHANDELIER_OVERNIGHT_ALERT",
+                    severity = "INFO",
+                    symbol = rule.symbol,
+                    executionMode = rule.executionMode.name,
+                    message = note
+                )
+            }
+            committed = true
+            clearTracker(rule.id)
+            launchTrackedAction(
+                scope = scope,
+                onFinally = { inFlightAlertRuleIds.remove(rule.id) }
+            ) {
+                emitRuntimeEventAndAwaitHandled(SentinelRuntimeEvent.OvernightAlert(payload))
+            }
+            true
+        } catch (ce: CancellationException) {
+            if (!committed) inFlightAlertRuleIds.remove(rule.id)
+            throw ce
+        } catch (_: Throwable) {
+            if (!committed) inFlightAlertRuleIds.remove(rule.id)
+            committed
+        }
+    }
+
     private fun launchTrackedExecution(
         scope: CoroutineScope,
         rule: SentinelRule,
         quote: LiveEquityQuote,
-        session: MarketSessionWindow
-    ) {
-        launchTrackedAction(scope) {
+        session: MarketSessionWindow,
+        bypassHoldTimer: Boolean = false,
+        triggerReasonTag: String? = null,
+        onNonTerminalRollback: (suspend () -> Unit)? = null
+    ): Boolean = launchTrackedAction(scope) {
+        try {
             val outcome = executionStateMachine.executeTriggeredRule(
                 rule = rule,
                 quote = quote,
-                session = session
+                session = session,
+                bypassHoldTimer = bypassHoldTimer,
+                triggerReasonTag = triggerReasonTag
             )
             handleExecutionOutcome(rule, outcome)
+        } finally {
+            if (onNonTerminalRollback != null) {
+                withContext(NonCancellable) {
+                    val freshRule = sentinelRepository.getRuleById(rule.id)
+                    if (freshRule?.status == SentinelRuleStatus.ARMED &&
+                        freshRule.chandelierState?.phase == ChandelierPhase.TRIGGERED &&
+                        rule.id !in executionStateMachine.getActiveRuleIds()
+                    ) {
+                        onNonTerminalRollback()
+                    }
+                }
+            }
         }
     }
 

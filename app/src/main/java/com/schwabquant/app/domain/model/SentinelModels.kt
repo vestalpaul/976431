@@ -1,8 +1,42 @@
 package com.schwabquant.app.domain.model
 
+import com.schwabquant.app.core.quant.ChartTimeframe
+import com.schwabquant.app.core.quant.chandelier.ChandelierState
 import com.schwabquant.app.data.remote.streamer.StreamerConnectionState
 import com.schwabquant.app.domain.usecase.MarketSessionWindow
 import java.math.BigDecimal
+
+enum class SentinelTrailingMode(val dbValue: String, val label: String) {
+    NONE("NONE", "Fixed Stop"),
+    CHANDELIER("CHANDELIER", "Chandelier Exit (Auto)");
+
+    companion object {
+        fun fromDbValue(raw: String?): SentinelTrailingMode =
+            entries.firstOrNull { it.dbValue.equals(raw?.trim(), ignoreCase = true) } ?: NONE
+    }
+}
+
+enum class ChandelierBarTimeframe(
+    val dbValue: String,
+    val label: String,
+    val chartTimeframe: ChartTimeframe,
+    val isIntraday: Boolean,
+    val barDurationSeconds: Long?
+) {
+    M5("5m", "5m Intraday", ChartTimeframe.M5, true, 300L),
+    M15("15m", "15m Intraday", ChartTimeframe.M15, true, 900L),
+    D1("1D", "1D Swing", ChartTimeframe.D1, false, null);
+
+    companion object {
+        fun fromDbValue(raw: String?): ChandelierBarTimeframe? {
+            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return entries.firstOrNull {
+                it.dbValue.equals(trimmed, ignoreCase = true) ||
+                    it.name.equals(trimmed, ignoreCase = true)
+            }
+        }
+    }
+}
 
 enum class SentinelRuleType(
     val displayName: String,
@@ -57,7 +91,12 @@ data class SentinelRule(
     val lastTriggerNote: String? = null,
     val lastSubmittedOrderId: String? = null,
     val createdAtEpochMs: Long = 0L,
-    val updatedAtEpochMs: Long = 0L
+    val updatedAtEpochMs: Long = 0L,
+    val trailingMode: SentinelTrailingMode = SentinelTrailingMode.NONE,
+    val chandelierTimeframe: ChandelierBarTimeframe? = null,
+    val chandelierState: ChandelierState? = null,
+    val chandelierLastProcessedBarEpochSeconds: Long? = null,
+    val chandelierLastSyncedTriggerPrice: Double? = null
 ) {
     val isAutomatedExitRule: Boolean
         get() = ruleType == SentinelRuleType.LONG_STOP_LOSS ||
