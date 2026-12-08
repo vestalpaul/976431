@@ -3,6 +3,7 @@ package com.schwabquant.app.di
 import com.schwabquant.app.core.quant.analyzer.AssetLadderOddsProvider
 import com.schwabquant.app.core.quant.analyzer.LadderOddsProvider
 import com.schwabquant.app.data.repository.AuthRepositoryImpl
+import com.schwabquant.app.data.repository.CustomThinkScriptRepositoryImpl
 import com.schwabquant.app.data.repository.MarketDataRepositoryImpl
 import com.schwabquant.app.data.repository.MarketNewsRepositoryImpl
 import com.schwabquant.app.data.repository.OrderRepositoryImpl
@@ -10,6 +11,7 @@ import com.schwabquant.app.data.repository.PmccLedgerRepositoryImpl
 import com.schwabquant.app.data.repository.PortfolioRepositoryImpl
 import com.schwabquant.app.data.repository.SentinelRepositoryImpl
 import com.schwabquant.app.domain.repository.AuthRepository
+import com.schwabquant.app.domain.repository.CustomThinkScriptRepository
 import com.schwabquant.app.domain.repository.MarketDataRepository
 import com.schwabquant.app.domain.repository.MarketNewsRepository
 import com.schwabquant.app.domain.repository.OrderRepository
@@ -57,4 +59,10 @@ abstract class RepositoryModule {
     @Binds
     @Singleton
     abstract fun bindLadderOddsProvider(impl: AssetLadderOddsProvider): LadderOddsProvider
+
+    @Binds
+    @Singleton
+    abstract fun bindCustomThinkScriptRepository(
+        impl: CustomThinkScriptRepositoryImpl
+    ): CustomThinkScriptRepository
 }

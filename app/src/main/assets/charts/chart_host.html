@@ -7,7 +7,29 @@
     * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
     html, body { width: 100%; height: 100%; overflow: hidden; background: #000000; font-family: sans-serif; }
     #root { display: flex; flex-direction: column; width: 100%; height: 100%; }
-    #main-chart { flex: 1 1 0; min-height: 0; width: 100%; }
+    #main-chart { position: relative; flex: 1 1 0; min-height: 0; width: 100%; }
+    #custom-labels {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      right: 76px;
+      z-index: 6;
+      pointer-events: none;
+      display: none;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+    .custom-label-pill {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 4px;
+      line-height: 1.2;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
     #lower-panes { display: none; flex-direction: column; width: 100%; flex-shrink: 0; }
     .lower-pane { position: relative; width: 100%; border-top: 1px solid #242A33; }
     .lower-pane-host { width: 100%; height: 100%; }
@@ -29,13 +51,16 @@
 </head>
 <body>
   <div id="root">
-    <div id="main-chart"></div>
+    <div id="main-chart">
+      <div id="custom-labels"></div>
+    </div>
     <div id="lower-panes"></div>
   </div>
   <script>
     (function () {
       const rootContainer = document.getElementById('root');
       const mainContainer = document.getElementById('main-chart');
+      const customLabelsContainer = document.getElementById('custom-labels');
       const lowerPanesContainer = document.getElementById('lower-panes');
       const RIGHT_PRICE_SCALE_MIN_WIDTH = 68;
 
@@ -767,6 +792,49 @@
         resizeCharts();
       }
 
+      function clearCustomLabels() {
+        if (!customLabelsContainer) return;
+        while (customLabelsContainer.firstChild) {
+          customLabelsContainer.removeChild(customLabelsContainer.firstChild);
+        }
+        customLabelsContainer.style.display = 'none';
+      }
+
+      function contrastTextForHex(hex) {
+        const clean = hex.slice(1);
+        const r = parseInt(clean.slice(0, 2), 16);
+        const g = parseInt(clean.slice(2, 4), 16);
+        const b = parseInt(clean.slice(4, 6), 16);
+        const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+        return lum > 0.62 ? '#000000' : '#FFFFFF';
+      }
+
+      function renderCustomLabels(labels) {
+        clearCustomLabels();
+        if (!customLabelsContainer || !labels || labels.length === 0) return;
+        const hexRegex = /^#[0-9A-Fa-f]{6}$/;
+        let rendered = 0;
+        for (let i = 0; i < labels.length; i++) {
+          const item = labels[i];
+          if (!item || typeof item.text !== 'string') continue;
+          const cleanText = item.text.trim();
+          if (!cleanText) continue;
+          const bgHex = (typeof item.color === 'string' && hexRegex.test(item.color.trim()))
+            ? item.color.trim()
+            : '#38BDF8';
+          const pill = document.createElement('span');
+          pill.className = 'custom-label-pill';
+          pill.textContent = cleanText;
+          pill.style.backgroundColor = bgHex;
+          pill.style.color = contrastTextForHex(bgHex);
+          customLabelsContainer.appendChild(pill);
+          rendered++;
+        }
+        if (rendered > 0) {
+          customLabelsContainer.style.display = 'flex';
+        }
+      }
+
       function clearStudiesOverlays() {
         upperStudySeries.forEach(function (s) {
           try { mainChart.removeSeries(s); } catch (e) {}
@@ -778,6 +846,7 @@
         upperStudyPriceLines = [];
         ensureBandCloudAttached(false);
         ensureVolumeProfileAttached(false);
+        clearCustomLabels();
         clearLowerPanes();
       }
 
@@ -1064,6 +1133,7 @@
           }
 
           mountLowerPanes(payload.lowerPanes || []);
+          renderCustomLabels(payload.customLabels || []);
           if (typeof requestAnimationFrame === 'function') {
             requestAnimationFrame(function () {
               if (bandCloudPrimitive && bandCloudPrimitive._requestUpdate) {
@@ -1094,6 +1164,12 @@
             if (lastCandleTime === null || t > lastCandleTime) {
               lastCandleTime = t;
               masterCandleTimes.push(t);
+              for (let i = 0; i < lowerPanes.length; i++) {
+                const sList = lowerPanes[i].seriesList || [];
+                for (let j = 0; j < sList.length; j++) {
+                  try { sList[j].update({ time: t }); } catch (e) {}
+                }
+              }
             }
             const prevMeta = barLookup.get(t);
             barLookup.set(t, {

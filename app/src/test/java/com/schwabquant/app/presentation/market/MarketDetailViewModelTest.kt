@@ -34,6 +34,9 @@ import com.schwabquant.app.core.quant.studies.StudyPane
 import com.schwabquant.app.core.quant.studies.StudyType
 import com.schwabquant.app.core.quant.studies.ToSStudyCatalog
 import com.schwabquant.app.core.quant.studies.ToSStudyEngine
+import com.schwabquant.app.core.quant.thinkscript.CustomThinkScriptStudy
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptEvaluator
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptTemplates
 import com.schwabquant.app.domain.model.AccountSummary
 import com.schwabquant.app.domain.model.AssetCategory
 import com.schwabquant.app.domain.model.ExecutionMode
@@ -50,6 +53,7 @@ import com.schwabquant.app.domain.model.StagedOrderHolder
 import com.schwabquant.app.domain.model.TwoYearBarsResult
 import com.schwabquant.app.domain.repository.AuthRepository
 import com.schwabquant.app.domain.repository.AuthSessionState
+import com.schwabquant.app.domain.repository.CustomThinkScriptRepository
 import com.schwabquant.app.domain.repository.MarketDataRepository
 import com.schwabquant.app.domain.repository.MarketNewsRepository
 import com.schwabquant.app.domain.repository.OAuthStatus
@@ -111,6 +115,7 @@ class MarketDetailViewModelTest {
     private val mainDispatcher = UnconfinedTestDispatcher()
     private val nyZone = ZoneId.of("America/New_York")
     private val createdViewModels = mutableListOf<MarketDetailViewModel>()
+    private val bridgeTestJson = Json { ignoreUnknownKeys = true; isLenient = true }
 
     @BeforeEach
     fun setUp() {
@@ -2664,6 +2669,144 @@ class MarketDetailViewModelTest {
         )
     )
 
+    @Test
+    fun `V2-7 custom UPPER and LOWER thinkScript studies evaluate on defaultDispatcher and enforce combined 3-lower-pane cap`() = runTest {
+        val customFlow = MutableStateFlow(
+            listOf(
+                CustomThinkScriptStudy(
+                    id = "custom_upper_1",
+                    name = "EMA Ribbon",
+                    sourceCode = ThinkScriptTemplates.ALL[0].sourceCode,
+                    isEnabled = true
+                ),
+                CustomThinkScriptStudy(
+                    id = "custom_lower_1",
+                    name = "Mom Hist 1",
+                    sourceCode = ThinkScriptTemplates.ALL[1].sourceCode,
+                    isEnabled = true
+                ),
+                CustomThinkScriptStudy(
+                    id = "custom_lower_2",
+                    name = "Mom Hist 2",
+                    sourceCode = ThinkScriptTemplates.ALL[1].sourceCode,
+                    isEnabled = true
+                ),
+                CustomThinkScriptStudy(
+                    id = "custom_lower_3",
+                    name = "Mom Hist 3 Overflow",
+                    sourceCode = ThinkScriptTemplates.ALL[1].sourceCode,
+                    isEnabled = true
+                )
+            )
+        )
+        val customRepo = mockk<CustomThinkScriptRepository>(relaxed = true) {
+            every { studies } returns customFlow
+        }
+        val harness = createHarness(
+            authStatus = OAuthStatus.NOT_CONFIGURED,
+            customThinkScriptRepository = customRepo
+        )
+        awaitInitialLoad(harness.viewModel)
+
+        val state = harness.viewModel.uiState.value
+        assertEquals(4, state.computedCustomStudies.size)
+        assertNotNull(state.studiesPayloadJson)
+        val studiesJson = requireNotNull(state.studiesPayloadJson)
+        assertFalse(studiesJson.contains("\"volumeProfile\":null"))
+        assertFalse(studiesJson.contains("NaN"))
+        assertFalse(studiesJson.contains("Infinity"))
+
+        val decoded = bridgeTestJson.decodeFromString(
+            ChartStudiesBridgePayload.serializer(),
+            studiesJson
+        )
+        // Default Swing study set has 1 ToS LOWER study (RSI) + 2 custom LOWER fits = 3 max
+        assertEquals(3, decoded.lowerPanes.size)
+        assertTrue(decoded.upperClouds.any { it.id.startsWith("custom_custom_upper_1") })
+        assertTrue(decoded.customLabels.isNotEmpty())
+        assertTrue(state.customLowerPaneCapWarning?.contains("Mom Hist 3 Overflow") == true)
+    }
+
+    @Test
+    fun `V2-7 SHADOW to LIVE transition purges demo custom thinkScript outputs and studiesPayloadJson`() = runTest {
+        val customFlow = MutableStateFlow(
+            listOf(
+                CustomThinkScriptStudy(
+                    id = "custom_upper_1",
+                    name = "EMA Ribbon",
+                    sourceCode = ThinkScriptTemplates.ALL[0].sourceCode,
+                    isEnabled = true
+                )
+            )
+        )
+        val customRepo = mockk<CustomThinkScriptRepository>(relaxed = true) {
+            every { studies } returns customFlow
+        }
+        val harness = createHarness(
+            authStatus = OAuthStatus.NOT_CONFIGURED,
+            initialExecutionMode = ExecutionMode.SHADOW,
+            customThinkScriptRepository = customRepo
+        )
+        awaitInitialLoad(harness.viewModel)
+        assertTrue(harness.viewModel.uiState.value.computedCustomStudies.isNotEmpty())
+        assertNotNull(harness.viewModel.uiState.value.studiesPayloadJson)
+
+        harness.executionModeFlow.value = ExecutionMode.LIVE
+        testScheduler.advanceUntilIdle()
+
+        val afterState = harness.viewModel.uiState.value
+        assertEquals(ExecutionMode.LIVE, afterState.executionMode)
+        assertTrue(afterState.computedCustomStudies.isEmpty())
+        assertNull(afterState.studiesPayloadJson)
+        assertNull(afterState.customLowerPaneCapWarning)
+        assertFalse(afterState.baseOverlayPriceLines.any { it.title == "AVG" })
+    }
+
+    @Test
+    fun `V2-7 switchTicker clears custom thinkScript outputs and studiesPayloadJson before new fetch completes`() = runTest {
+        val customFlow = MutableStateFlow(
+            listOf(
+                CustomThinkScriptStudy(
+                    id = "custom_upper_1",
+                    name = "EMA Ribbon",
+                    sourceCode = ThinkScriptTemplates.ALL[0].sourceCode,
+                    isEnabled = true
+                )
+            )
+        )
+        val customRepo = mockk<CustomThinkScriptRepository>(relaxed = true) {
+            every { studies } returns customFlow
+        }
+        val gate = CompletableDeferred<Unit>()
+        val day1Sec = ZonedDateTime.of(2026, 11, 18, 9, 30, 0, 0, nyZone).toEpochSecond()
+        val liveBars = List(30) { idx ->
+            ChartCandle(day1Sec + idx * 86400L, 100.0 + idx, 102.0 + idx, 99.0 + idx, 101.0 + idx, 1_000L)
+        }
+        val harness = createHarness(
+            symbol = "SPY",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            customThinkScriptRepository = customRepo,
+            candlesFetcher = { sym, _, _ ->
+                if (sym == "QQQ") gate.await()
+                Result.success(liveBars)
+            }
+        )
+        awaitInitialLoad(harness.viewModel)
+        assertTrue(harness.viewModel.uiState.value.computedCustomStudies.isNotEmpty())
+
+        harness.viewModel.switchTicker("QQQ")
+        testScheduler.runCurrent()
+
+        val midState = harness.viewModel.uiState.value
+        assertEquals("QQQ", midState.symbol)
+        assertTrue(midState.computedCustomStudies.isEmpty())
+        assertNull(midState.studiesPayloadJson)
+
+        gate.complete(Unit)
+        testScheduler.advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.computedCustomStudies.isNotEmpty())
+    }
+
     private fun TestScope.awaitInitialLoad(viewModel: MarketDetailViewModel) {
         testScheduler.advanceUntilIdle()
         val state = viewModel.uiState.value
@@ -2698,6 +2841,7 @@ class MarketDetailViewModelTest {
         twoYearFetcher: (suspend (String, ExecutionMode, Boolean, Boolean) -> Result<TwoYearBarsResult>)? = null,
         fundamentalsResult: Result<FundamentalSummary?> = Result.success(null),
         marketNewsRepository: MarketNewsRepository? = null,
+        customThinkScriptRepository: CustomThinkScriptRepository? = null,
         defaultDispatcher: CoroutineDispatcher = mainDispatcher
     ): Harness {
         val equityQuotesFlow = MutableSharedFlow<LiveEquityQuote>(extraBufferCapacity = 16)
@@ -2804,6 +2948,8 @@ class MarketDetailViewModelTest {
             stockAnalyzerEngine = stockAnalyzerEngine,
             toSStudyEngine = ToSStudyEngine(),
             marketNewsRepository = marketNewsRepository,
+            customThinkScriptRepository = customThinkScriptRepository,
+            thinkScriptEvaluator = ThinkScriptEvaluator(),
             nowEpochMsProvider = { nowEpochMs },
             defaultDispatcher = defaultDispatcher
         )

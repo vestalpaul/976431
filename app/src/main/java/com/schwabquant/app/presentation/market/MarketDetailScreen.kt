@@ -359,6 +359,9 @@ fun MarketDetailScreen(
             activeStudySetId = state.activeStudySetId,
             activeStudies = state.activeStudies,
             isIntradayTimeframe = state.timeframe.isIntraday,
+            customScripts = state.customThinkScriptStudies,
+            customScriptDiagnosticsById = state.customStudyDiagnosticsById,
+            customLowerPaneCapWarning = state.customLowerPaneCapWarning,
             onSelectStudySet = viewModel::selectStudySet,
             onSaveCurrentSet = viewModel::saveCurrentStudySet,
             onSaveStudySetAs = viewModel::saveStudySetAs,
@@ -368,6 +371,12 @@ fun MarketDetailScreen(
             onToggleStudyEnabled = viewModel::toggleStudyEnabled,
             onUpdateStudy = viewModel::updateStudyInstance,
             onRemoveStudy = viewModel::removeStudy,
+            onValidateCustomScript = viewModel::validateThinkScript,
+            onSaveCustomScript = viewModel::saveCustomThinkScriptStudy,
+            onToggleCustomScriptEnabled = viewModel::toggleCustomThinkScriptStudy,
+            onDeleteCustomScript = viewModel::deleteCustomThinkScriptStudy,
+            onImportCustomScript = viewModel::importCustomThinkScript,
+            onCustomScriptMessage = viewModel::showCustomScriptMessage,
             onDismiss = { showStudiesManagerSheet = false }
         )
     }

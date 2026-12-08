@@ -88,3 +88,6 @@
 
 # V2.6 Chandelier Exit @Serializable models & serializers
 -keep,includedescriptorclasses class com.schwabquant.app.core.quant.chandelier.** { *; }
+
+# V2.7 Sandboxed thinkScript Custom Study Engine @Serializable models & serializers
+-keep,includedescriptorclasses class com.schwabquant.app.core.quant.thinkscript.** { *; }

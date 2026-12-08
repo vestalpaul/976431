@@ -14,18 +14,26 @@ import com.schwabquant.app.core.quant.studies.StudyPane
 import com.schwabquant.app.core.quant.studies.StudySeriesOutput
 import com.schwabquant.app.core.quant.studies.StudyType
 import com.schwabquant.app.core.quant.studies.ToSStudyCatalog
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptEvalResult
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptLimits
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptPlacement
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptPlotStyle
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptSanitizer
 import com.schwabquant.app.presentation.theme.AppThemeType
 import com.schwabquant.app.presentation.theme.SchwabQuantPalettes
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 import kotlin.math.abs
 import kotlin.math.round
 
+@OptIn(ExperimentalSerializationApi::class)
 internal val ChartBridgeJson = Json {
     ignoreUnknownKeys = true
     isLenient = true
     encodeDefaults = true
+    explicitNulls = false
 }
 
 internal fun roundBridgeDouble(value: Double): Double {
@@ -211,17 +219,36 @@ data class LowerSubgraphPanePayload(
 )
 
 @Serializable
+data class JsCustomLabel(
+    val text: String,
+    val color: String
+)
+
+@Serializable
 data class ChartStudiesBridgePayload(
     val upperSeries: List<JsStudySeries> = emptyList(),
     val upperClouds: List<JsStudyCloud> = emptyList(),
     val upperPriceLines: List<JsPriceLine> = emptyList(),
     val volumeProfile: JsVolumeProfile? = null,
-    val lowerPanes: List<LowerSubgraphPanePayload> = emptyList()
+    val lowerPanes: List<LowerSubgraphPanePayload> = emptyList(),
+    val customLabels: List<JsCustomLabel> = emptyList()
+)
+
+data class ComputedCustomThinkScriptOutput(
+    val studyId: String,
+    val studyName: String,
+    val result: ThinkScriptEvalResult
+)
+
+data class StudiesBridgeBuildResult(
+    val payload: ChartStudiesBridgePayload,
+    val skippedLowerCustomStudyNames: List<String> = emptyList()
 )
 
 object ChartStudiesBridgeMapper {
 
     const val MAX_LOWER_PANES = 3
+    private const val MAX_TOTAL_CUSTOM_LABELS = 12
 
     fun buildPayload(
         computedStudies: List<ComputedStudyOutput>,
@@ -229,12 +256,32 @@ object ChartStudiesBridgeMapper {
         legacyRsiMode: RsiPaneMode = RsiPaneMode.OFF,
         accentColor: String = "#58A6FF",
         minEpochSeconds: Long? = null
-    ): ChartStudiesBridgePayload {
+    ): ChartStudiesBridgePayload = buildPayloadWithMeta(
+        computedStudies = computedStudies,
+        customStudies = emptyList(),
+        barTimestamps = emptyList(),
+        legacyRsiPoints = legacyRsiPoints,
+        legacyRsiMode = legacyRsiMode,
+        accentColor = accentColor,
+        minEpochSeconds = minEpochSeconds
+    ).payload
+
+    fun buildPayloadWithMeta(
+        computedStudies: List<ComputedStudyOutput>,
+        customStudies: List<ComputedCustomThinkScriptOutput> = emptyList(),
+        barTimestamps: List<Long> = emptyList(),
+        legacyRsiPoints: List<IndicatorPoint> = emptyList(),
+        legacyRsiMode: RsiPaneMode = RsiPaneMode.OFF,
+        accentColor: String = "#58A6FF",
+        minEpochSeconds: Long? = null
+    ): StudiesBridgeBuildResult {
         val upperSeries = mutableListOf<JsStudySeries>()
         val upperClouds = mutableListOf<JsStudyCloud>()
         val upperPriceLines = mutableListOf<JsPriceLine>()
         var volumeProfile: JsVolumeProfile? = null
         val lowerPanes = mutableListOf<LowerSubgraphPanePayload>()
+        val customLabels = mutableListOf<JsCustomLabel>()
+        val skippedLowerNames = mutableListOf<String>()
 
         for (study in computedStudies) {
             if (study.intradayOnlySkipped) continue
@@ -322,6 +369,115 @@ object ChartStudiesBridgeMapper {
             }
         }
 
+        for (custom in customStudies) {
+            val eval = custom.result
+            if (eval.hasErrors || eval.abortedByCancellation) continue
+            if (eval.hideOnDaily && barTimestamps.isNotEmpty() && eval.plots.isEmpty() && eval.clouds.isEmpty() && eval.labels.isEmpty()) {
+                continue
+            }
+
+            if (customLabels.size < MAX_TOTAL_CUSTOM_LABELS) {
+                for (lbl in eval.labels) {
+                    if (customLabels.size >= MAX_TOTAL_CUSTOM_LABELS) break
+                    val cleanText = ThinkScriptSanitizer.sanitizeLabelText(lbl.text)
+                    if (cleanText.isNotEmpty()) {
+                        customLabels += JsCustomLabel(
+                            text = cleanText,
+                            color = ThinkScriptSanitizer.sanitizeHexColor(lbl.colorHex)
+                        )
+                    }
+                }
+            }
+
+            if (barTimestamps.isEmpty()) continue
+
+            if (eval.placement == ThinkScriptPlacement.UPPER) {
+                eval.plots.forEachIndexed { plotIdx, plot ->
+                    if (plot.isHidden) return@forEachIndexed
+                    val js = customPlotToJsSeries(
+                        studyId = custom.studyId,
+                        plotIndex = plotIdx,
+                        plotName = plot.name,
+                        values = plot.values,
+                        colorHex = plot.colorHex,
+                        lineWidth = plot.lineWidth,
+                        style = plot.style,
+                        barTimestamps = barTimestamps,
+                        minEpochSeconds = minEpochSeconds
+                    )
+                    if (js.points.isNotEmpty()) {
+                        upperSeries += js
+                    }
+                }
+                eval.clouds.forEachIndexed { cloudIdx, cloud ->
+                    val count = minOf(barTimestamps.size, cloud.series1.size, cloud.series2.size)
+                    val pts = ArrayList<JsStudyCloudPoint>(count)
+                    for (i in 0 until count) {
+                        val t = barTimestamps[i]
+                        if (minEpochSeconds != null && t < minEpochSeconds) continue
+                        val u = cloud.series1[i]
+                        val l = cloud.series2[i]
+                        if (u != null && l != null && u.isFinite() && l.isFinite()) {
+                            val ru = roundBridgeDouble(u)
+                            val rl = roundBridgeDouble(l)
+                            if (ru.isFinite() && rl.isFinite()) {
+                                pts += JsStudyCloudPoint(time = t, upper = ru, lower = rl)
+                            }
+                        }
+                    }
+                    if (pts.size >= 2) {
+                        upperClouds += JsStudyCloud(
+                            id = "custom_${custom.studyId}_cloud_$cloudIdx",
+                            bullishFillColor = hexToRgba(
+                                ThinkScriptSanitizer.sanitizeHexColor(cloud.positiveColorHex, "#22C55E"),
+                                0.16
+                            ),
+                            bearishFillColor = hexToRgba(
+                                ThinkScriptSanitizer.sanitizeHexColor(cloud.negativeColorHex, "#EF4444"),
+                                0.16
+                            ),
+                            points = pts
+                        )
+                    }
+                }
+            } else {
+                val paneSeries = eval.plots.mapIndexedNotNull { plotIdx, plot ->
+                    if (plot.isHidden) return@mapIndexedNotNull null
+                    customPlotToJsSeries(
+                        studyId = custom.studyId,
+                        plotIndex = plotIdx,
+                        plotName = plot.name,
+                        values = plot.values,
+                        colorHex = plot.colorHex,
+                        lineWidth = plot.lineWidth,
+                        style = plot.style,
+                        barTimestamps = barTimestamps,
+                        minEpochSeconds = minEpochSeconds
+                    ).takeIf { it.points.isNotEmpty() }
+                }
+                if (paneSeries.isNotEmpty()) {
+                    if (lowerPanes.size < MAX_LOWER_PANES) {
+                        val safeTitle = ThinkScriptSanitizer.sanitizeDisplayText(
+                            custom.studyName,
+                            ThinkScriptLimits.MAX_SCRIPT_NAME_CHARS
+                        ).ifBlank { "Custom Script" }
+                        lowerPanes += LowerSubgraphPanePayload(
+                            paneId = "custom_${custom.studyId}",
+                            title = safeTitle,
+                            yAxisFormat = "price",
+                            series = paneSeries,
+                            guideLines = emptyList()
+                        )
+                    } else {
+                        skippedLowerNames += ThinkScriptSanitizer.sanitizeDisplayText(
+                            custom.studyName,
+                            ThinkScriptLimits.MAX_SCRIPT_NAME_CHARS
+                        ).ifBlank { custom.studyId }
+                    }
+                }
+            }
+        }
+
         val hasToSRsi = computedStudies.any {
             !it.intradayOnlySkipped && it.pane == StudyPane.LOWER && it.type == StudyType.RSI
         }
@@ -363,12 +519,62 @@ object ChartStudiesBridgeMapper {
             }
         }
 
-        return ChartStudiesBridgePayload(
-            upperSeries = upperSeries,
-            upperClouds = upperClouds,
-            upperPriceLines = upperPriceLines,
-            volumeProfile = volumeProfile,
-            lowerPanes = lowerPanes.take(MAX_LOWER_PANES)
+        return StudiesBridgeBuildResult(
+            payload = ChartStudiesBridgePayload(
+                upperSeries = upperSeries,
+                upperClouds = upperClouds,
+                upperPriceLines = upperPriceLines,
+                volumeProfile = volumeProfile,
+                lowerPanes = lowerPanes.take(MAX_LOWER_PANES),
+                customLabels = customLabels
+            ),
+            skippedLowerCustomStudyNames = skippedLowerNames
+        )
+    }
+
+    private fun customPlotToJsSeries(
+        studyId: String,
+        plotIndex: Int,
+        plotName: String,
+        values: List<Double?>,
+        colorHex: String,
+        lineWidth: Int,
+        style: ThinkScriptPlotStyle,
+        barTimestamps: List<Long>,
+        minEpochSeconds: Long?
+    ): JsStudySeries {
+        val cleanName = ThinkScriptSanitizer.sanitizePlotName(plotName).ifBlank { "plot_$plotIndex" }
+        val cleanColor = ThinkScriptSanitizer.sanitizeHexColor(
+            colorHex,
+            ThinkScriptSanitizer.DEFAULT_PLOT_PALETTE[plotIndex % ThinkScriptSanitizer.DEFAULT_PLOT_PALETTE.size]
+        )
+        val mappedStyle = when (style) {
+            ThinkScriptPlotStyle.LINE -> StudyLineStyle.SOLID.name
+            ThinkScriptPlotStyle.DASHED -> StudyLineStyle.DASHED.name
+            ThinkScriptPlotStyle.HISTOGRAM -> StudyLineStyle.HISTOGRAM.name
+            ThinkScriptPlotStyle.POINTS -> StudyLineStyle.DOTS.name
+        }
+        val count = minOf(barTimestamps.size, values.size)
+        val pts = ArrayList<JsStudyPoint>(count)
+        for (i in 0 until count) {
+            val t = barTimestamps[i]
+            if (minEpochSeconds != null && t < minEpochSeconds) continue
+            val v = values[i]
+            if (v != null && v.isFinite()) {
+                val rv = roundBridgeDouble(v)
+                if (rv.isFinite()) {
+                    pts += JsStudyPoint(time = t, value = rv)
+                }
+            }
+        }
+        return JsStudySeries(
+            id = "custom_${studyId}_${plotIndex}_${cleanName}",
+            plotKey = cleanName,
+            label = cleanName,
+            color = cleanColor,
+            lineWidth = lineWidth.coerceIn(1, 4),
+            style = mappedStyle,
+            points = pts
         )
     }
 
@@ -577,27 +783,30 @@ object ChartBridgePayloadBuilder {
             minEpochSeconds = minEpoch
         )
         var json = ChartBridgeJson.encodeToString(ChartDataPayload.serializer(), payload)
-        if (timeframe.isIntraday) {
-            var guard = 0
-            while (json.length > MAX_BRIDGE_PAYLOAD_CHARS && visibleCandles.size > 250 && guard < 12) {
-                val nextSize = (visibleCandles.size * 3) / 4
-                visibleCandles = visibleCandles.takeLast(nextSize.coerceAtLeast(250))
-                minEpoch = visibleCandles.firstOrNull()?.epochSeconds
-                payload = ChartThemeMapper.buildChartPayload(
-                    candles = visibleCandles,
-                    indicators = indicators,
-                    toggles = effectiveToggles,
-                    theme = theme,
-                    fitContent = fitContent,
-                    initialVisibleBars = initialVisibleBars,
-                    minEpochSeconds = minEpoch
-                )
-                json = ChartBridgeJson.encodeToString(ChartDataPayload.serializer(), payload)
-                guard++
-            }
+        var guard = 0
+        while (json.length > MAX_BRIDGE_PAYLOAD_CHARS && visibleCandles.size > 250 && guard < 24) {
+            val nextSize = (visibleCandles.size * 3) / 4
+            visibleCandles = visibleCandles.takeLast(nextSize.coerceAtLeast(250))
+            minEpoch = visibleCandles.firstOrNull()?.epochSeconds
+            payload = ChartThemeMapper.buildChartPayload(
+                candles = visibleCandles,
+                indicators = indicators,
+                toggles = effectiveToggles,
+                theme = theme,
+                fitContent = fitContent,
+                initialVisibleBars = initialVisibleBars,
+                minEpochSeconds = minEpoch
+            )
+            json = ChartBridgeJson.encodeToString(ChartDataPayload.serializer(), payload)
+            guard++
         }
         return SerializedChartDataResult(json = json, minEpochSeconds = minEpoch)
     }
+
+    data class SerializedStudiesResult(
+        val json: String,
+        val skippedLowerCustomStudyNames: List<String> = emptyList()
+    )
 
     fun buildSerializedStudies(
         computedStudies: List<ComputedStudyOutput>,
@@ -606,29 +815,57 @@ object ChartBridgePayloadBuilder {
         accentColor: String,
         timeframe: ChartTimeframe,
         minEpochSeconds: Long?
-    ): String {
+    ): String = buildSerializedStudiesWithMeta(
+        computedStudies = computedStudies,
+        customStudies = emptyList(),
+        barTimestamps = emptyList(),
+        indicators = indicators,
+        rsiMode = rsiMode,
+        accentColor = accentColor,
+        timeframe = timeframe,
+        minEpochSeconds = minEpochSeconds
+    ).json
+
+    fun buildSerializedStudiesWithMeta(
+        computedStudies: List<ComputedStudyOutput>,
+        customStudies: List<ComputedCustomThinkScriptOutput>,
+        barTimestamps: List<Long>,
+        indicators: ChartIndicatorBundle,
+        rsiMode: RsiPaneMode,
+        accentColor: String,
+        timeframe: ChartTimeframe,
+        minEpochSeconds: Long?
+    ): SerializedStudiesResult {
         val legacyRsiPts = when (rsiMode) {
             RsiPaneMode.OFF -> emptyList()
             RsiPaneMode.RSI_14 -> indicators.rsi14
             RsiPaneMode.RSI_2 -> indicators.rsi2
         }
-        var payload = ChartStudiesBridgeMapper.buildPayload(
+        val buildResult = ChartStudiesBridgeMapper.buildPayloadWithMeta(
             computedStudies = computedStudies,
+            customStudies = customStudies,
+            barTimestamps = barTimestamps,
             legacyRsiPoints = legacyRsiPts,
             legacyRsiMode = rsiMode,
             accentColor = accentColor,
             minEpochSeconds = minEpochSeconds
         )
+        var payload = buildResult.payload
         var json = ChartBridgeJson.encodeToString(ChartStudiesBridgePayload.serializer(), payload)
-        if (timeframe.isIntraday) {
-            var guard = 0
-            while (json.length > MAX_BRIDGE_PAYLOAD_CHARS && guard < 12) {
-                payload = trimOldestStudyPoints(payload)
-                json = ChartBridgeJson.encodeToString(ChartStudiesBridgePayload.serializer(), payload)
-                guard++
-            }
+        var guard = 0
+        while (json.length > MAX_BRIDGE_PAYLOAD_CHARS && guard < 24) {
+            val nextPayload = trimOldestStudyPoints(payload)
+            if (nextPayload == payload) break
+            val nextJson = ChartBridgeJson.encodeToString(ChartStudiesBridgePayload.serializer(), nextPayload)
+            if (nextJson.length >= json.length) break
+            payload = nextPayload
+            json = nextJson
+            guard++
         }
-        return json
+        return SerializedStudiesResult(
+            json = json,
+            skippedLowerCustomStudyNames = buildResult.skippedLowerCustomStudyNames
+        )
     }
 
     fun serializeAnalyzerOverlays(payload: AnalyzerChartOverlaysPayload?): String? =

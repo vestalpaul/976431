@@ -47,6 +47,12 @@ import com.schwabquant.app.core.quant.studies.StudySet
 import com.schwabquant.app.core.quant.studies.StudyType
 import com.schwabquant.app.core.quant.studies.ToSStudyCatalog
 import com.schwabquant.app.core.quant.studies.ToSStudyEngine
+import com.schwabquant.app.core.quant.thinkscript.CustomThinkScriptStudy
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptBar
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptDiagnostic
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptEvaluator
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptPlacement
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptValidationResult
 import com.schwabquant.app.core.security.DeepLinkIntentSanitizer
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
 import com.schwabquant.app.data.remote.dto.SchwabQuoteNormalizer
@@ -81,6 +87,7 @@ import com.schwabquant.app.domain.model.StrategyOptimizationResult
 import com.schwabquant.app.domain.model.TradingSession
 import com.schwabquant.app.domain.model.WorkingOrder
 import com.schwabquant.app.domain.repository.AuthRepository
+import com.schwabquant.app.domain.repository.CustomThinkScriptRepository
 import com.schwabquant.app.domain.repository.MarketDataRepository
 import com.schwabquant.app.domain.repository.MarketNewsRepository
 import com.schwabquant.app.domain.repository.OAuthStatus
@@ -100,6 +107,7 @@ import com.schwabquant.app.presentation.market.chart.ChartLegendItem
 import com.schwabquant.app.presentation.market.chart.ChartLegendSnapshot
 import com.schwabquant.app.presentation.market.chart.ChartOverlayToggles
 import com.schwabquant.app.presentation.market.chart.ChartThemeMapper
+import com.schwabquant.app.presentation.market.chart.ComputedCustomThinkScriptOutput
 import com.schwabquant.app.presentation.market.chart.CrosshairTelemetry
 import com.schwabquant.app.presentation.market.chart.JsPriceLine
 import com.schwabquant.app.presentation.market.chart.RsiPaneMode
@@ -113,6 +121,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -233,6 +242,10 @@ data class MarketDetailUiState(
     val activeStudySetId: String = ToSStudyCatalog.DEFAULT_SWING_SET_ID,
     val activeStudies: List<StudyInstance> = ToSStudyCatalog.defaultSwingStudies(),
     val computedStudies: List<ComputedStudyOutput> = emptyList(),
+    val customThinkScriptStudies: List<CustomThinkScriptStudy> = emptyList(),
+    val computedCustomStudies: List<ComputedCustomThinkScriptOutput> = emptyList(),
+    val customStudyDiagnosticsById: Map<String, List<ThinkScriptDiagnostic>> = emptyMap(),
+    val customLowerPaneCapWarning: String? = null,
     val newsFeed: MarketNewsFeedResult? = null,
     val isLoadingNews: Boolean = false,
     val newsErrorMessage: String? = null,
@@ -278,6 +291,8 @@ class MarketDetailViewModel(
     private val stockAnalyzerEngine: StockAnalyzerEngine? = null,
     private val toSStudyEngine: ToSStudyEngine = ToSStudyEngine(),
     private val marketNewsRepository: MarketNewsRepository? = null,
+    private val customThinkScriptRepository: CustomThinkScriptRepository? = null,
+    private val thinkScriptEvaluator: ThinkScriptEvaluator = ThinkScriptEvaluator(),
     internal var nowEpochMsProvider: () -> Long = System::currentTimeMillis,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : ViewModel() {
@@ -311,7 +326,9 @@ class MarketDetailViewModel(
         loadStockAnalyzerSignalsUseCase: LoadStockAnalyzerSignalsUseCase,
         stockAnalyzerEngine: StockAnalyzerEngine,
         toSStudyEngine: ToSStudyEngine,
-        marketNewsRepository: MarketNewsRepository
+        marketNewsRepository: MarketNewsRepository,
+        customThinkScriptRepository: CustomThinkScriptRepository,
+        thinkScriptEvaluator: ThinkScriptEvaluator
     ) : this(
         savedStateHandle = savedStateHandle,
         marketDataRepository = marketDataRepository,
@@ -341,6 +358,8 @@ class MarketDetailViewModel(
         stockAnalyzerEngine = stockAnalyzerEngine as StockAnalyzerEngine?,
         toSStudyEngine = toSStudyEngine,
         marketNewsRepository = marketNewsRepository as MarketNewsRepository?,
+        customThinkScriptRepository = customThinkScriptRepository as CustomThinkScriptRepository?,
+        thinkScriptEvaluator = thinkScriptEvaluator,
         nowEpochMsProvider = System::currentTimeMillis,
         defaultDispatcher = Dispatchers.Default
     )
@@ -403,6 +422,7 @@ class MarketDetailViewModel(
         observeSelectedTheme()
         observeChartTimezone()
         observeStudySets()
+        observeCustomThinkScriptStudies()
         observeRuntimeOverlays()
         observeStreamerQuotes()
         observeRegimeChanges()
@@ -475,6 +495,9 @@ class MarketDetailViewModel(
                 candles = emptyList(),
                 indicators = ChartIndicatorBundle(),
                 computedStudies = emptyList(),
+                computedCustomStudies = emptyList(),
+                customStudyDiagnosticsById = emptyMap(),
+                customLowerPaneCapWarning = null,
                 chartDataJson = null,
                 studiesPayloadJson = null,
                 latestLiveBar = null,
@@ -661,6 +684,99 @@ class MarketDetailViewModel(
         recomputeActiveStudies()
         persistCustomStudySets(builtIns, defaultSet.id)
         postMessage("Study sets reset to ThinkorSwim defaults.")
+    }
+
+    fun validateThinkScript(sourceCode: String): ThinkScriptValidationResult =
+        thinkScriptEvaluator.validate(sourceCode)
+
+    fun saveCustomThinkScriptStudy(study: CustomThinkScriptStudy) {
+        val repo = customThinkScriptRepository ?: return
+        viewModelScope.launch {
+            repo.upsertStudy(study)
+                .onSuccess { saved ->
+                    postMessage("Saved script \"${saved.name}\".")
+                }
+                .onFailure { t ->
+                    if (t is CancellationException) throw t
+                    postMessage(t.message ?: "Unable to save custom script.")
+                }
+        }
+    }
+
+    fun toggleCustomThinkScriptStudy(studyId: String) {
+        val repo = customThinkScriptRepository ?: return
+        val cur = _state.value
+        val target = cur.customThinkScriptStudies.firstOrNull { it.id == studyId } ?: return
+        if (!target.isEnabled) {
+            val validation = thinkScriptEvaluator.validate(target.sourceCode)
+            if (!validation.hasErrors &&
+                validation.placement == ThinkScriptPlacement.LOWER &&
+                activeCombinedLowerPaneCount(cur) >= MAX_LOWER_PANES
+            ) {
+                postMessage("Maximum $MAX_LOWER_PANES lower subgraph panes allowed (3/3 active).")
+                return
+            }
+        }
+        viewModelScope.launch {
+            repo.setStudyEnabled(studyId, !target.isEnabled)
+                .onFailure { t ->
+                    if (t is CancellationException) throw t
+                    postMessage(t.message ?: "Unable to update custom script.")
+                }
+        }
+    }
+
+    fun updateCustomThinkScriptInputs(studyId: String, overrides: Map<String, String>) {
+        val repo = customThinkScriptRepository ?: return
+        viewModelScope.launch {
+            repo.updateInputOverrides(studyId, overrides)
+                .onFailure { t ->
+                    if (t is CancellationException) throw t
+                    postMessage(t.message ?: "Unable to update script inputs.")
+                }
+        }
+    }
+
+    fun deleteCustomThinkScriptStudy(studyId: String) {
+        val repo = customThinkScriptRepository ?: return
+        viewModelScope.launch {
+            repo.deleteStudy(studyId)
+                .onFailure { t ->
+                    if (t is CancellationException) throw t
+                    postMessage(t.message ?: "Unable to delete custom script.")
+                }
+        }
+    }
+
+    fun importCustomThinkScript(name: String, sourceCode: String): ThinkScriptValidationResult {
+        val validation = thinkScriptEvaluator.validate(sourceCode)
+        if (!validation.hasErrors) {
+            val cleanName = name.trim().ifBlank { "Imported Script" }
+            val newStudy = CustomThinkScriptStudy(
+                id = "ts_${nowEpochMsProvider()}_${_state.value.customThinkScriptStudies.size}",
+                name = cleanName,
+                sourceCode = sourceCode,
+                isEnabled = true,
+                inputOverrides = emptyMap(),
+                updatedAtEpochMillis = nowEpochMsProvider()
+            )
+            saveCustomThinkScriptStudy(newStudy)
+        }
+        return validation
+    }
+
+    fun showCustomScriptMessage(message: String) {
+        postMessage(message)
+    }
+
+    private fun activeCombinedLowerPaneCount(state: MarketDetailUiState): Int {
+        val tosLower = state.activeStudies.count { it.enabled && it.pane == StudyPane.LOWER }
+        val customLower = state.customThinkScriptStudies.count { script ->
+            script.isEnabled && !thinkScriptEvaluator.validate(script.sourceCode).let {
+                it.hasErrors || it.placement != ThinkScriptPlacement.LOWER
+            }
+        }
+        return tosLower + customLower
     }
 
     fun loadNewsForCurrentSymbol(forceRefresh: Boolean = false) {
@@ -1733,6 +1849,16 @@ class MarketDetailViewModel(
         }
     }
 
+    private fun observeCustomThinkScriptStudies() {
+        val repo = customThinkScriptRepository ?: return
+        viewModelScope.launch {
+            repo.studies.collect { scripts ->
+                _state.update { it.copy(customThinkScriptStudies = scripts) }
+                recomputeActiveStudies()
+            }
+        }
+    }
+
     private fun applyActiveStudiesMutation(updatedStudies: List<StudyInstance>) {
         val cur = _state.value
         val activeId = cur.activeStudySetId
@@ -1765,11 +1891,14 @@ class MarketDetailViewModel(
     private fun recomputeActiveStudies() {
         val snap = _state.value
         if (snap.candles.isEmpty()) {
+            studyComputeJob?.cancel()
             bridgeSerializeJob?.cancel()
             activeBridgeMinEpochSeconds = null
             _state.update {
                 it.copy(
                     computedStudies = emptyList(),
+                    computedCustomStudies = emptyList(),
+                    customLowerPaneCapWarning = null,
                     studiesPayloadJson = null
                 ).withUpdatedLegend()
             }
@@ -1779,6 +1908,7 @@ class MarketDetailViewModel(
         val targetResetCounter = snap.chartResetCounter
         val targetTimeframe = snap.timeframe
         val studiesToCompute = snap.activeStudies
+        val customStudiesToCompute = snap.customThinkScriptStudies
         val previousStudies = snap.computedStudies
         val candlesSnapshot = snap.candles
         val indicatorsSnapshot = snap.indicators
@@ -1797,6 +1927,11 @@ class MarketDetailViewModel(
                     studies = studiesToCompute,
                     isIntradayTimeframe = targetTimeframe.isIntraday,
                     zoneId = zoneId
+                )
+                val customEval = evaluateEnabledCustomStudies(
+                    candles = candlesSnapshot,
+                    isIntraday = targetTimeframe.isIntraday,
+                    scripts = customStudiesToCompute
                 )
                 val prevUpperTypes = previousStudies
                     .filter { !it.intradayOnlySkipped && it.pane == StudyPane.UPPER }
@@ -1820,21 +1955,29 @@ class MarketDetailViewModel(
                     null
                 }
                 val minEpoch = chartResult?.minEpochSeconds ?: activeBridgeMinEpochSeconds
-                val studiesJson = ChartBridgePayloadBuilder.buildSerializedStudies(
+                val studiesRes = ChartBridgePayloadBuilder.buildSerializedStudiesWithMeta(
                     computedStudies = studyBars,
+                    customStudies = customEval.outputs,
+                    barTimestamps = candlesSnapshot.map { it.epochSeconds },
                     indicators = indicatorsSnapshot,
                     rsiMode = togglesSnapshot.rsiMode,
                     accentColor = themeSnapshot.accentColor,
                     timeframe = targetTimeframe,
                     minEpochSeconds = minEpoch
                 )
-                Triple(studyBars, chartResult, studiesJson)
+                RecomputeStudiesOutputs(
+                    computedStudies = studyBars,
+                    customOutputs = customEval.outputs,
+                    diagnosticsById = customEval.diagnosticsById,
+                    chartDataResult = chartResult,
+                    studiesResult = studiesRes
+                )
             }
-            val (studyBars, chartResult, studiesJson) = result
             if (gen != tickerLoadGeneration.get()) return@launch
-            if (chartResult != null) {
-                activeBridgeMinEpochSeconds = chartResult.minEpochSeconds
+            if (result.chartDataResult != null) {
+                activeBridgeMinEpochSeconds = result.chartDataResult.minEpochSeconds
             }
+            val capWarning = formatLowerPaneCapWarning(result.studiesResult.skippedLowerCustomStudyNames)
             _state.update { latest ->
                 if (gen != tickerLoadGeneration.get() ||
                     !matchesSymbol(latest.symbol, targetSymbol) ||
@@ -1844,9 +1987,12 @@ class MarketDetailViewModel(
                     latest
                 } else {
                     latest.copy(
-                        computedStudies = studyBars,
-                        chartDataJson = chartResult?.json ?: latest.chartDataJson,
-                        studiesPayloadJson = studiesJson
+                        computedStudies = result.computedStudies,
+                        computedCustomStudies = result.customOutputs,
+                        customStudyDiagnosticsById = result.diagnosticsById,
+                        customLowerPaneCapWarning = capWarning,
+                        chartDataJson = result.chartDataResult?.json ?: latest.chartDataJson,
+                        studiesPayloadJson = result.studiesResult.json
                     ).withUpdatedLegend()
                 }
             }
@@ -1867,6 +2013,7 @@ class MarketDetailViewModel(
         val indicatorsSnapshot = snap.indicators
         val togglesSnapshot = snap.overlayToggles
         val studiesSnapshot = snap.computedStudies
+        val customStudiesSnapshot = snap.computedCustomStudies
         val themeSnapshot = ChartThemeMapper.fromAppTheme(currentThemeType)
         val gen = tickerLoadGeneration.get()
 
@@ -1888,9 +2035,11 @@ class MarketDetailViewModel(
                     null
                 }
                 val minEpoch = chartRes?.minEpochSeconds ?: activeBridgeMinEpochSeconds
-                val studiesJson = if (rebuildStudies) {
-                    ChartBridgePayloadBuilder.buildSerializedStudies(
+                val studiesRes = if (rebuildStudies) {
+                    ChartBridgePayloadBuilder.buildSerializedStudiesWithMeta(
                         computedStudies = studiesSnapshot,
+                        customStudies = customStudiesSnapshot,
+                        barTimestamps = candlesSnapshot.map { it.epochSeconds },
                         indicators = indicatorsSnapshot,
                         rsiMode = togglesSnapshot.rsiMode,
                         accentColor = themeSnapshot.accentColor,
@@ -1900,10 +2049,10 @@ class MarketDetailViewModel(
                 } else {
                     null
                 }
-                chartRes to studiesJson
+                chartRes to studiesRes
             }
             if (gen != tickerLoadGeneration.get()) return@launch
-            val (chartRes, studiesJson) = serialized
+            val (chartRes, studiesRes) = serialized
             if (chartRes != null) {
                 activeBridgeMinEpochSeconds = chartRes.minEpochSeconds
             }
@@ -1917,7 +2066,12 @@ class MarketDetailViewModel(
                 } else {
                     latest.copy(
                         chartDataJson = chartRes?.json ?: latest.chartDataJson,
-                        studiesPayloadJson = studiesJson ?: latest.studiesPayloadJson
+                        studiesPayloadJson = studiesRes?.json ?: latest.studiesPayloadJson,
+                        customLowerPaneCapWarning = if (studiesRes != null) {
+                            formatLowerPaneCapWarning(studiesRes.skippedLowerCustomStudyNames)
+                        } else {
+                            latest.customLowerPaneCapWarning
+                        }
                     )
                 }
             }
@@ -2061,6 +2215,7 @@ class MarketDetailViewModel(
                     latestChainOrigin = MarketDataOrigin.NONE
                 }
                 if (shouldPurgeDemoChart) {
+                    studyComputeJob?.cancel()
                     bridgeSerializeJob?.cancel()
                     chandelierComputeJob?.cancel()
                     activeBridgeMinEpochSeconds = null
@@ -2144,6 +2299,9 @@ class MarketDetailViewModel(
                         candles = if (shouldPurgeDemoChart) emptyList() else latest.candles,
                         indicators = if (shouldPurgeDemoChart) ChartIndicatorBundle() else latest.indicators,
                         computedStudies = if (shouldPurgeDemoChart) emptyList() else latest.computedStudies,
+                        computedCustomStudies = if (shouldPurgeDemoChart) emptyList() else latest.computedCustomStudies,
+                        customStudyDiagnosticsById = if (shouldPurgeDemoChart) emptyMap() else latest.customStudyDiagnosticsById,
+                        customLowerPaneCapWarning = if (shouldPurgeDemoChart) null else latest.customLowerPaneCapWarning,
                         chartDataJson = if (shouldPurgeDemoChart) null else latest.chartDataJson,
                         studiesPayloadJson = if (shouldPurgeDemoChart) null else latest.studiesPayloadJson,
                         latestLiveBar = if (shouldPurgeDemoChart) null else latest.latestLiveBar,
@@ -2479,13 +2637,22 @@ class MarketDetailViewModel(
                 val finalIndicators = if (failClosedLiveChart) ChartIndicatorBundle() else indicators
                 val studyZone = ChartTimeframeMapper.NEW_YORK_ZONE
                 val activeStudiesSnap = _state.value.activeStudies
+                val customStudiesSnap = _state.value.customThinkScriptStudies
                 val togglesSnap = _state.value.overlayToggles
                 val anchorModeSnap = _state.value.chandelierAnchorMode
                 val accountHashSnap = latestAccountSummary?.accountHash
                 val positionsSnap = latestUnderlyingPositions.toList()
                 val themeSnap = ChartThemeMapper.fromAppTheme(currentThemeType)
-                val (computedStudiesNow, chartDataResult, studiesPayloadJsonNow, chandelierNow) = if (finalCandles.isEmpty()) {
-                    ChartComputationOutputs(emptyList(), null, null, null)
+                val chartOutputs = if (finalCandles.isEmpty()) {
+                    ChartComputationOutputs(
+                        computedStudies = emptyList(),
+                        computedCustomStudies = emptyList(),
+                        customDiagnosticsById = emptyMap(),
+                        customLowerPaneCapWarning = null,
+                        chartDataResult = null,
+                        studiesPayloadJson = null,
+                        chandelierTelemetry = null
+                    )
                 } else {
                     withContext(defaultDispatcher) {
                         val computed = toSStudyEngine.computeAll(
@@ -2493,6 +2660,11 @@ class MarketDetailViewModel(
                             studies = activeStudiesSnap,
                             isIntradayTimeframe = timeframe.isIntraday,
                             zoneId = studyZone
+                        )
+                        val customEval = evaluateEnabledCustomStudies(
+                            candles = finalCandles,
+                            isIntraday = timeframe.isIntraday,
+                            scripts = customStudiesSnap
                         )
                         val chartRes = ChartBridgePayloadBuilder.buildSerializedChartData(
                             candles = finalCandles,
@@ -2504,8 +2676,10 @@ class MarketDetailViewModel(
                             fitContent = true,
                             initialVisibleBars = ChartTimeframeMapper.initialVisibleBars(timeframe)
                         )
-                        val studiesJson = ChartBridgePayloadBuilder.buildSerializedStudies(
+                        val studiesRes = ChartBridgePayloadBuilder.buildSerializedStudiesWithMeta(
                             computedStudies = computed,
+                            customStudies = customEval.outputs,
+                            barTimestamps = finalCandles.map { it.epochSeconds },
                             indicators = finalIndicators,
                             rsiMode = togglesSnap.rsiMode,
                             accentColor = themeSnap.accentColor,
@@ -2520,7 +2694,15 @@ class MarketDetailViewModel(
                             positions = positionsSnap,
                             anchorMode = anchorModeSnap
                         )
-                        ChartComputationOutputs(computed, chartRes, studiesJson, chandelier)
+                        ChartComputationOutputs(
+                            computedStudies = computed,
+                            computedCustomStudies = customEval.outputs,
+                            customDiagnosticsById = customEval.diagnosticsById,
+                            customLowerPaneCapWarning = formatLowerPaneCapWarning(studiesRes.skippedLowerCustomStudyNames),
+                            chartDataResult = chartRes,
+                            studiesPayloadJson = studiesRes.json,
+                            chandelierTelemetry = chandelier
+                        )
                     }
                 }
                 val finalChartOrigin = when {
@@ -2528,7 +2710,7 @@ class MarketDetailViewModel(
                     finalCandles.isNotEmpty() -> MarketDataOrigin.DEMO
                     else -> MarketDataOrigin.NONE
                 }
-                activeBridgeMinEpochSeconds = chartDataResult?.minEpochSeconds
+                activeBridgeMinEpochSeconds = chartOutputs.chartDataResult?.minEpochSeconds
                 _state.update { latest ->
                     if (loadGen != tickerLoadGeneration.get() || !matchesSymbol(latest.symbol, symbol)) {
                         latest
@@ -2544,10 +2726,13 @@ class MarketDetailViewModel(
                             chartDataOrigin = finalChartOrigin,
                             candles = finalCandles,
                             indicators = finalIndicators,
-                            computedStudies = computedStudiesNow,
-                            chartDataJson = chartDataResult?.json,
-                            studiesPayloadJson = studiesPayloadJsonNow,
-                            chandelierTelemetry = chandelierNow,
+                            computedStudies = chartOutputs.computedStudies,
+                            computedCustomStudies = chartOutputs.computedCustomStudies,
+                            customStudyDiagnosticsById = chartOutputs.customDiagnosticsById,
+                            customLowerPaneCapWarning = chartOutputs.customLowerPaneCapWarning,
+                            chartDataJson = chartOutputs.chartDataResult?.json,
+                            studiesPayloadJson = chartOutputs.studiesPayloadJson,
+                            chandelierTelemetry = chartOutputs.chandelierTelemetry,
                             chartResetCounter = latest.chartResetCounter + 1,
                             latestLiveBar = null,
                             spotPrice = nextSpot,
@@ -3016,6 +3201,8 @@ class MarketDetailViewModel(
 
         val studyLegendItems = buildStudyLegendItems(
             computedStudies = state.computedStudies,
+            computedCustomStudies = state.computedCustomStudies,
+            candles = state.candles,
             hovering = hovering,
             hoveredEpoch = hoveredEpoch
         )
@@ -3066,10 +3253,12 @@ class MarketDetailViewModel(
 
     private fun buildStudyLegendItems(
         computedStudies: List<ComputedStudyOutput>,
+        computedCustomStudies: List<ComputedCustomThinkScriptOutput>,
+        candles: List<ChartCandle>,
         hovering: Boolean,
         hoveredEpoch: Long?
     ): List<ChartLegendItem> {
-        if (computedStudies.isEmpty()) return emptyList()
+        if (computedStudies.isEmpty() && computedCustomStudies.isEmpty()) return emptyList()
         val items = mutableListOf<ChartLegendItem>()
         for (study in computedStudies) {
             if (study.intradayOnlySkipped) continue
@@ -3119,6 +3308,30 @@ class MarketDetailViewModel(
                         label = "VPOC",
                         formattedValue = String.format(Locale.US, "%.2f", vp.vpocPrice),
                         colorHex = "#FFCA28"
+                    )
+                }
+            }
+        }
+        val customBarIdx = if (candles.isEmpty()) {
+            -1
+        } else if (hovering && hoveredEpoch != null) {
+            candles.binarySearchBy(hoveredEpoch) { it.epochSeconds }
+        } else {
+            candles.lastIndex
+        }
+        if (customBarIdx >= 0) {
+            for (custom in computedCustomStudies) {
+                val res = custom.result
+                if (res.hasErrors || res.abortedByCancellation) continue
+                for (plot in res.plots) {
+                    if (plot.isHidden) continue
+                    val v = plot.values.getOrNull(customBarIdx) ?: continue
+                    if (!v.isFinite()) continue
+                    items += ChartLegendItem(
+                        key = "custom_${custom.studyId}_${plot.name}",
+                        label = plot.name,
+                        formattedValue = String.format(Locale.US, "%.2f", v),
+                        colorHex = plot.colorHex
                     )
                 }
             }
@@ -3460,8 +3673,75 @@ class MarketDetailViewModel(
         )
     }
 
+    private suspend fun evaluateEnabledCustomStudies(
+        candles: List<ChartCandle>,
+        isIntraday: Boolean,
+        scripts: List<CustomThinkScriptStudy>
+    ): CustomStudiesEvalBatch {
+        if (candles.isEmpty() || scripts.isEmpty()) {
+            return CustomStudiesEvalBatch(emptyList(), emptyMap())
+        }
+        val coroutineCtx = currentCoroutineContext()
+        coroutineCtx.ensureActive()
+        val tsBars = candles.map { bar ->
+            ThinkScriptBar(
+                epochSeconds = bar.epochSeconds,
+                open = bar.open,
+                high = bar.high,
+                low = bar.low,
+                close = bar.close,
+                volume = bar.volume
+            )
+        }
+        val outputs = mutableListOf<ComputedCustomThinkScriptOutput>()
+        val diagnosticsById = LinkedHashMap<String, List<ThinkScriptDiagnostic>>()
+        for (script in scripts) {
+            coroutineCtx.ensureActive()
+            if (!script.isEnabled) continue
+            val evalResult = thinkScriptEvaluator.evaluate(
+                sourceCode = script.sourceCode,
+                bars = tsBars,
+                isIntraday = isIntraday,
+                inputOverrides = script.inputOverrides,
+                isCancelled = { !coroutineCtx.isActive }
+            )
+            if (evalResult.abortedByCancellation) {
+                coroutineCtx.ensureActive()
+                throw CancellationException("ThinkScript evaluation cancelled")
+            }
+            diagnosticsById[script.id] = evalResult.diagnostics
+            outputs += ComputedCustomThinkScriptOutput(
+                studyId = script.id,
+                studyName = script.name,
+                result = evalResult
+            )
+        }
+        return CustomStudiesEvalBatch(outputs, diagnosticsById)
+    }
+
+    private fun formatLowerPaneCapWarning(skippedNames: List<String>): String? {
+        if (skippedNames.isEmpty()) return null
+        return "Lower pane limit ($MAX_LOWER_PANES/$MAX_LOWER_PANES) reached; skipped: ${skippedNames.joinToString(", ")}"
+    }
+
+    private data class CustomStudiesEvalBatch(
+        val outputs: List<ComputedCustomThinkScriptOutput>,
+        val diagnosticsById: Map<String, List<ThinkScriptDiagnostic>>
+    )
+
+    private data class RecomputeStudiesOutputs(
+        val computedStudies: List<ComputedStudyOutput>,
+        val customOutputs: List<ComputedCustomThinkScriptOutput>,
+        val diagnosticsById: Map<String, List<ThinkScriptDiagnostic>>,
+        val chartDataResult: ChartBridgePayloadBuilder.SerializedChartDataResult?,
+        val studiesResult: ChartBridgePayloadBuilder.SerializedStudiesResult
+    )
+
     private data class ChartComputationOutputs(
         val computedStudies: List<ComputedStudyOutput>,
+        val computedCustomStudies: List<ComputedCustomThinkScriptOutput>,
+        val customDiagnosticsById: Map<String, List<ThinkScriptDiagnostic>>,
+        val customLowerPaneCapWarning: String?,
         val chartDataResult: ChartBridgePayloadBuilder.SerializedChartDataResult?,
         val studiesPayloadJson: String?,
         val chandelierTelemetry: ChandelierTelemetryUiModel?

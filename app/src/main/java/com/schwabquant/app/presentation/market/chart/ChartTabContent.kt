@@ -189,7 +189,8 @@ fun ChartTabContent(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 item(key = "open_studies_manager") {
-                    val enabledCount = state.activeStudies.count { it.enabled }
+                    val enabledCount = state.activeStudies.count { it.enabled } +
+                        state.customThinkScriptStudies.count { it.isEnabled }
                     FilterChip(
                         selected = enabledCount > 0,
                         onClick = onOpenStudiesManager,
