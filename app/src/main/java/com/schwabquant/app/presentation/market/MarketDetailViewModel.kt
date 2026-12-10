@@ -48,10 +48,11 @@ import com.schwabquant.app.core.quant.studies.StudyType
 import com.schwabquant.app.core.quant.studies.ToSStudyCatalog
 import com.schwabquant.app.core.quant.studies.ToSStudyEngine
 import com.schwabquant.app.core.quant.thinkscript.CustomThinkScriptStudy
-import com.schwabquant.app.core.quant.thinkscript.ThinkScriptBar
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptDiagnostic
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptEvalOptions
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptEvaluator
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptPlacement
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptSanitizer
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptValidationResult
 import com.schwabquant.app.core.security.DeepLinkIntentSanitizer
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
@@ -61,6 +62,7 @@ import com.schwabquant.app.data.remote.streamer.SchwabStreamerClient
 import com.schwabquant.app.data.remote.streamer.StreamerConnectionState
 import com.schwabquant.app.data.repository.DemoChartCandleProvider
 import com.schwabquant.app.data.repository.DemoOptionChainProvider
+import com.schwabquant.app.data.repository.ThinkScriptExecutionCoordinator
 import com.schwabquant.app.domain.model.AccountSummary
 import com.schwabquant.app.domain.model.AssetCategory
 import com.schwabquant.app.domain.model.ChartStrategyOverlayLine
@@ -293,6 +295,7 @@ class MarketDetailViewModel(
     private val marketNewsRepository: MarketNewsRepository? = null,
     private val customThinkScriptRepository: CustomThinkScriptRepository? = null,
     private val thinkScriptEvaluator: ThinkScriptEvaluator = ThinkScriptEvaluator(),
+    private val thinkScriptExecutionCoordinator: ThinkScriptExecutionCoordinator? = null,
     internal var nowEpochMsProvider: () -> Long = System::currentTimeMillis,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default
 ) : ViewModel() {
@@ -328,7 +331,8 @@ class MarketDetailViewModel(
         toSStudyEngine: ToSStudyEngine,
         marketNewsRepository: MarketNewsRepository,
         customThinkScriptRepository: CustomThinkScriptRepository,
-        thinkScriptEvaluator: ThinkScriptEvaluator
+        thinkScriptEvaluator: ThinkScriptEvaluator,
+        thinkScriptExecutionCoordinator: ThinkScriptExecutionCoordinator
     ) : this(
         savedStateHandle = savedStateHandle,
         marketDataRepository = marketDataRepository,
@@ -360,6 +364,7 @@ class MarketDetailViewModel(
         marketNewsRepository = marketNewsRepository as MarketNewsRepository?,
         customThinkScriptRepository = customThinkScriptRepository as CustomThinkScriptRepository?,
         thinkScriptEvaluator = thinkScriptEvaluator,
+        thinkScriptExecutionCoordinator = thinkScriptExecutionCoordinator as ThinkScriptExecutionCoordinator?,
         nowEpochMsProvider = System::currentTimeMillis,
         defaultDispatcher = Dispatchers.Default
     )
@@ -571,9 +576,10 @@ class MarketDetailViewModel(
 
     fun addStudy(type: StudyType) {
         val meta = ToSStudyCatalog.metadataFor(type)
-        val curStudies = _state.value.activeStudies
+        val curState = _state.value
+        val curStudies = curState.activeStudies
         if (meta.defaultPane == StudyPane.LOWER &&
-            curStudies.count { it.enabled && it.pane == StudyPane.LOWER } >= MAX_LOWER_PANES
+            activeCombinedLowerPaneCount(curState) >= MAX_LOWER_PANES
         ) {
             postMessage("Maximum $MAX_LOWER_PANES lower subgraph panes allowed (3/3 active).")
             return
@@ -585,11 +591,12 @@ class MarketDetailViewModel(
     }
 
     fun toggleStudyEnabled(instanceId: String) {
-        val curStudies = _state.value.activeStudies
+        val curState = _state.value
+        val curStudies = curState.activeStudies
         val target = curStudies.firstOrNull { it.instanceId == instanceId } ?: return
         if (!target.enabled &&
             target.pane == StudyPane.LOWER &&
-            curStudies.count { it.enabled && it.pane == StudyPane.LOWER } >= MAX_LOWER_PANES
+            activeCombinedLowerPaneCount(curState) >= MAX_LOWER_PANES
         ) {
             postMessage("Maximum $MAX_LOWER_PANES lower subgraph panes allowed (3/3 active).")
             return
@@ -687,7 +694,7 @@ class MarketDetailViewModel(
     }
 
     fun validateThinkScript(sourceCode: String): ThinkScriptValidationResult =
-        thinkScriptEvaluator.validate(sourceCode)
+        thinkScriptEvaluator.validate(sourceCode, CHART_THINK_SCRIPT_OPTIONS)
 
     fun saveCustomThinkScriptStudy(study: CustomThinkScriptStudy) {
         val repo = customThinkScriptRepository ?: return
@@ -708,7 +715,7 @@ class MarketDetailViewModel(
         val cur = _state.value
         val target = cur.customThinkScriptStudies.firstOrNull { it.id == studyId } ?: return
         if (!target.isEnabled) {
-            val validation = thinkScriptEvaluator.validate(target.sourceCode)
+            val validation = thinkScriptEvaluator.validate(target.sourceCode, CHART_THINK_SCRIPT_OPTIONS)
             if (!validation.hasErrors &&
                 validation.placement == ThinkScriptPlacement.LOWER &&
                 activeCombinedLowerPaneCount(cur) >= MAX_LOWER_PANES
@@ -749,7 +756,7 @@ class MarketDetailViewModel(
     }
 
     fun importCustomThinkScript(name: String, sourceCode: String): ThinkScriptValidationResult {
-        val validation = thinkScriptEvaluator.validate(sourceCode)
+        val validation = thinkScriptEvaluator.validate(sourceCode, CHART_THINK_SCRIPT_OPTIONS)
         if (!validation.hasErrors) {
             val cleanName = name.trim().ifBlank { "Imported Script" }
             val newStudy = CustomThinkScriptStudy(
@@ -772,7 +779,7 @@ class MarketDetailViewModel(
     private fun activeCombinedLowerPaneCount(state: MarketDetailUiState): Int {
         val tosLower = state.activeStudies.count { it.enabled && it.pane == StudyPane.LOWER }
         val customLower = state.customThinkScriptStudies.count { script ->
-            script.isEnabled && !thinkScriptEvaluator.validate(script.sourceCode).let {
+            script.isEnabled && !thinkScriptEvaluator.validate(script.sourceCode, CHART_THINK_SCRIPT_OPTIONS).let {
                 it.hasErrors || it.placement != ThinkScriptPlacement.LOWER
             }
         }
@@ -1929,8 +1936,10 @@ class MarketDetailViewModel(
                     zoneId = zoneId
                 )
                 val customEval = evaluateEnabledCustomStudies(
+                    symbol = targetSymbol,
+                    timeframe = targetTimeframe,
+                    isDemoMode = snap.chartDataOrigin == MarketDataOrigin.DEMO,
                     candles = candlesSnapshot,
-                    isIntraday = targetTimeframe.isIntraday,
                     scripts = customStudiesToCompute
                 )
                 val prevUpperTypes = previousStudies
@@ -2662,8 +2671,10 @@ class MarketDetailViewModel(
                             zoneId = studyZone
                         )
                         val customEval = evaluateEnabledCustomStudies(
+                            symbol = symbol,
+                            timeframe = timeframe,
+                            isDemoMode = !liveOk,
                             candles = finalCandles,
-                            isIntraday = timeframe.isIntraday,
                             scripts = customStudiesSnap
                         )
                         val chartRes = ChartBridgePayloadBuilder.buildSerializedChartData(
@@ -3324,14 +3335,19 @@ class MarketDetailViewModel(
                 val res = custom.result
                 if (res.hasErrors || res.abortedByCancellation) continue
                 for (plot in res.plots) {
-                    if (plot.isHidden) continue
-                    val v = plot.values.getOrNull(customBarIdx) ?: continue
+                    if (plot.isHidden || plot.hideTitle) continue
+                    val plotIdx = if (hovering) customBarIdx else minOf(customBarIdx, plot.values.lastIndex)
+                    val v = plot.values.getOrNull(plotIdx) ?: continue
                     if (!v.isFinite()) continue
+                    val dynamicColor = plot.barColorsArgb?.getOrNull(plotIdx)
+                        ?.takeIf { it != 0 }
+                        ?.let { ThinkScriptSanitizer.argbToHex(it) }
+                        ?: plot.colorHex
                     items += ChartLegendItem(
                         key = "custom_${custom.studyId}_${plot.name}",
                         label = plot.name,
                         formattedValue = String.format(Locale.US, "%.2f", v),
-                        colorHex = plot.colorHex
+                        colorHex = dynamicColor
                     )
                 }
             }
@@ -3673,50 +3689,34 @@ class MarketDetailViewModel(
         )
     }
 
+    private fun resolveThinkScriptCoordinator(): ThinkScriptExecutionCoordinator =
+        thinkScriptExecutionCoordinator ?: ThinkScriptExecutionCoordinator(
+            marketDataRepository = marketDataRepository,
+            demoChartCandleProvider = demoChartCandleProvider,
+            evaluator = thinkScriptEvaluator,
+            ioDispatcher = defaultDispatcher,
+            defaultDispatcher = defaultDispatcher
+        )
+
     private suspend fun evaluateEnabledCustomStudies(
+        symbol: String,
+        timeframe: ChartTimeframe,
+        isDemoMode: Boolean,
         candles: List<ChartCandle>,
-        isIntraday: Boolean,
         scripts: List<CustomThinkScriptStudy>
     ): CustomStudiesEvalBatch {
         if (candles.isEmpty() || scripts.isEmpty()) {
             return CustomStudiesEvalBatch(emptyList(), emptyMap())
         }
-        val coroutineCtx = currentCoroutineContext()
-        coroutineCtx.ensureActive()
-        val tsBars = candles.map { bar ->
-            ThinkScriptBar(
-                epochSeconds = bar.epochSeconds,
-                open = bar.open,
-                high = bar.high,
-                low = bar.low,
-                close = bar.close,
-                volume = bar.volume
-            )
-        }
-        val outputs = mutableListOf<ComputedCustomThinkScriptOutput>()
-        val diagnosticsById = LinkedHashMap<String, List<ThinkScriptDiagnostic>>()
-        for (script in scripts) {
-            coroutineCtx.ensureActive()
-            if (!script.isEnabled) continue
-            val evalResult = thinkScriptEvaluator.evaluate(
-                sourceCode = script.sourceCode,
-                bars = tsBars,
-                isIntraday = isIntraday,
-                inputOverrides = script.inputOverrides,
-                isCancelled = { !coroutineCtx.isActive }
-            )
-            if (evalResult.abortedByCancellation) {
-                coroutineCtx.ensureActive()
-                throw CancellationException("ThinkScript evaluation cancelled")
-            }
-            diagnosticsById[script.id] = evalResult.diagnostics
-            outputs += ComputedCustomThinkScriptOutput(
-                studyId = script.id,
-                studyName = script.name,
-                result = evalResult
-            )
-        }
-        return CustomStudiesEvalBatch(outputs, diagnosticsById)
+        val batch = resolveThinkScriptCoordinator().evaluateScripts(
+            symbol = symbol,
+            timeframe = timeframe,
+            primaryCandles = candles,
+            isDemoMode = isDemoMode,
+            scripts = scripts,
+            options = CHART_THINK_SCRIPT_OPTIONS
+        )
+        return CustomStudiesEvalBatch(batch.outputs, batch.diagnosticsById)
     }
 
     private fun formatLowerPaneCapWarning(skippedNames: List<String>): String? {
@@ -3776,6 +3776,7 @@ class MarketDetailViewModel(
         private const val QUOTE_POLL_INTERVAL_MS = 5_000L
         private const val SIGNALS_RTH_REFRESH_INTERVAL_MS = 15 * 60_000L
         private const val MAX_LOWER_PANES = 3
+        private val CHART_THINK_SCRIPT_OPTIONS = ThinkScriptEvalOptions(allowLookAhead = true)
         private val TICKER_REGEX = Regex("""^[A-Z0-9](?:[A-Z0-9.\-]{0,14}[A-Z0-9])?$""")
         private val INTRADAY_LEGEND_FMT = DateTimeFormatter.ofPattern("MMM d HH:mm", Locale.US)
         private val DAILY_LEGEND_FMT = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)

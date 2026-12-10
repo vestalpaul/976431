@@ -2807,6 +2807,93 @@ class MarketDetailViewModelTest {
         assertTrue(harness.viewModel.uiState.value.computedCustomStudies.isNotEmpty())
     }
 
+    @Test
+    fun `addStudy enforces combined 3-lower-pane cap across built-in and custom studies`() = runTest {
+        val customLowerFlow = MutableStateFlow(
+            listOf(
+                CustomThinkScriptStudy(
+                    id = "custom_lower_cap",
+                    name = "Custom Lower",
+                    sourceCode = """
+                        declare lower;
+                        plot x = close;
+                    """.trimIndent(),
+                    isEnabled = true
+                )
+            )
+        )
+        val customRepo = mockk<CustomThinkScriptRepository>(relaxed = true) {
+            every { studies } returns customLowerFlow
+        }
+        val harness = createHarness(
+            symbol = "SPY",
+            authStatus = OAuthStatus.UNAUTHENTICATED,
+            customThinkScriptRepository = customRepo
+        )
+        awaitInitialLoad(harness.viewModel)
+
+        // Default study set has 1 lower study (RSI) + 1 custom lower = 2 lower panes.
+        // Adding a 2nd built-in lower study (MACD) succeeds (total 3/3).
+        harness.viewModel.addStudy(StudyType.MACD)
+        testScheduler.advanceUntilIdle()
+        assertTrue(harness.viewModel.uiState.value.activeStudies.any { it.type == StudyType.MACD && it.enabled })
+
+        // Adding a 3rd built-in lower study (ATR) exceeds combined cap 3/3 and must be blocked.
+        harness.viewModel.addStudy(StudyType.ATR)
+        testScheduler.advanceUntilIdle()
+        assertFalse(harness.viewModel.uiState.value.activeStudies.any { it.type == StudyType.ATR })
+    }
+
+    @Test
+    fun `custom study legend skips hideTitle plots and clamps index on live bar rollover`() = runTest {
+        val customFlow = MutableStateFlow(
+            listOf(
+                CustomThinkScriptStudy(
+                    id = "custom_legend_test",
+                    name = "Legend Test",
+                    sourceCode = """
+                        declare upper;
+                        plot VisiblePlot = close;
+                        plot HiddenTitlePlot = open;
+                        HiddenTitlePlot.HideTitle();
+                    """.trimIndent(),
+                    isEnabled = true
+                )
+            )
+        )
+        val customRepo = mockk<CustomThinkScriptRepository>(relaxed = true) {
+            every { studies } returns customFlow
+        }
+        val harness = createHarness(
+            symbol = "SPY",
+            authStatus = OAuthStatus.UNAUTHENTICATED,
+            customThinkScriptRepository = customRepo
+        )
+        awaitInitialLoad(harness.viewModel)
+
+        val legendBefore = harness.viewModel.uiState.value.chartLegend.items
+        assertTrue(legendBefore.any { it.key == "custom_custom_legend_test_VisiblePlot" })
+        assertFalse(legendBefore.any { it.key == "custom_custom_legend_test_HiddenTitlePlot" })
+
+        val candlesBeforeCount = harness.viewModel.uiState.value.candles.size
+        val lastCandle = harness.viewModel.uiState.value.candles.last()
+        harness.equityQuotesFlow.emit(
+            LiveEquityQuote(
+                symbol = "SPY",
+                lastPrice = lastCandle.close + 1.0,
+                bidPrice = lastCandle.close + 0.99,
+                askPrice = lastCandle.close + 1.01,
+                totalVolume = 1_000_000L,
+                quoteTimeMs = (lastCandle.epochSeconds + 86_400L) * 1_000L
+            )
+        )
+        testScheduler.runCurrent()
+
+        val legendAfterRollover = harness.viewModel.uiState.value.chartLegend.items
+        assertTrue(legendAfterRollover.any { it.key == "custom_custom_legend_test_VisiblePlot" })
+        assertEquals(candlesBeforeCount + 1, harness.viewModel.uiState.value.candles.size)
+    }
+
     private fun TestScope.awaitInitialLoad(viewModel: MarketDetailViewModel) {
         testScheduler.advanceUntilIdle()
         val state = viewModel.uiState.value

@@ -193,7 +193,7 @@ fun StudiesManagerSheet(
                     val decoder = StandardCharsets.UTF_8.newDecoder()
                         .onMalformedInput(CodingErrorAction.REPORT)
                         .onUnmappableCharacter(CodingErrorAction.REPORT)
-                    val decoded = decoder.decode(ByteBuffer.wrap(bytes)).toString()
+                    val decoded = decoder.decode(ByteBuffer.wrap(bytes)).toString().removePrefix("\uFEFF")
                     if (decoded.length > ThinkScriptLimits.MAX_SOURCE_CHARS) {
                         throw IllegalArgumentException(
                             "Script exceeds ${ThinkScriptLimits.MAX_SOURCE_CHARS} character limit."

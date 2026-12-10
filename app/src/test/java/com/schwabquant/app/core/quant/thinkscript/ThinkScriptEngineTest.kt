@@ -571,4 +571,80 @@ class ThinkScriptEngineTest {
         assertTrue(runtimeNegRes.hasErrors)
         assertTrue(runtimeNegRes.plots.isEmpty())
     }
+
+    @Test
+    fun `phase 2a lexer parser enums colors and safety guards`() {
+        val bars = dailyCloseBars(listOf(10.0, 11.0, 12.0, 11.5, 13.0))
+
+        // BOM + NBSP whitespace, def reference, unassigned forward plot, DefineGlobalColor/GlobalColor, Color.LIGHT_ORANGE, Color.CURRENT, EnableApproximation
+        val script = "\uFEFF" + """
+            declare lower;
+            DefineGlobalColor("Bull", Color.LIGHT_ORANGE);
+            def reference = close;
+            plot P;
+            if reference > reference[1] {
+                P = reference;
+            } else {
+                P = reference[1];
+            }
+            P.SetDefaultColor(GlobalColor("Bull"));
+            P.AssignValueColor(if close > open then Color.GREEN else Color.CURRENT);
+            P.SetPaintingStrategy(PaintingStrategy.BOOLEAN_WEDGE_UP);
+            P.EnableApproximation();
+            AssignPriceColor(if close > open then Color.CYAN else Color.CURRENT);
+            AddLabel(yes, AsDollars(close) + ":" + AsText(P, NumberFormat.TWO_DECIMAL_PLACES), Color.WHITE, Location.TOP_LEFT);
+            AddLabel(yes, AsDollars(-13.0), Color.RED);
+            AddCloud(P, close, Color.GREEN, Color.RED, yes);
+            AddVerticalLine(barNumber() == 2, "V", Color.GRAY);
+            Alert(close > 0, "Hit", "alert type" = Alert.BAR);
+            AddOrder(OrderType.BUY_AUTO, barNumber() == 3, close, "trade size" = 100);
+        """.trimIndent().replace(' ', '\u00A0')
+
+        val res = evaluator.evaluate(script, bars, isIntraday = false)
+        assertFalse(res.hasErrors, "Unexpected errors: ${res.diagnostics}")
+        assertEquals(1, res.plots.size)
+        assertEquals(listOf(null, 11.0, 12.0, 12.0, 13.0), res.plots[0].values)
+        assertEquals("#FDBA74", res.plots[0].colorHex)
+        assertEquals(ThinkScriptPaintingStrategy.BOOLEAN_WEDGE_UP, res.plots[0].paintingStrategy)
+        assertEquals(ThinkScriptPlotStyle.POINTS, res.plots[0].style)
+        assertNotNull(res.barPriceColorsArgb)
+        assertEquals(0, res.barPriceColorsArgb!![0]) // Color.CURRENT -> 0 in AssignPriceColor
+        assertEquals(2, res.labels.size)
+        assertEquals("$13.00:13.00", res.labels[0].text)
+        assertEquals("-$13.00", res.labels[1].text)
+        assertEquals(1, res.clouds.size)
+        assertEquals(1, res.verticalLines.size)
+        assertEquals(1, res.alerts.size)
+        assertEquals(1, res.orderMarkers.size)
+        assertEquals(100.0, res.orderMarkers[0].tradeSize)
+
+        // Direct and mutual script recursion rejected at compile time
+        val selfRec = evaluator.validate("script f { input x = 1; plot y = f(x); }\nplot p = f(1);")
+        assertTrue(selfRec.hasErrors)
+        val mutualRec = evaluator.validate(
+            """
+            script a { input x = 1; plot y = b(x); }
+            script b { input x = 1; plot y = a(x); }
+            plot p = a(1);
+            """.trimIndent()
+        )
+        assertTrue(mutualRec.hasErrors)
+
+        // IsInfinite & Infinity comparisons & SetHiding non-mutation
+        val infScript = """
+            def inf = Double.POSITIVE_INFINITY;
+            plot IsInf = IsInfinite(inf);
+            plot InfGt = inf > 100;
+            plot Base = close;
+            plot Hidden = Base;
+            Hidden.SetHiding(barNumber() == 2);
+            plot Downstream = Hidden + 1;
+        """.trimIndent()
+        val infRes = evaluator.evaluate(infScript, bars, isIntraday = false)
+        assertFalse(infRes.hasErrors, "Inf errors: ${infRes.diagnostics}")
+        assertEquals(1.0, infRes.plots[0].values.last())
+        assertEquals(1.0, infRes.plots[1].values.last())
+        assertNull(infRes.plots[3].values[1]) // Hidden at bar 2 (index 1)
+        assertEquals(12.0, infRes.plots[4].values[1]) // Downstream still sees 11.0 + 1
+    }
 }

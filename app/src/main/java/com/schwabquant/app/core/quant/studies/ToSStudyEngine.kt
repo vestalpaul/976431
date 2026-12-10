@@ -1199,346 +1199,66 @@ class ToSStudyEngine @Inject constructor() {
         StudyHorizontalLine("${instanceId}_os", 20.0, "20", "#26A69A")
     )
 
-    // --- Pure-array mathematical primitives ---
+    // --- Pure-array mathematical primitives (delegated to shared ToSStudyMath) ---
 
-    private fun smaArray(values: DoubleArray, period: Int): DoubleArray {
-        val n = values.size
-        val out = DoubleArray(n) { Double.NaN }
-        if (period <= 0 || n < period) return out
+    private fun smaArray(values: DoubleArray, period: Int): DoubleArray =
+        ToSStudyMath.smaArray(values, period)
 
-        var finiteCount = 0
-        var sum = 0.0
-        for (i in 0 until n) {
-            val v = values[i]
-            if (!v.isFinite()) {
-                finiteCount = 0
-                sum = 0.0
-                continue
-            }
-            sum += v
-            finiteCount++
-            if (finiteCount > period) {
-                sum -= values[i - period]
-                finiteCount = period
-            }
-            if (finiteCount == period) {
-                out[i] = sum / period
-            }
-        }
-        return out
-    }
+    private fun emaArray(values: DoubleArray, period: Int): DoubleArray =
+        ToSStudyMath.emaArray(values, period)
 
-    private fun emaArray(values: DoubleArray, period: Int): DoubleArray {
-        val n = values.size
-        val out = DoubleArray(n) { Double.NaN }
-        if (period <= 0 || n < period) return out
+    private fun rmaArray(values: DoubleArray, period: Int): DoubleArray =
+        ToSStudyMath.rmaArray(values, period)
 
-        val k = 2.0 / (period + 1.0)
-        var finiteRun = 0
-        var sum = 0.0
-        var prevEma = Double.NaN
+    private fun wmaArray(values: DoubleArray, period: Int): DoubleArray =
+        ToSStudyMath.wmaArray(values, period)
 
-        for (i in 0 until n) {
-            val v = values[i]
-            if (!v.isFinite()) {
-                finiteRun = 0
-                sum = 0.0
-                prevEma = Double.NaN
-                continue
-            }
-            if (!prevEma.isFinite()) {
-                sum += v
-                finiteRun++
-                if (finiteRun == period) {
-                    prevEma = sum / period
-                    out[i] = prevEma
-                }
-            } else {
-                val ema = v * k + prevEma * (1.0 - k)
-                out[i] = ema
-                prevEma = ema
-            }
-        }
-        return out
-    }
+    private fun vwmaArray(values: DoubleArray, volumes: DoubleArray, period: Int): DoubleArray =
+        ToSStudyMath.vwmaArray(values, volumes, period)
 
-    private fun rmaArray(values: DoubleArray, period: Int): DoubleArray {
-        val n = values.size
-        val out = DoubleArray(n) { Double.NaN }
-        if (period <= 0 || n < period) return out
+    private fun popStdDevArray(values: DoubleArray, period: Int): DoubleArray =
+        ToSStudyMath.popStdDevArray(values, period)
 
-        var finiteRun = 0
-        var sum = 0.0
-        var prevRma = Double.NaN
+    private fun linRegEndpointArray(values: DoubleArray, period: Int): DoubleArray =
+        ToSStudyMath.linRegEndpointArray(values, period)
 
-        for (i in 0 until n) {
-            val v = values[i]
-            if (!v.isFinite()) {
-                finiteRun = 0
-                sum = 0.0
-                prevRma = Double.NaN
-                continue
-            }
-            if (!prevRma.isFinite()) {
-                sum += v
-                finiteRun++
-                if (finiteRun == period) {
-                    prevRma = sum / period
-                    out[i] = prevRma
-                }
-            } else {
-                val rma = (prevRma * (period - 1) + v) / period
-                out[i] = rma
-                prevRma = rma
-            }
-        }
-        return out
-    }
+    private fun linRegWithResidualStdDev(values: DoubleArray, period: Int): Pair<DoubleArray, DoubleArray> =
+        ToSStudyMath.linRegWithResidualStdDev(values, period)
 
-    private fun wmaArray(values: DoubleArray, period: Int): DoubleArray {
-        val n = values.size
-        val out = DoubleArray(n) { Double.NaN }
-        if (period <= 0 || n < period) return out
+    private fun rollingMaxArray(values: DoubleArray, period: Int): DoubleArray =
+        ToSStudyMath.rollingMaxArray(values, period)
 
-        val denom = period * (period + 1) / 2.0
-        var finiteRun = 0
-        for (i in 0 until n) {
-            if (!values[i].isFinite()) {
-                finiteRun = 0
-                continue
-            }
-            finiteRun++
-            if (finiteRun >= period) {
-                var weightedSum = 0.0
-                val start = i - period + 1
-                for (j in 0 until period) {
-                    weightedSum += (j + 1) * values[start + j]
-                }
-                out[i] = weightedSum / denom
-            }
-        }
-        return out
-    }
+    private fun rollingMinArray(values: DoubleArray, period: Int): DoubleArray =
+        ToSStudyMath.rollingMinArray(values, period)
 
-    private fun vwmaArray(values: DoubleArray, volumes: DoubleArray, period: Int): DoubleArray {
-        val n = values.size
-        val out = DoubleArray(n) { Double.NaN }
-        if (period <= 0 || n < period) return out
+    private fun midpointArray(highs: DoubleArray, lows: DoubleArray, period: Int): DoubleArray =
+        ToSStudyMath.midpointArray(highs, lows, period)
 
-        for (i in period - 1 until n) {
-            var pvSum = 0.0
-            var vSum = 0.0
-            var pSum = 0.0
-            var valid = true
-            for (j in i - period + 1..i) {
-                if (!values[j].isFinite()) {
-                    valid = false
-                    break
-                }
-                pvSum += values[j] * volumes[j]
-                vSum += volumes[j]
-                pSum += values[j]
-            }
-            if (valid) {
-                out[i] = if (vSum > 0.0) pvSum / vSum else pSum / period
-            }
-        }
-        return out
-    }
+    private fun wilderAtrArray(bars: List<StudyBarInput>, period: Int): DoubleArray =
+        ToSStudyMath.wilderAtrArray(
+            highs = DoubleArray(bars.size) { bars[it].high },
+            lows = DoubleArray(bars.size) { bars[it].low },
+            closes = DoubleArray(bars.size) { bars[it].close },
+            period = period
+        )
 
-    private fun popStdDevArray(values: DoubleArray, period: Int): DoubleArray {
-        val n = values.size
-        val out = DoubleArray(n) { Double.NaN }
-        if (period <= 0 || n < period) return out
+    private fun parabolicSarArray(bars: List<StudyBarInput>, step: Double, maxAf: Double): DoubleArray =
+        ToSStudyMath.parabolicSarArray(
+            highs = DoubleArray(bars.size) { bars[it].high },
+            lows = DoubleArray(bars.size) { bars[it].low },
+            closes = DoubleArray(bars.size) { bars[it].close },
+            step = step,
+            maxAf = maxAf
+        )
 
-        val means = smaArray(values, period)
-        for (i in period - 1 until n) {
-            val mean = means[i]
-            if (!mean.isFinite()) continue
-            var sqDiffSum = 0.0
-            for (j in i - period + 1..i) {
-                val d = values[j] - mean
-                sqDiffSum += d * d
-            }
-            out[i] = sqrt(max(0.0, sqDiffSum / period))
-        }
-        return out
-    }
-
-    private fun linRegEndpointArray(values: DoubleArray, period: Int): DoubleArray {
-        return linRegWithResidualStdDev(values, period).first
-    }
-
-    private fun linRegWithResidualStdDev(values: DoubleArray, period: Int): Pair<DoubleArray, DoubleArray> {
-        val n = values.size
-        val endpoints = DoubleArray(n) { Double.NaN }
-        val residSd = DoubleArray(n) { Double.NaN }
-        if (period < 2 || n < period) return endpoints to residSd
-
-        val sumX = period * (period - 1) / 2.0
-        val sumX2 = (period - 1) * period * (2 * period - 1) / 6.0
-        val denom = period * sumX2 - sumX * sumX
-        if (denom <= 0.0) return endpoints to residSd
-
-        var finiteRun = 0
-        for (i in 0 until n) {
-            if (!values[i].isFinite()) {
-                finiteRun = 0
-                continue
-            }
-            finiteRun++
-            if (finiteRun >= period) {
-                val start = i - period + 1
-                var sumY = 0.0
-                var sumXY = 0.0
-                for (x in 0 until period) {
-                    val y = values[start + x]
-                    sumY += y
-                    sumXY += x * y
-                }
-                val slope = (period * sumXY - sumX * sumY) / denom
-                val intercept = (sumY - slope * sumX) / period
-                endpoints[i] = intercept + slope * (period - 1)
-
-                var sqErr = 0.0
-                for (x in 0 until period) {
-                    val err = values[start + x] - (intercept + slope * x)
-                    sqErr += err * err
-                }
-                residSd[i] = sqrt(max(0.0, sqErr / period))
-            }
-        }
-        return endpoints to residSd
-    }
-
-    private fun rollingMaxArray(values: DoubleArray, period: Int): DoubleArray {
-        val n = values.size
-        val out = DoubleArray(n) { Double.NaN }
-        if (period <= 0 || n < period) return out
-
-        for (i in period - 1 until n) {
-            var m = Double.NEGATIVE_INFINITY
-            for (j in i - period + 1..i) {
-                if (values[j] > m) m = values[j]
-            }
-            if (m.isFinite()) out[i] = m
-        }
-        return out
-    }
-
-    private fun rollingMinArray(values: DoubleArray, period: Int): DoubleArray {
-        val n = values.size
-        val out = DoubleArray(n) { Double.NaN }
-        if (period <= 0 || n < period) return out
-
-        for (i in period - 1 until n) {
-            var m = Double.POSITIVE_INFINITY
-            for (j in i - period + 1..i) {
-                if (values[j] < m) m = values[j]
-            }
-            if (m.isFinite()) out[i] = m
-        }
-        return out
-    }
-
-    private fun midpointArray(highs: DoubleArray, lows: DoubleArray, period: Int): DoubleArray {
-        val hh = rollingMaxArray(highs, period)
-        val ll = rollingMinArray(lows, period)
-        return DoubleArray(highs.size) { i ->
-            if (hh[i].isFinite() && ll[i].isFinite()) (hh[i] + ll[i]) / 2.0 else Double.NaN
-        }
-    }
-
-    private fun wilderAtrArray(bars: List<StudyBarInput>, period: Int): DoubleArray {
-        val n = bars.size
-        if (n == 0) return DoubleArray(0)
-        val tr = DoubleArray(n) { i ->
-            if (i == 0) {
-                bars[0].high - bars[0].low
-            } else {
-                val hl = bars[i].high - bars[i].low
-                val hc = abs(bars[i].high - bars[i - 1].close)
-                val lc = abs(bars[i].low - bars[i - 1].close)
-                max(hl, max(hc, lc))
-            }
-        }
-        return rmaArray(tr, period)
-    }
-
-    private fun parabolicSarArray(bars: List<StudyBarInput>, step: Double, maxAf: Double): DoubleArray {
-        val n = bars.size
-        val out = DoubleArray(n) { Double.NaN }
-        if (n < 2) return out
-
-        var isUp = bars[1].close >= bars[0].close
-        var sar = if (isUp) bars[0].low else bars[0].high
-        var ep = if (isUp) max(bars[0].high, bars[1].high) else min(bars[0].low, bars[1].low)
-        var af = min(step, maxAf)
-        out[1] = sar
-
-        for (i in 2 until n) {
-            var nextSar = sar + af * (ep - sar)
-            if (isUp) {
-                nextSar = min(nextSar, min(bars[i - 1].low, bars[i - 2].low))
-                if (bars[i].low < nextSar) {
-                    isUp = false
-                    sar = max(ep, bars[i].high)
-                    ep = bars[i].low
-                    af = min(step, maxAf)
-                } else {
-                    sar = nextSar
-                    if (bars[i].high > ep) {
-                        ep = bars[i].high
-                        af = min(maxAf, af + step)
-                    }
-                }
-            } else {
-                nextSar = max(nextSar, max(bars[i - 1].high, bars[i - 2].high))
-                if (bars[i].high > nextSar) {
-                    isUp = true
-                    sar = min(ep, bars[i].low)
-                    ep = bars[i].high
-                    af = min(step, maxAf)
-                } else {
-                    sar = nextSar
-                    if (bars[i].low < ep) {
-                        ep = bars[i].low
-                        af = min(maxAf, af + step)
-                    }
-                }
-            }
-            out[i] = sar
-        }
-        return out
-    }
-
-    private fun atrTrailingStopArray(bars: List<StudyBarInput>, atrPeriod: Int, multiplier: Double): DoubleArray {
-        val n = bars.size
-        val out = DoubleArray(n) { Double.NaN }
-        val atr = wilderAtrArray(bars, atrPeriod)
-        var prevStop = Double.NaN
-
-        for (i in 0 until n) {
-            if (!atr[i].isFinite()) continue
-            val loss = multiplier * atr[i]
-            val close = bars[i].close
-            val stop = if (!prevStop.isFinite()) {
-                val prevClose = if (i > 0) bars[i - 1].close else close
-                if (close >= prevClose) close - loss else close + loss
-            } else {
-                val prevClose = bars[i - 1].close
-                when {
-                    close > prevStop && prevClose > prevStop -> max(prevStop, close - loss)
-                    close < prevStop && prevClose < prevStop -> min(prevStop, close + loss)
-                    close > prevStop -> close - loss
-                    else -> close + loss
-                }
-            }
-            out[i] = stop
-            prevStop = stop
-        }
-        return out
-    }
+    private fun atrTrailingStopArray(bars: List<StudyBarInput>, atrPeriod: Int, multiplier: Double): DoubleArray =
+        ToSStudyMath.atrTrailingStopArray(
+            highs = DoubleArray(bars.size) { bars[it].high },
+            lows = DoubleArray(bars.size) { bars[it].low },
+            closes = DoubleArray(bars.size) { bars[it].close },
+            atrPeriod = atrPeriod,
+            multiplier = multiplier
+        )
 
     private fun supertrendArrays(
         bars: List<StudyBarInput>,
@@ -1583,154 +1303,41 @@ class ToSStudyEngine @Inject constructor() {
         return out to colors
     }
 
-    private fun rsiArray(values: DoubleArray, period: Int): DoubleArray {
-        val n = values.size
-        val out = DoubleArray(n) { Double.NaN }
-        if (period < 1 || n < period + 1) return out
-
-        var gainSum = 0.0
-        var lossSum = 0.0
-        for (i in 1..period) {
-            val diff = values[i] - values[i - 1]
-            if (diff > 0.0) gainSum += diff else lossSum -= diff
-        }
-        var avgGain = gainSum / period
-        var avgLoss = lossSum / period
-        out[period] = rsiFromAverages(avgGain, avgLoss)
-
-        for (i in period + 1 until n) {
-            val diff = values[i] - values[i - 1]
-            val gain = if (diff > 0.0) diff else 0.0
-            val loss = if (diff < 0.0) -diff else 0.0
-            avgGain = (avgGain * (period - 1) + gain) / period
-            avgLoss = (avgLoss * (period - 1) + loss) / period
-            out[i] = rsiFromAverages(avgGain, avgLoss)
-        }
-        return out
-    }
-
-    private fun rsiFromAverages(avgGain: Double, avgLoss: Double): Double = when {
-        avgGain == 0.0 && avgLoss == 0.0 -> 50.0
-        avgLoss == 0.0 -> 100.0
-        avgGain == 0.0 -> 0.0
-        else -> 100.0 - 100.0 / (1.0 + avgGain / avgLoss)
-    }
+    private fun rsiArray(values: DoubleArray, period: Int): DoubleArray =
+        ToSStudyMath.rsiArray(values, period)
 
     private fun rawStochasticArray(
         highs: DoubleArray,
         lows: DoubleArray,
         closes: DoubleArray,
         period: Int
-    ): DoubleArray {
-        val hh = rollingMaxArray(highs, period)
-        val ll = rollingMinArray(lows, period)
-        return DoubleArray(closes.size) { i ->
-            if (!hh[i].isFinite() || !ll[i].isFinite()) {
-                Double.NaN
-            } else {
-                val range = hh[i] - ll[i]
-                if (range <= 0.0) 50.0 else 100.0 * (closes[i] - ll[i]) / range
-            }
-        }
-    }
+    ): DoubleArray = ToSStudyMath.rawStochasticArray(highs, lows, closes, period)
 
-    private fun stochasticOverSeries(values: DoubleArray, period: Int): DoubleArray {
-        val n = values.size
-        val out = DoubleArray(n) { Double.NaN }
-        if (period <= 0 || n < period) return out
+    private fun stochasticOverSeries(values: DoubleArray, period: Int): DoubleArray =
+        ToSStudyMath.stochasticOverSeries(values, period)
 
-        var finiteRun = 0
-        for (i in 0 until n) {
-            if (!values[i].isFinite()) {
-                finiteRun = 0
-                continue
-            }
-            finiteRun++
-            if (finiteRun >= period) {
-                var minV = Double.POSITIVE_INFINITY
-                var maxV = Double.NEGATIVE_INFINITY
-                for (j in i - period + 1..i) {
-                    val v = values[j]
-                    if (v < minV) minV = v
-                    if (v > maxV) maxV = v
-                }
-                val range = maxV - minV
-                out[i] = if (range <= 0.0) 50.0 else 100.0 * (values[i] - minV) / range
-            }
-        }
-        return out
-    }
+    private fun cciArray(bars: List<StudyBarInput>, period: Int): DoubleArray =
+        ToSStudyMath.cciArray(
+            highs = DoubleArray(bars.size) { bars[it].high },
+            lows = DoubleArray(bars.size) { bars[it].low },
+            closes = DoubleArray(bars.size) { bars[it].close },
+            period = period
+        )
 
-    private fun cciArray(bars: List<StudyBarInput>, period: Int): DoubleArray {
-        val n = bars.size
-        val out = DoubleArray(n) { Double.NaN }
-        if (period < 2 || n < period) return out
+    private fun mfiArray(bars: List<StudyBarInput>, period: Int): DoubleArray =
+        ToSStudyMath.mfiArray(
+            highs = DoubleArray(bars.size) { bars[it].high },
+            lows = DoubleArray(bars.size) { bars[it].low },
+            closes = DoubleArray(bars.size) { bars[it].close },
+            volumes = DoubleArray(bars.size) { bars[it].volume.toDouble() },
+            period = period
+        )
 
-        val tp = DoubleArray(n) { i -> (bars[i].high + bars[i].low + bars[i].close) / 3.0 }
-        val smaTp = smaArray(tp, period)
-
-        for (i in period - 1 until n) {
-            val mean = smaTp[i]
-            if (!mean.isFinite()) continue
-            var devSum = 0.0
-            for (j in i - period + 1..i) {
-                devSum += abs(tp[j] - mean)
-            }
-            val meanDev = devSum / period
-            out[i] = if (meanDev <= 0.0) 0.0 else (tp[i] - mean) / (0.015 * meanDev)
-        }
-        return out
-    }
-
-    private fun mfiArray(bars: List<StudyBarInput>, period: Int): DoubleArray {
-        val n = bars.size
-        val out = DoubleArray(n) { Double.NaN }
-        if (period < 1 || n < period + 1) return out
-
-        val tp = DoubleArray(n) { i -> (bars[i].high + bars[i].low + bars[i].close) / 3.0 }
-        val posFlow = DoubleArray(n)
-        val negFlow = DoubleArray(n)
-        for (i in 1 until n) {
-            val rmf = tp[i] * bars[i].volume.toDouble()
-            if (tp[i] > tp[i - 1]) {
-                posFlow[i] = rmf
-            } else if (tp[i] < tp[i - 1]) {
-                negFlow[i] = rmf
-            }
-        }
-
-        for (i in period until n) {
-            var posSum = 0.0
-            var negSum = 0.0
-            for (j in i - period + 1..i) {
-                posSum += posFlow[j]
-                negSum += negFlow[j]
-            }
-            out[i] = when {
-                posSum == 0.0 && negSum == 0.0 -> 50.0
-                negSum == 0.0 -> 100.0
-                posSum == 0.0 -> 0.0
-                else -> 100.0 - 100.0 / (1.0 + posSum / negSum)
-            }
-        }
-        return out
-    }
-
-    private fun obvArray(bars: List<StudyBarInput>): DoubleArray {
-        val n = bars.size
-        val out = DoubleArray(n)
-        if (n == 0) return out
-        out[0] = 0.0
-        for (i in 1 until n) {
-            val delta = when {
-                bars[i].close > bars[i - 1].close -> bars[i].volume.toDouble()
-                bars[i].close < bars[i - 1].close -> -bars[i].volume.toDouble()
-                else -> 0.0
-            }
-            out[i] = out[i - 1] + delta
-        }
-        return out
-    }
+    private fun obvArray(bars: List<StudyBarInput>): DoubleArray =
+        ToSStudyMath.obvArray(
+            closes = DoubleArray(bars.size) { bars[it].close },
+            volumes = DoubleArray(bars.size) { bars[it].volume.toDouble() }
+        )
 
     private fun accumDistArray(bars: List<StudyBarInput>): DoubleArray {
         val n = bars.size

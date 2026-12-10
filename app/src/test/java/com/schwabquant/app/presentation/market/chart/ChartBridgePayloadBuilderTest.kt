@@ -9,12 +9,26 @@ import com.schwabquant.app.core.quant.studies.StudyPoint
 import com.schwabquant.app.core.quant.studies.StudySeriesOutput
 import com.schwabquant.app.core.quant.studies.StudyLineStyle
 import com.schwabquant.app.core.quant.studies.StudyType
+import com.schwabquant.app.core.quant.thinkscript.BarSeriesData
+import com.schwabquant.app.core.quant.thinkscript.MultiTimeframeBarContext
+import com.schwabquant.app.core.quant.thinkscript.SecondarySeriesKey
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptBar
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptBarResampler
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptBubbleOutput
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptCloudOutput
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptCurveStyle
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptEnums
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptEvalOptions
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptEvalResult
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptEvaluator
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptLabelOutput
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptOrderMarkerOutput
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptOrderSide
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptPaintingStrategy
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptPlacement
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptPlotOutput
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptPlotStyle
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptVerticalLineOutput
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -362,6 +376,217 @@ class ChartBridgePayloadBuilderTest {
         )
         val decodedStudies = ChartBridgeJson.decodeFromString(ChartStudiesBridgePayload.serializer(), studiesRes.json)
         assertEquals(barCount, decodedStudies.upperSeries.first().points.size)
+    }
+
+    @Test
+    fun `maps SqueezeTimeframe POINTS lower pane with per-bar AssignValueColor and strips NaN plots`() {
+        val source = javaClass.getResourceAsStream("/thinkscript/SqueezeTimeframe.txt")!!
+            .bufferedReader().use { it.readText() }
+        val barCount = 300
+        val tsBars = List(barCount) { idx ->
+            val t = 1_700_000_000L + idx * 60L
+            val o = 100.0 + idx * 0.02
+            ThinkScriptBar(t, o, o + 0.5, o - 0.5, o + 0.1, 10_000L)
+        }
+        val primary = BarSeriesData.fromThinkScriptBars(tsBars, ThinkScriptEnums.MIN_MS)
+        val secondary = mapOf(
+            SecondarySeriesKey(null, ThinkScriptEnums.MIN_MS) to primary,
+            SecondarySeriesKey(null, ThinkScriptEnums.FIVE_MIN_MS) to ThinkScriptBarResampler.resample(primary, ThinkScriptEnums.FIVE_MIN_MS),
+            SecondarySeriesKey(null, ThinkScriptEnums.FIFTEEN_MIN_MS) to ThinkScriptBarResampler.resample(primary, ThinkScriptEnums.FIFTEEN_MIN_MS),
+            SecondarySeriesKey(null, ThinkScriptEnums.THIRTY_MIN_MS) to ThinkScriptBarResampler.resample(primary, ThinkScriptEnums.THIRTY_MIN_MS),
+            SecondarySeriesKey(null, ThinkScriptEnums.HOUR_MS) to ThinkScriptBarResampler.resample(primary, ThinkScriptEnums.HOUR_MS),
+            SecondarySeriesKey(null, ThinkScriptEnums.TWO_HOURS_MS) to ThinkScriptBarResampler.resample(primary, ThinkScriptEnums.TWO_HOURS_MS)
+        )
+        val evalRes = ThinkScriptEvaluator().evaluateMultiTimeframe(
+            sourceCode = source,
+            context = MultiTimeframeBarContext("SPY", primary, isIntraday = true, secondarySeries = secondary),
+            options = ThinkScriptEvalOptions(allowLookAhead = true)
+        )
+        assertFalse(evalRes.hasErrors)
+
+        val bridgeRes = ChartBridgePayloadBuilder.buildSerializedStudiesWithMeta(
+            computedStudies = emptyList(),
+            customStudies = listOf(ComputedCustomThinkScriptOutput("sqz", "Squeeze MTF", evalRes)),
+            barTimestamps = tsBars.map { it.epochSeconds },
+            indicators = ChartIndicatorBundle(),
+            rsiMode = RsiPaneMode.OFF,
+            accentColor = "#58A6FF",
+            timeframe = ChartTimeframe.M1,
+            minEpochSeconds = null
+        )
+
+        assertTrue(bridgeRes.json.length <= ChartBridgePayloadBuilder.MAX_BRIDGE_PAYLOAD_CHARS)
+        assertFalse(bridgeRes.json.contains("NaN"))
+        val decoded = ChartBridgeJson.decodeFromString(ChartStudiesBridgePayload.serializer(), bridgeRes.json)
+        assertEquals(1, decoded.lowerPanes.size)
+        val pane = decoded.lowerPanes.first()
+        assertEquals("integer", pane.yAxisFormat)
+        // Inactive higher-TF plots are all-NaN on 1m -> stripped; only 6 active plots emitted
+        assertEquals(6, pane.series.size)
+        assertTrue(pane.series.all { it.paintingStrategy == "POINTS" })
+        val minPlotSeries = pane.series.first { it.plotKey.equals("minPlot", ignoreCase = true) }
+        assertTrue(minPlotSeries.points.any { it.color == "#EF4444" || it.color == "#22C55E" })
+    }
+
+    @Test
+    fun `serializes read-only AddOrder bubbles and vertical lines without literal null strings`() {
+        val barTimes = listOf(1_700_000_000L, 1_700_086_400L, 1_700_172_800L)
+        val evalRes = ThinkScriptEvalResult(
+            placement = ThinkScriptPlacement.UPPER,
+            hideOnDaily = false,
+            inputs = emptyList(),
+            plots = listOf(
+                ThinkScriptPlotOutput(
+                    name = "BuySig",
+                    values = listOf(Double.NaN, 1.0, Double.NaN),
+                    colorHex = "#22C55E",
+                    lineWidth = 2,
+                    style = ThinkScriptPlotStyle.LINE,
+                    paintingStrategy = ThinkScriptPaintingStrategy.BOOLEAN_ARROW_UP
+                )
+            ),
+            clouds = emptyList(),
+            labels = emptyList(),
+            diagnostics = emptyList(),
+            opsExecuted = 5,
+            truncatedByBudget = false,
+            bubbles = listOf(
+                ThinkScriptBubbleOutput(1, 101.0, "Breakout", "#06B6D4", isUp = true)
+            ),
+            verticalLines = listOf(
+                ThinkScriptVerticalLineOutput(2, "Event", "#EAB308", ThinkScriptCurveStyle.SHORT_DASH)
+            ),
+            orderMarkers = listOf(
+                ThinkScriptOrderMarkerOutput(1, ThinkScriptOrderSide.BUY_TO_OPEN, 100.5, 10.0, "Buy", "#22C55E")
+            )
+        )
+
+        val res = ChartBridgePayloadBuilder.buildSerializedStudiesWithMeta(
+            computedStudies = emptyList(),
+            customStudies = listOf(ComputedCustomThinkScriptOutput("ord", "Orders", evalRes)),
+            barTimestamps = barTimes,
+            indicators = ChartIndicatorBundle(),
+            rsiMode = RsiPaneMode.OFF,
+            accentColor = "#58A6FF",
+            timeframe = ChartTimeframe.D1,
+            minEpochSeconds = null
+        )
+
+        assertFalse(res.json.contains(":null"))
+        val decoded = ChartBridgeJson.decodeFromString(ChartStudiesBridgePayload.serializer(), res.json)
+        assertTrue(decoded.upperSeries.isEmpty()) // BOOLEAN_ARROW_UP converts to markers
+        assertEquals(3, decoded.upperMarkers.size) // 1 arrow + 1 bubble + 1 read-only order marker
+        assertTrue(decoded.upperMarkers.any { it.text == "Buy" && it.shape == "arrowUp" })
+        assertTrue(decoded.upperMarkers.any { it.text == "Breakout" && it.shape == "circle" })
+        assertEquals(1, decoded.upperVerticalLines.size)
+        assertEquals("Event", decoded.upperVerticalLines.first().label)
+    }
+
+    @Test
+    fun `maps SqueezePro dual-plot POINTS and HISTOGRAM into single price-formatted lower pane`() {
+        val source = javaClass.getResourceAsStream("/thinkscript/SqueezePro.txt")!!
+            .bufferedReader().use { it.readText() }
+        val barCount = 120
+        val tsBars = List(barCount) { idx ->
+            val t = 1_700_000_000L + idx * 60L
+            val c = 100.0 + kotlin.math.sin(idx * 0.25) * 2.5
+            ThinkScriptBar(t, c - 0.2, c + 0.6, c - 0.6, c, 10_000L)
+        }
+        val evalRes = ThinkScriptEvaluator().evaluateMultiTimeframe(
+            sourceCode = source,
+            context = MultiTimeframeBarContext(
+                symbol = "NVDA",
+                primary = BarSeriesData.fromThinkScriptBars(tsBars, ThinkScriptEnums.MIN_MS),
+                isIntraday = true
+            ),
+            options = ThinkScriptEvalOptions(allowLookAhead = true)
+        )
+        assertFalse(evalRes.hasErrors)
+
+        val bridgeRes = ChartBridgePayloadBuilder.buildSerializedStudiesWithMeta(
+            computedStudies = emptyList(),
+            customStudies = listOf(ComputedCustomThinkScriptOutput("sqz_pro", "SqueezePro", evalRes)),
+            barTimestamps = tsBars.map { it.epochSeconds },
+            indicators = ChartIndicatorBundle(),
+            rsiMode = RsiPaneMode.OFF,
+            accentColor = "#58A6FF",
+            timeframe = ChartTimeframe.M1,
+            minEpochSeconds = null
+        )
+
+        assertFalse(bridgeRes.json.contains("NaN"))
+        assertFalse(bridgeRes.json.contains(":null"))
+        val decoded = ChartBridgeJson.decodeFromString(ChartStudiesBridgePayload.serializer(), bridgeRes.json)
+        assertEquals(1, decoded.lowerPanes.size)
+        val pane = decoded.lowerPanes.single()
+        assertEquals("price", pane.yAxisFormat)
+        assertEquals(2, pane.series.size)
+
+        val sqzSeries = pane.series[0]
+        val momSeries = pane.series[1]
+        assertEquals("squeezeline", sqzSeries.plotKey)
+        assertEquals("DOTS", sqzSeries.style)
+        assertEquals("POINTS", sqzSeries.paintingStrategy)
+        assertTrue(sqzSeries.points.all { it.value == 0.0 && it.color != null })
+
+        assertEquals("momentum", momSeries.plotKey)
+        assertEquals("HISTOGRAM", momSeries.style)
+        assertTrue(momSeries.points.any { it.color != null })
+    }
+
+    @Test
+    fun `vertical-line-only lower pane and boolean points markers serialize cleanly`() {
+        val barTimes = listOf(1_700_000_000L, 1_700_086_400L)
+        val customLower = ComputedCustomThinkScriptOutput(
+            studyId = "vert_lower",
+            studyName = "Vertical Lower",
+            result = ThinkScriptEvalResult(
+                placement = ThinkScriptPlacement.LOWER,
+                hideOnDaily = false,
+                inputs = emptyList(),
+                plots = listOf(
+                    ThinkScriptPlotOutput(
+                        name = "sig",
+                        values = listOf(0.0, 1.0),
+                        colorHex = "#22C55E",
+                        lineWidth = 1,
+                        style = ThinkScriptPlotStyle.POINTS,
+                        paintingStrategy = ThinkScriptPaintingStrategy.BOOLEAN_POINTS
+                    )
+                ),
+                clouds = emptyList(),
+                labels = emptyList(),
+                diagnostics = emptyList(),
+                opsExecuted = 5,
+                truncatedByBudget = false,
+                verticalLines = listOf(
+                    ThinkScriptVerticalLineOutput(
+                        barIndex = 0,
+                        text = "Open",
+                        colorHex = "#38BDF8",
+                        strokeStyle = ThinkScriptCurveStyle.FIRM
+                    )
+                )
+            )
+        )
+
+        val res = ChartBridgePayloadBuilder.buildSerializedStudiesWithMeta(
+            computedStudies = emptyList(),
+            customStudies = listOf(customLower),
+            barTimestamps = barTimes,
+            indicators = ChartIndicatorBundle(),
+            rsiMode = RsiPaneMode.OFF,
+            accentColor = "#58A6FF",
+            timeframe = ChartTimeframe.D1,
+            minEpochSeconds = null
+        )
+
+        assertFalse(res.json.contains("NaN"))
+        assertFalse(res.json.contains(":null"))
+        val decoded = ChartBridgeJson.decodeFromString(ChartStudiesBridgePayload.serializer(), res.json)
+        assertEquals(1, decoded.lowerPanes.size)
+        assertEquals(1, decoded.lowerPanes.single().markers.size)
+        assertEquals(1, decoded.lowerPanes.single().verticalLines.size)
     }
 
     private fun buildOversizedCustomStudies(barCount: Int): List<ComputedCustomThinkScriptOutput> =

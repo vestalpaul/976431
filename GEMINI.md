@@ -7,10 +7,10 @@ Never guess Streamer field indices or Schwab enum strings; verify against `@SCHW
 * Safety & Security: Enforced via `.agents/rules/brain.md` (`constraints.md`) — Shadow Mode default, `BiometricPrompt`/Soft-Gate dialogs, Keystore/Tink-only vault, and OAuth coordination.
 * Fast Local Build Wrapper: Prefer `.\scripts\gradlew-fast.ps1` over raw `.\gradlew.bat` for all Gradle invocations so KSP, DEX, and R8 execute in `C:\BuildCache` off Google Drive.
 * Audit-Before-APK Release Pipeline: Follow the strict sequence in `.agents/brain/testOracle.md`:
-  1. Run `:app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug` via `.\scripts\gradlew-fast.ps1` and resolve all compiler, test, and lint errors.
-  2. Run the read-only `schwab-safety-auditor` Gate 1 audit on the unbumped working tree and remediate any findings **before** bumping versions or assembling APKs.
-  3. Only after Gate 1 `PASS` and explicit `"yes"` confirmation in chat (per `.agents/rules/brain.md`), run `.\scripts\gradlew-fast.ps1 bumpVersion` once (default `minor`; `-Pbump=patch` for hotfixes) in a separate invocation.
-  4. Assemble `:app:assembleDebug :app:assembleRelease` via `.\scripts\gradlew-fast.ps1` (which automatically fails if R8 emits `missing_rules.txt`), then verify on-device via `.\scripts\smoke-test.ps1`. Never bump `version.properties` during intermediate compile-fix loops.
+  1. **Gate A:** Run `:app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug` via `.\scripts\gradlew-fast.ps1` and resolve all compiler, test, and lint errors.
+  2. **Gate B:** Run the read-only `schwab-safety-auditor` Gate B audit on the unbumped working tree and remediate any findings **before** bumping versions or assembling APKs.
+  3. **Gate C:** Only after Gate B `PASS` and explicit `"yes"` confirmation in chat (per `.agents/rules/brain.md`), run `.\scripts\gradlew-fast.ps1 bumpVersion` once (default `minor`; `-Pbump=patch` for hotfixes) in a separate invocation.
+  4. **Gate D:** Assemble `:app:assembleDebug :app:assembleRelease` via `.\scripts\gradlew-fast.ps1` (which automatically fails if R8 emits `missing_rules.txt`), then verify on-device via `.\scripts\smoke-test.ps1`. Never bump `version.properties` during intermediate compile-fix loops.
 
 ## Subagent Orchestration Guardrails
 - **Allowed Subagents:** Permit read-only research/audit subagents (`schwab-safety-auditor`) and up to 2 parallel coding subagents strictly on disjoint, non-overlapping file sets.

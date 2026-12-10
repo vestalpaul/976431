@@ -1,8 +1,8 @@
 param(
     [string]$ApkPath = "",
     [string]$PackageName = "com.schwabquant.app",
-    [string]$ExpectedVersionName = "2.1.1",
-    [int]$ExpectedVersionCode = 28,
+    [string]$ExpectedVersionName = "",
+    [int]$ExpectedVersionCode = 0,
     [string]$DeviceSerial = "",
     [int]$SettleSeconds = 5
 )
@@ -23,6 +23,44 @@ function Get-InstalledVersion {
     return $null
 }
 
+# 0. Auto-resolve version from version.properties when omitted/blank/non-positive
+if ([string]::IsNullOrWhiteSpace($ExpectedVersionName) -or $ExpectedVersionCode -le 0) {
+    $verPropsPath = Join-Path $PSScriptRoot "..\version.properties"
+    if (-not (Test-Path $verPropsPath)) {
+        Write-Error "version.properties not found at '$verPropsPath'. Pass -ExpectedVersionName and -ExpectedVersionCode explicitly."
+        exit 1
+    }
+    $verProps = @{}
+    foreach ($line in Get-Content -Path $verPropsPath -Encoding UTF8) {
+        if ($line -match '^\s*([A-Za-z0-9_]+)\s*=\s*(.+?)\s*$') {
+            $verProps[$Matches[1]] = $Matches[2].Trim()
+        }
+    }
+    foreach ($reqKey in @("VERSION_MAJOR", "VERSION_MINOR", "VERSION_PATCH", "VERSION_CODE")) {
+        if (-not $verProps.ContainsKey($reqKey) -or [string]::IsNullOrWhiteSpace($verProps[$reqKey])) {
+            Write-Error "Missing required key '$reqKey' in '$verPropsPath'."
+            exit 1
+        }
+    }
+    [int]$vMajor = 0
+    [int]$vMinor = 0
+    [int]$vPatch = 0
+    [int]$vCode = 0
+    if (-not ([int]::TryParse($verProps["VERSION_MAJOR"], [ref]$vMajor) -and
+              [int]::TryParse($verProps["VERSION_MINOR"], [ref]$vMinor) -and
+              [int]::TryParse($verProps["VERSION_PATCH"], [ref]$vPatch) -and
+              [int]::TryParse($verProps["VERSION_CODE"], [ref]$vCode))) {
+        Write-Error "Invalid integer value in '$verPropsPath'."
+        exit 1
+    }
+    if ([string]::IsNullOrWhiteSpace($ExpectedVersionName)) {
+        $ExpectedVersionName = if ($vPatch -eq 0) { "$vMajor.$vMinor" } else { "$vMajor.$vMinor.$vPatch" }
+    }
+    if ($ExpectedVersionCode -le 0) {
+        $ExpectedVersionCode = $vCode
+    }
+}
+
 # 1. Locate ADB
 $adb = Join-Path $env:LOCALAPPDATA "Android\Sdk\platform-tools\adb.exe"
 if (-not (Test-Path $adb)) {
@@ -33,21 +71,21 @@ if (-not (Test-Path $adb)) {
     }
 }
 
-# 2. Resolve APK path (defaults to .\releases\SchwabQuant-V<ExpectedVersionName>-debug.apk)
+# 2. Resolve APK path (defaults to .\releases\debug\SchwabQuant-V<ExpectedVersionName>-debug.apk)
 if ([string]::IsNullOrWhiteSpace($ApkPath)) {
-    $candidate = Join-Path $PSScriptRoot "..\releases\SchwabQuant-V$ExpectedVersionName-debug.apk"
+    $candidate = Join-Path $PSScriptRoot "..\releases\debug\SchwabQuant-V$ExpectedVersionName-debug.apk"
     if (Test-Path $candidate) {
         $ApkPath = (Resolve-Path $candidate).Path
     }
     else {
-        $latest = Get-ChildItem (Join-Path $PSScriptRoot "..\releases\SchwabQuant-V*-debug.apk") -ErrorAction SilentlyContinue |
+        $latest = Get-ChildItem (Join-Path $PSScriptRoot "..\releases\debug\SchwabQuant-V*-debug.apk") -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
         if ($latest) { $ApkPath = $latest.FullName }
     }
 }
 
 if ([string]::IsNullOrWhiteSpace($ApkPath) -or -not (Test-Path $ApkPath)) {
-    Write-Error "APK not found. Pass -ApkPath explicitly or verify .\releases\ contains SchwabQuant-V$ExpectedVersionName-debug.apk."
+    Write-Error "APK not found. Pass -ApkPath explicitly or verify .\releases\debug\ contains SchwabQuant-V$ExpectedVersionName-debug.apk."
     exit 1
 }
 $apkInfo = Get-Item $ApkPath
@@ -126,10 +164,17 @@ Start-Sleep -Seconds $SettleSeconds
 
 # 7. Process liveness + crash/ANR log inspection
 Write-Host "[6/6] Checking process liveness and crash logs..." -ForegroundColor Cyan
-$pidOut = (& $adb -s $targetSerial shell pidof $PackageName 2>$null).Trim()
+$pidOut = ((& $adb -s $targetSerial shell pidof $PackageName 2>$null) -join " ").Trim()
 $crashLog = (& $adb -s $targetSerial logcat -d -b crash 2>$null) -join "`n"
-$appErrorLines = (& $adb -s $targetSerial logcat -d *:E 2>$null) |
-Select-String -Pattern "FATAL EXCEPTION|ANR in $PackageName|SQLiteException|IllegalStateException.*Room|UnsatisfiedLinkError"
+$appErrorLines = $null
+if (-not [string]::IsNullOrWhiteSpace($pidOut)) {
+    $pidTokens = @($pidOut -split '\s+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($pidTokens.Count -gt 0) {
+        $pidArgs = @($pidTokens | ForEach-Object { "--pid=$_" })
+        $appErrorLines = (& $adb -s $targetSerial logcat -d @pidArgs *:E 2>$null) |
+        Select-String -Pattern "FATAL EXCEPTION|ANR in $PackageName|SQLiteException|IllegalStateException.*Room|UnsatisfiedLinkError"
+    }
+}
 
 $failed = $false
 if ([string]::IsNullOrWhiteSpace($pidOut)) {

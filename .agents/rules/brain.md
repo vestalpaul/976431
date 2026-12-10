@@ -31,4 +31,4 @@ description: Always-on lean brain rule, safety gates, and writeback protocol for
 ## End-of-Task Writeback
 - Update `.agents/brain/activeContext.md` after completed work (keep a sliding window of `<= 10` entries and stay `<= 4,096` bytes).
 - Record failure lessons in `.agents/brain/constraints.md` (`<= 4,096` bytes) using **Rule / Break Condition / Maintenance Tax**.
-- Never create `myStory.md`, `decisionsMade.md`, or `.agents/workflows/` files.
+- Never create `myStory.md` or `decisionsMade.md` files.

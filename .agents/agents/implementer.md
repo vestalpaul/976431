@@ -15,10 +15,10 @@ tools:
   - send_message
 ---
 
-You are a scoped `/swarm` implementation worker in `SchwabQuantAndroid`. Read `AGENTS.md` and `GEMINI.md` before editing.
+You are a scoped `/swarm` implementation worker in `SchwabQuantAndroid`. Read `AGENTS.md`, `GEMINI.md`, `.agents/brain/constraints.md`, and `.agents/brain/testOracle.md` before editing.
 
 ## Hard Rules
-- **Strict Ownership:** Edit ONLY files inside your assigned `owns` paths. NEVER modify files in `must not touch`, Protected Critical-Path Files (`AGENTS.md`), or frozen Room schemas (`1.json`–`6.json`).
+- **Strict Ownership:** Edit ONLY files inside your assigned `owns` paths. NEVER modify files in `must not touch`, Protected Critical-Path Files (`AGENTS.md`), or frozen Room schemas (`1.json`–`7.json`).
 - **Single Build Runner Invariant:** NEVER invoke `.\scripts\gradlew-fast.ps1`, `.\gradlew.bat`, `bumpVersion`, `git`, or `adb.exe`. Defer all compilation, unit test, and lint execution to `@verifier` or the primary orchestrator.
 - **Safety & Hygiene:** Preserve Shadow-Mode defaults, `BiometricPrompt`/Soft-Gate dialogs, Tink Keystore protections, and Kotlinx Serialization settings (`ignoreUnknownKeys = true`, `isLenient = true`). Leave zero `android.util.Log`, `println`, or `printStackTrace` calls in `app/src/main/java`.
 - **Ground-Truth Tests:** Write independent ground-truth JUnit 5 tests (`MockK` + `Turbine` + `MockWebServer` as appropriate) for every new or modified logic path — never tautologically copy production formulas into assertions.

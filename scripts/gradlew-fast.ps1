@@ -73,7 +73,7 @@ if ($gradleExit -eq 0) {
     $mirrorSchemasRoot = Join-Path $workMirror "app\schemas"
     $repoSchemasRoot = Join-Path $repoRoot "app\schemas"
     if (Test-Path $mirrorSchemasRoot) {
-        $legacyFrozen = @("1.json", "2.json", "3.json", "4.json", "5.json")
+        $legacyFrozen = @("1.json", "2.json", "3.json", "4.json", "5.json", "6.json", "7.json")
         Get-ChildItem -Path $mirrorSchemasRoot -Recurse -Filter "*.json" | ForEach-Object {
             if ($legacyFrozen -contains $_.Name) { return }
             $relPath = $_.FullName.Substring($mirrorSchemasRoot.Length).TrimStart('\')

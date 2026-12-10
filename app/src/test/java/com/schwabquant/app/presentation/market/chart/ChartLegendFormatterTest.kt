@@ -1,6 +1,7 @@
 package com.schwabquant.app.presentation.market.chart
 
 import com.schwabquant.app.core.quant.studies.StudyPoint
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptSanitizer
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -286,5 +287,50 @@ class ChartLegendFormatterTest {
             assertFalse(snapshot.items.any { it.label.contains("Squeeze Dots", ignoreCase = true) })
             assertFalse(snapshot.items.any { it.formattedValue == "0.00" })
         }
+    }
+
+    @Test
+    fun `reflects dynamic AssignValueColor per-bar color in legend items`() {
+        val redHex = ThinkScriptSanitizer.argbToHex(ThinkScriptSanitizer.hexToArgb("#EF4444"))
+        val greenHex = ThinkScriptSanitizer.argbToHex(ThinkScriptSanitizer.hexToArgb("#22C55E"))
+
+        val squeezeOnSnapshot = ChartLegendFormatter.buildLegend(
+            ChartLegendInput(
+                isHovering = false,
+                timestampLabel = "2026-12-03 15:59",
+                open = 100.0,
+                high = 101.0,
+                low = 99.0,
+                close = 100.5,
+                volume = 1_000L,
+                showEma9 = false,
+                ema9 = null,
+                showEma21 = false,
+                ema21 = null,
+                showSma50 = false,
+                sma50 = null,
+                showSma200 = false,
+                sma200 = null,
+                showRma = false,
+                rmaFast = null,
+                rmaSlow = null,
+                showVwap = false,
+                isIntradayTimeframe = true,
+                vwap = null,
+                showRsi = false,
+                rsi14 = null,
+                showAvwap = false,
+                avwapLevels = emptyList(),
+                showLevels = false,
+                wrongIfPrice = null,
+                positionAvgCost = null,
+                studyItems = listOf(
+                    ChartLegendItem("custom_sqz_minPlot", "minPlot", "12.00", redHex),
+                    ChartLegendItem("custom_sqz_five_minPlot", "five_minPlot", "11.00", greenHex)
+                )
+            )
+        )
+        assertEquals("#EF4444", squeezeOnSnapshot.items.first { it.key == "custom_sqz_minPlot" }.colorHex)
+        assertEquals("#22C55E", squeezeOnSnapshot.items.first { it.key == "custom_sqz_five_minPlot" }.colorHex)
     }
 }

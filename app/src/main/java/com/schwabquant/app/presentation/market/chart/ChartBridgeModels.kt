@@ -14,9 +14,13 @@ import com.schwabquant.app.core.quant.studies.StudyPane
 import com.schwabquant.app.core.quant.studies.StudySeriesOutput
 import com.schwabquant.app.core.quant.studies.StudyType
 import com.schwabquant.app.core.quant.studies.ToSStudyCatalog
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptCurveStyle
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptEvalResult
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptLimits
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptOrderSide
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptPaintingStrategy
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptPlacement
+import com.schwabquant.app.core.quant.thinkscript.ThinkScriptPlotOutput
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptPlotStyle
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptSanitizer
 import com.schwabquant.app.presentation.theme.AppThemeType
@@ -168,7 +172,32 @@ data class JsStudySeries(
     val color: String,
     val lineWidth: Int = 2,
     val style: String = StudyLineStyle.SOLID.name,
-    val points: List<JsStudyPoint>
+    val points: List<JsStudyPoint>,
+    val paintingStrategy: String? = null
+)
+
+@Serializable
+data class JsChartMarker(
+    val time: Long,
+    val position: String, // "aboveBar" | "belowBar" | "inBar"
+    val shape: String,    // "arrowUp" | "arrowDown" | "circle" | "square"
+    val color: String,
+    val text: String? = null,
+    val size: Int = 1
+)
+
+@Serializable
+data class JsVerticalLine(
+    val time: Long,
+    val color: String,
+    val label: String? = null,
+    val dashed: Boolean = true
+)
+
+@Serializable
+data class JsBarColorOverride(
+    val time: Long,
+    val color: String
 )
 
 @Serializable
@@ -215,7 +244,10 @@ data class LowerSubgraphPanePayload(
     val title: String,
     val yAxisFormat: String = "price",
     val series: List<JsStudySeries>,
-    val guideLines: List<JsGuideLine> = emptyList()
+    val guideLines: List<JsGuideLine> = emptyList(),
+    val clouds: List<JsStudyCloud> = emptyList(),
+    val markers: List<JsChartMarker> = emptyList(),
+    val verticalLines: List<JsVerticalLine> = emptyList()
 )
 
 @Serializable
@@ -231,7 +263,11 @@ data class ChartStudiesBridgePayload(
     val upperPriceLines: List<JsPriceLine> = emptyList(),
     val volumeProfile: JsVolumeProfile? = null,
     val lowerPanes: List<LowerSubgraphPanePayload> = emptyList(),
-    val customLabels: List<JsCustomLabel> = emptyList()
+    val customLabels: List<JsCustomLabel> = emptyList(),
+    val upperMarkers: List<JsChartMarker> = emptyList(),
+    val upperVerticalLines: List<JsVerticalLine> = emptyList(),
+    val barColorOverrides: List<JsBarColorOverride> = emptyList(),
+    val backgroundColor: String? = null
 )
 
 data class ComputedCustomThinkScriptOutput(
@@ -281,6 +317,10 @@ object ChartStudiesBridgeMapper {
         var volumeProfile: JsVolumeProfile? = null
         val lowerPanes = mutableListOf<LowerSubgraphPanePayload>()
         val customLabels = mutableListOf<JsCustomLabel>()
+        val upperMarkers = mutableListOf<JsChartMarker>()
+        val upperVerticalLines = mutableListOf<JsVerticalLine>()
+        val barColorOverrides = mutableListOf<JsBarColorOverride>()
+        var customBgColor: String? = null
         val skippedLowerNames = mutableListOf<String>()
 
         for (study in computedStudies) {
@@ -328,18 +368,27 @@ object ChartStudiesBridgeMapper {
                 }
                 if (volumeProfile == null && study.volumeProfile != null && study.volumeProfile.bins.isNotEmpty()) {
                     val vp = study.volumeProfile
-                    volumeProfile = JsVolumeProfile(
-                        bins = vp.bins.map { b ->
-                            JsVolumeProfileBin(
-                                lowPrice = roundBridgeDouble(b.lowPrice),
-                                highPrice = roundBridgeDouble(b.highPrice),
-                                volume = roundBridgeDouble(b.volume)
+                    if (vp.vpocPrice.isFinite() && vp.vahPrice.isFinite() && vp.valPrice.isFinite()) {
+                        val validBins = vp.bins.mapNotNull { b ->
+                            if (b.lowPrice.isFinite() && b.highPrice.isFinite() && b.volume.isFinite()) {
+                                JsVolumeProfileBin(
+                                    lowPrice = roundBridgeDouble(b.lowPrice),
+                                    highPrice = roundBridgeDouble(b.highPrice),
+                                    volume = roundBridgeDouble(b.volume)
+                                )
+                            } else {
+                                null
+                            }
+                        }
+                        if (validBins.isNotEmpty()) {
+                            volumeProfile = JsVolumeProfile(
+                                bins = validBins,
+                                vpocPrice = roundBridgeDouble(vp.vpocPrice),
+                                vahPrice = roundBridgeDouble(vp.vahPrice),
+                                valPrice = roundBridgeDouble(vp.valPrice)
                             )
-                        },
-                        vpocPrice = roundBridgeDouble(vp.vpocPrice),
-                        vahPrice = roundBridgeDouble(vp.vahPrice),
-                        valPrice = roundBridgeDouble(vp.valPrice)
-                    )
+                        }
+                    }
                 }
             } else if (lowerPanes.size < MAX_LOWER_PANES) {
                 val paneSeries = study.series.mapNotNull { s ->
@@ -372,7 +421,15 @@ object ChartStudiesBridgeMapper {
         for (custom in customStudies) {
             val eval = custom.result
             if (eval.hasErrors || eval.abortedByCancellation) continue
-            if (eval.hideOnDaily && barTimestamps.isNotEmpty() && eval.plots.isEmpty() && eval.clouds.isEmpty() && eval.labels.isEmpty()) {
+            if ((eval.hideOnDaily || eval.hideOnIntraday) &&
+                barTimestamps.isNotEmpty() &&
+                eval.plots.isEmpty() &&
+                eval.clouds.isEmpty() &&
+                eval.labels.isEmpty() &&
+                eval.bubbles.isEmpty() &&
+                eval.verticalLines.isEmpty() &&
+                eval.orderMarkers.isEmpty()
+            ) {
                 continue
             }
 
@@ -391,82 +448,80 @@ object ChartStudiesBridgeMapper {
 
             if (barTimestamps.isEmpty()) continue
 
+            if (customBgColor == null && eval.backgroundColorHex != null) {
+                customBgColor = ThinkScriptSanitizer.sanitizeHexColor(eval.backgroundColorHex)
+            }
+            eval.barPriceColorsArgb?.let { argbs ->
+                val count = minOf(barTimestamps.size, argbs.size)
+                for (i in 0 until count) {
+                    val t = barTimestamps[i]
+                    if (minEpochSeconds != null && t < minEpochSeconds) continue
+                    val argb = argbs[i]
+                    if (argb != 0) {
+                        barColorOverrides += JsBarColorOverride(time = t, color = ThinkScriptSanitizer.argbToHex(argb))
+                    }
+                }
+            }
+
+            val customClouds = mapCustomClouds(custom.studyId, eval.clouds, barTimestamps, minEpochSeconds)
+            val customMarkers = mapCustomOverlaysToMarkers(eval, barTimestamps, minEpochSeconds)
+            val customVerticals = mapCustomVerticalLines(eval, barTimestamps, minEpochSeconds)
+
             if (eval.placement == ThinkScriptPlacement.UPPER) {
                 eval.plots.forEachIndexed { plotIdx, plot ->
                     if (plot.isHidden) return@forEachIndexed
-                    val js = customPlotToJsSeries(
-                        studyId = custom.studyId,
-                        plotIndex = plotIdx,
-                        plotName = plot.name,
-                        values = plot.values,
-                        colorHex = plot.colorHex,
-                        lineWidth = plot.lineWidth,
-                        style = plot.style,
-                        barTimestamps = barTimestamps,
-                        minEpochSeconds = minEpochSeconds
-                    )
-                    if (js.points.isNotEmpty()) {
-                        upperSeries += js
-                    }
-                }
-                eval.clouds.forEachIndexed { cloudIdx, cloud ->
-                    val count = minOf(barTimestamps.size, cloud.series1.size, cloud.series2.size)
-                    val pts = ArrayList<JsStudyCloudPoint>(count)
-                    for (i in 0 until count) {
-                        val t = barTimestamps[i]
-                        if (minEpochSeconds != null && t < minEpochSeconds) continue
-                        val u = cloud.series1[i]
-                        val l = cloud.series2[i]
-                        if (u != null && l != null && u.isFinite() && l.isFinite()) {
-                            val ru = roundBridgeDouble(u)
-                            val rl = roundBridgeDouble(l)
-                            if (ru.isFinite() && rl.isFinite()) {
-                                pts += JsStudyCloudPoint(time = t, upper = ru, lower = rl)
-                            }
+                    if (isArrowMarkerStrategy(plot.paintingStrategy)) {
+                        upperMarkers += booleanPlotToMarkers(plot, plotIdx, barTimestamps, minEpochSeconds)
+                    } else {
+                        val js = customPlotToJsSeries(
+                            studyId = custom.studyId,
+                            plotIndex = plotIdx,
+                            plot = plot,
+                            barTimestamps = barTimestamps,
+                            minEpochSeconds = minEpochSeconds
+                        )
+                        if (js.points.isNotEmpty()) {
+                            upperSeries += js
                         }
                     }
-                    if (pts.size >= 2) {
-                        upperClouds += JsStudyCloud(
-                            id = "custom_${custom.studyId}_cloud_$cloudIdx",
-                            bullishFillColor = hexToRgba(
-                                ThinkScriptSanitizer.sanitizeHexColor(cloud.positiveColorHex, "#22C55E"),
-                                0.16
-                            ),
-                            bearishFillColor = hexToRgba(
-                                ThinkScriptSanitizer.sanitizeHexColor(cloud.negativeColorHex, "#EF4444"),
-                                0.16
-                            ),
-                            points = pts
-                        )
-                    }
                 }
+                upperClouds += customClouds
+                upperMarkers += customMarkers
+                upperVerticalLines += customVerticals
             } else {
+                val paneMarkers = mutableListOf<JsChartMarker>()
                 val paneSeries = eval.plots.mapIndexedNotNull { plotIdx, plot ->
                     if (plot.isHidden) return@mapIndexedNotNull null
-                    customPlotToJsSeries(
-                        studyId = custom.studyId,
-                        plotIndex = plotIdx,
-                        plotName = plot.name,
-                        values = plot.values,
-                        colorHex = plot.colorHex,
-                        lineWidth = plot.lineWidth,
-                        style = plot.style,
-                        barTimestamps = barTimestamps,
-                        minEpochSeconds = minEpochSeconds
-                    ).takeIf { it.points.isNotEmpty() }
+                    if (isArrowMarkerStrategy(plot.paintingStrategy)) {
+                        paneMarkers += booleanPlotToMarkers(plot, plotIdx, barTimestamps, minEpochSeconds)
+                        null
+                    } else {
+                        customPlotToJsSeries(
+                            studyId = custom.studyId,
+                            plotIndex = plotIdx,
+                            plot = plot,
+                            barTimestamps = barTimestamps,
+                            minEpochSeconds = minEpochSeconds
+                        ).takeIf { it.points.isNotEmpty() }
+                    }
                 }
-                if (paneSeries.isNotEmpty()) {
+                paneMarkers += customMarkers
+                if (paneSeries.isNotEmpty() || paneMarkers.isNotEmpty() || customClouds.isNotEmpty() || customVerticals.isNotEmpty()) {
                     if (lowerPanes.size < MAX_LOWER_PANES) {
                         val safeTitle = ThinkScriptSanitizer.sanitizeDisplayText(
                             custom.studyName,
                             ThinkScriptLimits.MAX_SCRIPT_NAME_CHARS
                         ).ifBlank { "Custom Script" }
+                        val yFmt = if (isDiscreteIntegerSeries(paneSeries)) "integer" else "price"
                         lowerPanes += LowerSubgraphPanePayload(
                             paneId = "custom_${custom.studyId}",
                             title = safeTitle,
-                            yAxisFormat = "price",
+                            yAxisFormat = yFmt,
                             series = paneSeries,
-                            guideLines = emptyList()
+                            guideLines = emptyList(),
+                            clouds = customClouds,
+                            markers = paneMarkers.sortedBy { it.time },
+                            verticalLines = customVerticals
                         )
                     } else {
                         skippedLowerNames += ThinkScriptSanitizer.sanitizeDisplayText(
@@ -526,55 +581,260 @@ object ChartStudiesBridgeMapper {
                 upperPriceLines = upperPriceLines,
                 volumeProfile = volumeProfile,
                 lowerPanes = lowerPanes.take(MAX_LOWER_PANES),
-                customLabels = customLabels
+                customLabels = customLabels,
+                upperMarkers = upperMarkers.sortedBy { it.time },
+                upperVerticalLines = upperVerticalLines.sortedBy { it.time },
+                barColorOverrides = barColorOverrides,
+                backgroundColor = customBgColor
             ),
             skippedLowerCustomStudyNames = skippedLowerNames
         )
     }
 
+    private fun isArrowMarkerStrategy(ps: ThinkScriptPaintingStrategy): Boolean =
+        ps == ThinkScriptPaintingStrategy.BOOLEAN_ARROW_UP ||
+            ps == ThinkScriptPaintingStrategy.BOOLEAN_ARROW_DOWN ||
+            ps == ThinkScriptPaintingStrategy.BOOLEAN_WEDGE_UP ||
+            ps == ThinkScriptPaintingStrategy.BOOLEAN_WEDGE_DOWN ||
+            ps == ThinkScriptPaintingStrategy.ARROW_UP ||
+            ps == ThinkScriptPaintingStrategy.ARROW_DOWN ||
+            ps == ThinkScriptPaintingStrategy.BOOLEAN_POINTS ||
+            ps == ThinkScriptPaintingStrategy.VALUES_ABOVE ||
+            ps == ThinkScriptPaintingStrategy.VALUES_BELOW
+
+    private fun booleanPlotToMarkers(
+        plot: ThinkScriptPlotOutput,
+        plotIndex: Int,
+        barTimestamps: List<Long>,
+        minEpochSeconds: Long?
+    ): List<JsChartMarker> {
+        val ps = plot.paintingStrategy
+        val isValuesLabel = ps == ThinkScriptPaintingStrategy.VALUES_ABOVE ||
+            ps == ThinkScriptPaintingStrategy.VALUES_BELOW
+        val isBooleanPoints = ps == ThinkScriptPaintingStrategy.BOOLEAN_POINTS
+        val isUp = ps == ThinkScriptPaintingStrategy.BOOLEAN_ARROW_UP ||
+            ps == ThinkScriptPaintingStrategy.BOOLEAN_WEDGE_UP ||
+            ps == ThinkScriptPaintingStrategy.ARROW_UP
+        val position = when (ps) {
+            ThinkScriptPaintingStrategy.BOOLEAN_POINTS -> "inBar"
+            ThinkScriptPaintingStrategy.VALUES_ABOVE -> "aboveBar"
+            ThinkScriptPaintingStrategy.VALUES_BELOW -> "belowBar"
+            else -> if (isUp) "belowBar" else "aboveBar"
+        }
+        val shape = when {
+            isBooleanPoints || isValuesLabel -> "circle"
+            isUp -> "arrowUp"
+            else -> "arrowDown"
+        }
+        val cleanColor = ThinkScriptSanitizer.sanitizeHexColor(
+            plot.colorHex,
+            ThinkScriptSanitizer.DEFAULT_PLOT_PALETTE[plotIndex % ThinkScriptSanitizer.DEFAULT_PLOT_PALETTE.size]
+        )
+        val raw = plot.rawValues
+        val count = minOf(barTimestamps.size, if (raw.isNotEmpty()) raw.size else plot.values.size)
+        val out = ArrayList<JsChartMarker>()
+        for (i in 0 until count) {
+            val t = barTimestamps[i]
+            if (minEpochSeconds != null && t < minEpochSeconds) continue
+            val v = if (raw.isNotEmpty()) raw[i] else (plot.values[i] ?: Double.NaN)
+            if (!v.isFinite()) continue
+            if (!isValuesLabel && v == 0.0) continue
+            val argb = plot.barColorsArgb?.getOrNull(i) ?: 0
+            val ptColor = if (argb != 0) ThinkScriptSanitizer.argbToHex(argb) else cleanColor
+            val markerText = if (isValuesLabel) {
+                formatMarkerNumericValue(roundBridgeDouble(v))
+            } else {
+                null
+            }
+            out += JsChartMarker(
+                time = t,
+                position = position,
+                shape = shape,
+                color = ptColor,
+                text = markerText,
+                size = if (isValuesLabel) 0 else 1
+            )
+        }
+        return out
+    }
+
+    private fun formatMarkerNumericValue(value: Double): String {
+        if (!value.isFinite()) return ""
+        val asLong = value.toLong()
+        return if (abs(value) < 1e12 && value == asLong.toDouble()) {
+            asLong.toString()
+        } else {
+            String.format(java.util.Locale.US, "%.2f", value)
+        }
+    }
+
+    private fun mapCustomClouds(
+        studyId: String,
+        clouds: List<com.schwabquant.app.core.quant.thinkscript.ThinkScriptCloudOutput>,
+        barTimestamps: List<Long>,
+        minEpochSeconds: Long?
+    ): List<JsStudyCloud> {
+        val out = mutableListOf<JsStudyCloud>()
+        clouds.forEachIndexed { cloudIdx, cloud ->
+            val count = minOf(barTimestamps.size, cloud.series1.size, cloud.series2.size)
+            val pts = ArrayList<JsStudyCloudPoint>(count)
+            for (i in 0 until count) {
+                val t = barTimestamps[i]
+                if (minEpochSeconds != null && t < minEpochSeconds) continue
+                val u = cloud.series1[i]
+                val l = cloud.series2[i]
+                if (u != null && l != null && u.isFinite() && l.isFinite()) {
+                    val ru = roundBridgeDouble(u)
+                    val rl = roundBridgeDouble(l)
+                    if (ru.isFinite() && rl.isFinite()) {
+                        pts += JsStudyCloudPoint(time = t, upper = ru, lower = rl)
+                    }
+                }
+            }
+            if (pts.size >= 2) {
+                out += JsStudyCloud(
+                    id = "custom_${studyId}_cloud_$cloudIdx",
+                    bullishFillColor = hexToRgba(
+                        ThinkScriptSanitizer.sanitizeHexColor(cloud.positiveColorHex, "#22C55E"),
+                        0.16
+                    ),
+                    bearishFillColor = hexToRgba(
+                        ThinkScriptSanitizer.sanitizeHexColor(cloud.negativeColorHex, "#EF4444"),
+                        0.16
+                    ),
+                    points = pts
+                )
+            }
+        }
+        return out
+    }
+
+    private fun mapCustomOverlaysToMarkers(
+        eval: ThinkScriptEvalResult,
+        barTimestamps: List<Long>,
+        minEpochSeconds: Long?
+    ): List<JsChartMarker> {
+        val out = mutableListOf<JsChartMarker>()
+        for (b in eval.bubbles) {
+            val t = barTimestamps.getOrNull(b.barIndex) ?: continue
+            if (minEpochSeconds != null && t < minEpochSeconds) continue
+            out += JsChartMarker(
+                time = t,
+                position = if (b.isUp) "aboveBar" else "belowBar",
+                shape = "circle",
+                color = ThinkScriptSanitizer.sanitizeHexColor(b.colorHex),
+                text = b.text.takeIf { it.isNotBlank() },
+                size = 1
+            )
+        }
+        for (om in eval.orderMarkers) {
+            val t = barTimestamps.getOrNull(om.barIndex) ?: continue
+            if (minEpochSeconds != null && t < minEpochSeconds) continue
+            val isBuy = om.side == ThinkScriptOrderSide.BUY_AUTO ||
+                om.side == ThinkScriptOrderSide.BUY_TO_OPEN ||
+                om.side == ThinkScriptOrderSide.BUY_TO_CLOSE
+            out += JsChartMarker(
+                time = t,
+                position = if (isBuy) "belowBar" else "aboveBar",
+                shape = if (isBuy) "arrowUp" else "arrowDown",
+                color = ThinkScriptSanitizer.sanitizeHexColor(om.colorHex),
+                text = om.label.takeIf { it.isNotBlank() },
+                size = 2
+            )
+        }
+        return out
+    }
+
+    private fun mapCustomVerticalLines(
+        eval: ThinkScriptEvalResult,
+        barTimestamps: List<Long>,
+        minEpochSeconds: Long?
+    ): List<JsVerticalLine> {
+        val out = mutableListOf<JsVerticalLine>()
+        for (vl in eval.verticalLines) {
+            val t = barTimestamps.getOrNull(vl.barIndex) ?: continue
+            if (minEpochSeconds != null && t < minEpochSeconds) continue
+            out += JsVerticalLine(
+                time = t,
+                color = ThinkScriptSanitizer.sanitizeHexColor(vl.colorHex, "#9CA3AF"),
+                label = vl.text.takeIf { it.isNotBlank() },
+                dashed = vl.strokeStyle != ThinkScriptCurveStyle.FIRM
+            )
+        }
+        return out
+    }
+
+    private fun isDiscreteIntegerSeries(seriesList: List<JsStudySeries>): Boolean {
+        if (seriesList.isEmpty()) return false
+        var anyPoint = false
+        for (s in seriesList) {
+            for (pt in s.points) {
+                anyPoint = true
+                val v = pt.value
+                if (!v.isFinite() || v < -100.0 || v > 100.0 || kotlin.math.abs(v - kotlin.math.round(v)) > 1e-6) {
+                    return false
+                }
+            }
+        }
+        return anyPoint
+    }
+
     private fun customPlotToJsSeries(
         studyId: String,
         plotIndex: Int,
-        plotName: String,
-        values: List<Double?>,
-        colorHex: String,
-        lineWidth: Int,
-        style: ThinkScriptPlotStyle,
+        plot: ThinkScriptPlotOutput,
         barTimestamps: List<Long>,
         minEpochSeconds: Long?
     ): JsStudySeries {
-        val cleanName = ThinkScriptSanitizer.sanitizePlotName(plotName).ifBlank { "plot_$plotIndex" }
+        val cleanName = ThinkScriptSanitizer.sanitizePlotName(plot.name).ifBlank { "plot_$plotIndex" }
         val cleanColor = ThinkScriptSanitizer.sanitizeHexColor(
-            colorHex,
+            plot.colorHex,
             ThinkScriptSanitizer.DEFAULT_PLOT_PALETTE[plotIndex % ThinkScriptSanitizer.DEFAULT_PLOT_PALETTE.size]
         )
-        val mappedStyle = when (style) {
+        val mappedStyle = when (plot.style) {
             ThinkScriptPlotStyle.LINE -> StudyLineStyle.SOLID.name
             ThinkScriptPlotStyle.DASHED -> StudyLineStyle.DASHED.name
             ThinkScriptPlotStyle.HISTOGRAM -> StudyLineStyle.HISTOGRAM.name
             ThinkScriptPlotStyle.POINTS -> StudyLineStyle.DOTS.name
         }
-        val count = minOf(barTimestamps.size, values.size)
+        val rawArr = plot.rawValues
+        val useRaw = rawArr.isNotEmpty()
+        val valCount = if (useRaw) rawArr.size else plot.values.size
+        val count = minOf(barTimestamps.size, valCount)
+        val barColors = plot.barColorsArgb
         val pts = ArrayList<JsStudyPoint>(count)
         for (i in 0 until count) {
             val t = barTimestamps[i]
             if (minEpochSeconds != null && t < minEpochSeconds) continue
-            val v = values[i]
-            if (v != null && v.isFinite()) {
+            val v = if (useRaw) rawArr[i] else (plot.values[i] ?: Double.NaN)
+            if (v.isFinite()) {
                 val rv = roundBridgeDouble(v)
                 if (rv.isFinite()) {
-                    pts += JsStudyPoint(time = t, value = rv)
+                    val argb = barColors?.getOrNull(i) ?: 0
+                    val ptColor = if (argb != 0) {
+                        val hex = ThinkScriptSanitizer.argbToHex(argb)
+                        if (hex == cleanColor) null else hex
+                    } else {
+                        null
+                    }
+                    pts += JsStudyPoint(time = t, value = rv, color = ptColor)
                 }
             }
+        }
+        val strategyName = if (plot.paintingStrategy != ThinkScriptPaintingStrategy.LINE) {
+            plot.paintingStrategy.name
+        } else {
+            null
         }
         return JsStudySeries(
             id = "custom_${studyId}_${plotIndex}_${cleanName}",
             plotKey = cleanName,
             label = cleanName,
             color = cleanColor,
-            lineWidth = lineWidth.coerceIn(1, 4),
+            lineWidth = plot.lineWidth.coerceIn(1, 5),
             style = mappedStyle,
-            points = pts
+            points = pts,
+            paintingStrategy = strategyName
         )
     }
 
@@ -601,7 +861,7 @@ object ChartStudiesBridgeMapper {
         val clean = hex.trim().removePrefix("#")
         val rgb = when (clean.length) {
             6 -> clean
-            8 -> clean.substring(2)
+            8 -> clean.substring(0, 6)
             else -> return "rgba(56, 189, 248, $alpha)"
         }
         val r = rgb.substring(0, 2).toIntOrNull(16) ?: return "rgba(56, 189, 248, $alpha)"
@@ -687,15 +947,25 @@ object ChartThemeMapper {
     fun buildLiveBarUpdate(
         candle: ChartCandle,
         theme: ChartThemePayload
-    ): JsLiveBarUpdate {
+    ): JsLiveBarUpdate? {
+        if (!candle.open.isFinite() || !candle.high.isFinite() || !candle.low.isFinite() || !candle.close.isFinite()) {
+            return null
+        }
+        val open = roundBridgeDouble(candle.open)
+        val high = roundBridgeDouble(candle.high)
+        val low = roundBridgeDouble(candle.low)
+        val close = roundBridgeDouble(candle.close)
+        if (!open.isFinite() || !high.isFinite() || !low.isFinite() || !close.isFinite()) {
+            return null
+        }
         val color = if (candle.close >= candle.open) theme.upColor + "66" else theme.downColor + "66"
         return JsLiveBarUpdate(
             candle = JsCandleBar(
                 time = candle.epochSeconds,
-                open = roundBridgeDouble(candle.open),
-                high = roundBridgeDouble(candle.high),
-                low = roundBridgeDouble(candle.low),
-                close = roundBridgeDouble(candle.close)
+                open = open,
+                high = high,
+                low = low,
+                close = close
             ),
             volume = JsVolumeBar(
                 time = candle.epochSeconds,
@@ -878,8 +1148,16 @@ object ChartBridgePayloadBuilder {
         payload.copy(
             upperSeries = payload.upperSeries.map { s -> s.copy(points = trimListHead(s.points)) },
             upperClouds = payload.upperClouds.map { c -> c.copy(points = trimListHead(c.points, minKeep = 2)) },
+            upperMarkers = trimListHead(payload.upperMarkers, minKeep = 32),
+            upperVerticalLines = trimListHead(payload.upperVerticalLines, minKeep = 16),
+            barColorOverrides = trimListHead(payload.barColorOverrides, minKeep = 64),
             lowerPanes = payload.lowerPanes.map { pane ->
-                pane.copy(series = pane.series.map { s -> s.copy(points = trimListHead(s.points)) })
+                pane.copy(
+                    series = pane.series.map { s -> s.copy(points = trimListHead(s.points)) },
+                    clouds = pane.clouds.map { c -> c.copy(points = trimListHead(c.points, minKeep = 2)) },
+                    markers = trimListHead(pane.markers, minKeep = 32),
+                    verticalLines = trimListHead(pane.verticalLines, minKeep = 16)
+                )
             }
         )
 

@@ -2,7 +2,7 @@
 
 ## Project
 
-`SchwabQuantAndroid` is a native Android quantitative options and portfolio trading application built with Kotlin 2.x, Jetpack Compose (Material 3), Hilt, Room `v6`, Tink Keystore encryption, OkHttp/Retrofit, and Kotlinx Serialization (`ignoreUnknownKeys = true`, `isLenient = true`), communicating directly with Charles Schwab Trader and Market Data REST/WebSocket APIs (`https://api.schwabapi.com/`, `wss://streamer-api.schwab.com/ws`). Authoritative engineering, safety, environment, and Schwab contract policies live in `GEMINI.md`, `.agents/rules/brain.md`, `.agents/brain/` (`activeContext.md`, `constraints.md`, `runtimeEnv.md`, `testOracle.md`), and `SCHWAB_API_REFERENCE.md`.
+`SchwabQuantAndroid` is a native Android quantitative options and portfolio trading application built with Kotlin 2.x, Jetpack Compose (Material 3), Hilt, Room `v7`, Tink Keystore encryption, OkHttp/Retrofit, and Kotlinx Serialization (`ignoreUnknownKeys = true`, `isLenient = true`), communicating directly with Charles Schwab Trader and Market Data REST/WebSocket APIs (`https://api.schwabapi.com/`, `wss://streamer-api.schwab.com/ws`). Authoritative engineering, safety, environment, and Schwab contract policies live in `GEMINI.md`, `.agents/rules/brain.md`, `.agents/brain/` (`activeContext.md`, `constraints.md`, `runtimeEnv.md`, `testOracle.md`), and `SCHWAB_API_REFERENCE.md`.
 
 ## Commands (run sequentially — NEVER concurrently across parallel workers)
 
@@ -46,7 +46,7 @@ Use `inherit` workspace mode with strict disjoint file partitioning across 2–4
   - `app/src/main/java/com/schwabquant/app/data/repository/MarketDataRepositoryImpl.kt`
 - **Protected Critical-Path Files (Sequential Orchestrator ONLY — NO parallel `/swarm` worker may edit without explicit `@verifier` + `schwab-safety-auditor` sign-off):**
   - `version.properties`, `app/build.gradle.kts`, `app/proguard-rules.pro`
-  - `app/schemas/com.schwabquant.app.data.local.db.SchwabQuantDatabase/1.json` through `6.json` (frozen)
+  - `app/schemas/com.schwabquant.app.data.local.db.SchwabQuantDatabase/1.json` through `7.json` (frozen)
   - `app/src/main/java/com/schwabquant/app/data/local/db/SchwabQuantDatabase.kt`
   - `app/src/main/java/com/schwabquant/app/di/DatabaseModule.kt`
   - `app/src/main/java/com/schwabquant/app/data/repository/OrderRepositoryImpl.kt`
@@ -73,5 +73,5 @@ Use `inherit` workspace mode with strict disjoint file partitioning across 2–4
 - Never run `scripts\gradlew-fast.ps1`, `gradlew.bat`, `bumpVersion`, or `adb.exe` inside parallel `implementer` workers.
 - Never push, commit, deploy, or touch `keystore.properties`, `*.jks`, `*.keystore`, `.env*`, or Schwab credentials.
 - Never weaken Shadow-Mode defaults, `BiometricPrompt`/Soft-Gate order checks, or Tink Keystore protections.
-- Never modify files outside assigned `owns` paths or alter frozen Room schemas (`1.json`–`6.json`).
+- Never modify files outside assigned `owns` paths or alter frozen Room schemas (`1.json`–`7.json`).
 - Never invent metrics, line numbers, Schwab API fields, or test counts — if not directly measured via a command or file read, write `"not measured"`.

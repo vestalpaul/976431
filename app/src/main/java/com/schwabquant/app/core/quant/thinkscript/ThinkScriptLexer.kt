@@ -23,6 +23,20 @@ enum class ThinkScriptTokenType {
     CROSSES,
     ABOVE,
     BELOW,
+    BETWEEN,
+    WITHIN,
+    BAR,
+    BARS,
+    SWITCH,
+    CASE,
+    DEFAULT,
+    FOLD,
+    TO,
+    WITH,
+    WHILE,
+    DO,
+    SCRIPT,
+    REFERENCE,
 
     // Operators
     PLUS,
@@ -46,8 +60,11 @@ enum class ThinkScriptTokenType {
     RPAREN,
     LBRACKET,
     RBRACKET,
+    LBRACE,
+    RBRACE,
     COMMA,
     DOT,
+    COLON,
     SEMICOLON,
 
     EOF
@@ -61,7 +78,9 @@ data class ThinkScriptToken(
     val numberValue: Double = Double.NaN,
     val isIntegerLiteral: Boolean = false,
     val boolValue: Boolean = false
-)
+) {
+    val lower: String = lexeme.lowercase(Locale.ROOT)
+}
 
 data class ThinkScriptLexResult(
     val tokens: List<ThinkScriptToken>,
@@ -83,7 +102,21 @@ object ThinkScriptLexer {
         "not" to ThinkScriptTokenType.NOT,
         "crosses" to ThinkScriptTokenType.CROSSES,
         "above" to ThinkScriptTokenType.ABOVE,
-        "below" to ThinkScriptTokenType.BELOW
+        "below" to ThinkScriptTokenType.BELOW,
+        "between" to ThinkScriptTokenType.BETWEEN,
+        "within" to ThinkScriptTokenType.WITHIN,
+        "bar" to ThinkScriptTokenType.BAR,
+        "bars" to ThinkScriptTokenType.BARS,
+        "switch" to ThinkScriptTokenType.SWITCH,
+        "case" to ThinkScriptTokenType.CASE,
+        "default" to ThinkScriptTokenType.DEFAULT,
+        "fold" to ThinkScriptTokenType.FOLD,
+        "to" to ThinkScriptTokenType.TO,
+        "with" to ThinkScriptTokenType.WITH,
+        "while" to ThinkScriptTokenType.WHILE,
+        "do" to ThinkScriptTokenType.DO,
+        "script" to ThinkScriptTokenType.SCRIPT,
+        "reference" to ThinkScriptTokenType.REFERENCE
     )
 
     fun tokenize(sourceCode: String): ThinkScriptLexResult {
@@ -141,13 +174,13 @@ object ThinkScriptLexer {
         while (i < n) {
             val ch = sourceCode[i]
 
-            // Whitespace
-            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+            // Whitespace (including UTF-8 BOM and NBSP)
+            if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '\uFEFF' || ch == '\u00A0') {
                 advance()
                 continue
             }
 
-            // Line comment (# ...)
+            // Line comment (# ..., ## ..., #hint ...)
             if (ch == '#') {
                 while (i < n && sourceCode[i] != '\n' && sourceCode[i] != '\r') {
                     advance()
@@ -309,6 +342,7 @@ object ThinkScriptLexer {
 
             // Two-character and single-character operators & delimiters
             advance()
+            var customLexeme: String? = null
             val tokType: ThinkScriptTokenType? = when (ch) {
                 '+' -> ThinkScriptTokenType.PLUS
                 '-' -> ThinkScriptTokenType.MINUS
@@ -319,8 +353,11 @@ object ThinkScriptLexer {
                 ')' -> ThinkScriptTokenType.RPAREN
                 '[' -> ThinkScriptTokenType.LBRACKET
                 ']' -> ThinkScriptTokenType.RBRACKET
+                '{' -> ThinkScriptTokenType.LBRACE
+                '}' -> ThinkScriptTokenType.RBRACE
                 ',' -> ThinkScriptTokenType.COMMA
                 '.' -> ThinkScriptTokenType.DOT
+                ':' -> ThinkScriptTokenType.COLON
                 ';' -> ThinkScriptTokenType.SEMICOLON
                 '=' -> if (i < n && sourceCode[i] == '=') {
                     advance()
@@ -337,6 +374,10 @@ object ThinkScriptLexer {
                 '<' -> if (i < n && sourceCode[i] == '=') {
                     advance()
                     ThinkScriptTokenType.LTE
+                } else if (i < n && sourceCode[i] == '>') {
+                    advance()
+                    customLexeme = "<>"
+                    ThinkScriptTokenType.NEQ
                 } else {
                     ThinkScriptTokenType.LT
                 }
@@ -382,7 +423,7 @@ object ThinkScriptLexer {
             }
 
             if (tokType != null) {
-                val lexeme = when (tokType) {
+                val lexeme = customLexeme ?: when (tokType) {
                     ThinkScriptTokenType.EQ -> "=="
                     ThinkScriptTokenType.NEQ -> "!="
                     ThinkScriptTokenType.LTE -> "<="

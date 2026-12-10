@@ -72,6 +72,57 @@ class DemoChartCandleProvider @Inject constructor(
     }
 
     /**
+     * Generates deterministic demo candles aligned to [anchorEndEpochSeconds] with sufficient bar
+     * depth ([minBars]) for multi-timeframe thinkScript warmup in offline Demo mode.
+     */
+    fun buildAlignedDemoCandles(
+        symbol: String,
+        timeframe: ChartTimeframe,
+        anchorEndEpochSeconds: Long? = null,
+        minBars: Int = 0,
+        nowEpochMs: Long = DEFAULT_AS_OF_EPOCH_MS
+    ): List<ChartCandle> {
+        val displaySym = SchwabSymbolNormalizer.toDisplaySymbol(symbol)
+        val demoData = demoOptionChainProvider.buildDemoData(displaySym, nowEpochMs = nowEpochMs)
+        val targetSpot = demoData.chain.underlyingPrice.coerceAtLeast(1.0)
+        val atmIv = (demoData.chain.atm30DayIv ?: 0.25).coerceIn(0.12, 0.90)
+
+        if (timeframe == ChartTimeframe.H1) {
+            val thirtyMinBars = buildBaseSeries(
+                symbol = displaySym,
+                targetClose = targetSpot,
+                annualIv = atmIv,
+                count = maxOf(240, minBars * 2),
+                stepSeconds = 1_800L,
+                isIntraday = true,
+                anchorEndEpochSeconds = anchorEndEpochSeconds
+            )
+            return ChartTimeframeMapper.aggregateToHourlyCandles(thirtyMinBars)
+        }
+
+        val (defaultCount, stepSeconds) = when (timeframe) {
+            ChartTimeframe.M1 -> 240 to 60L
+            ChartTimeframe.M5 -> 240 to 300L
+            ChartTimeframe.M15 -> 220 to 900L
+            ChartTimeframe.M30 -> 240 to 1_800L
+            ChartTimeframe.H1 -> 240 to 1_800L
+            ChartTimeframe.D1 -> 756 to 86_400L
+            ChartTimeframe.W1 -> 520 to 7L * 86_400L
+            ChartTimeframe.MO1 -> 180 to 30L * 86_400L
+        }
+
+        return buildBaseSeries(
+            symbol = displaySym,
+            targetClose = targetSpot,
+            annualIv = atmIv,
+            count = maxOf(defaultCount, minBars),
+            stepSeconds = stepSeconds,
+            isIntraday = timeframe.isIntraday,
+            anchorEndEpochSeconds = anchorEndEpochSeconds
+        )
+    }
+
+    /**
      * Generates 504 deterministic weekday daily bars (~2 trading years) for offline Shadow Mode
      * Stock Analyzer inspection.
      */
@@ -118,7 +169,8 @@ class DemoChartCandleProvider @Inject constructor(
         annualIv: Double,
         count: Int,
         stepSeconds: Long,
-        isIntraday: Boolean
+        isIntraday: Boolean,
+        anchorEndEpochSeconds: Long? = null
     ): List<ChartCandle> {
         val seed = abs(symbol.hashCode()) % 97
         val closes = DoubleArray(count)
@@ -135,8 +187,15 @@ class DemoChartCandleProvider @Inject constructor(
             closes[i] = (closes[i + 1] / (1.0 + ret)).coerceAtLeast(1.0)
         }
 
-        val anchorEnd = ZonedDateTime.of(2026, 11, 19, 16, 0, 0, 0, ZoneId.of("America/New_York"))
+        val nyZone = ZoneId.of("America/New_York")
+        val anchorEnd = anchorEndEpochSeconds ?: ZonedDateTime.of(2026, 11, 19, 16, 0, 0, 0, nyZone)
             .toEpochSecond()
+        val anchorDayOpen = Instant.ofEpochSecond(anchorEnd).atZone(nyZone)
+            .toLocalDate()
+            .atTime(9, 30)
+            .atZone(nyZone)
+        val barsPerDay = (6.5 * 3600 / stepSeconds).toInt().coerceAtLeast(1)
+        val totalDays = ((count - 1) / barsPerDay) + 1
         val candles = ArrayList<ChartCandle>(count)
         for (i in 0 until count) {
             val c = round2(closes[i])
@@ -149,10 +208,11 @@ class DemoChartCandleProvider @Inject constructor(
             val volWave = (1.0 + abs(sin((i + seed) * 0.37)) * 1.6)
             val vol = (volBase * volWave).toLong().coerceAtLeast(1_000L)
             val epochSeconds = if (isIntraday) {
-                val tradingDayIdx = i / 26
-                val intraSlot = i % 26
-                val dayStart = anchorEnd - ((count / 26 - tradingDayIdx) * 86_400L) - (16 * 3600L)
-                dayStart + (9 * 3600L + 1800L) + intraSlot * stepSeconds.coerceAtMost(1_800L)
+                val tradingDayIdx = i / barsPerDay
+                val intraSlot = i % barsPerDay
+                val daysBack = (totalDays - 1 - tradingDayIdx).toLong()
+                val dayStart = anchorDayOpen.minusDays(daysBack).toEpochSecond()
+                dayStart + intraSlot * stepSeconds
             } else {
                 anchorEnd - ((count - 1 - i) * stepSeconds)
             }

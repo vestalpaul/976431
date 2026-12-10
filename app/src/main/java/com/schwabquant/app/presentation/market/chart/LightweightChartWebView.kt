@@ -238,13 +238,16 @@ fun LightweightChartWebView(
 
     LaunchedEffect(isChartReady, chartDataJson, priceLines) {
         if (!isChartReady) return@LaunchedEffect
-        val json = ChartBridgePayloadBuilder.serializePriceLines(priceLines)
+        val json = runCatching { ChartBridgePayloadBuilder.serializePriceLines(priceLines) }.getOrNull()
+            ?: return@LaunchedEffect
         webView.evaluateJavascript("window.sqSetPriceLines(${sanitizeJsonForJsLiteral(json)});", null)
     }
 
     LaunchedEffect(isChartReady, liveBarUpdate) {
         if (!isChartReady || liveBarUpdate == null) return@LaunchedEffect
-        val json = ChartBridgeJson.encodeToString(JsLiveBarUpdate.serializer(), liveBarUpdate)
+        val json = runCatching {
+            ChartBridgeJson.encodeToString(JsLiveBarUpdate.serializer(), liveBarUpdate)
+        }.getOrNull() ?: return@LaunchedEffect
         webView.evaluateJavascript("window.sqUpdateLiveBar(${sanitizeJsonForJsLiteral(json)});", null)
     }
 

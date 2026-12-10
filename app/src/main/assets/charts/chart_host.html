@@ -138,9 +138,12 @@
       let analyzerPriceLines = [];
       let analyzerSeries = [];
       let upperStudySeries = [];
+      let upperShapePrimitives = [];
       let upperStudyPriceLines = [];
       let lowerPanes = [];
       let masterCandleTimes = [];
+      let baseCandleBars = [];
+      let hasBarColorOverrides = false;
       let lastOverlayPayload = null;
       let lastStudiesPayload = null;
       let activeTimeZone = null;
@@ -401,6 +404,186 @@
       let bandCloudAttached = false;
       let volumeProfilePrimitive = null;
       let volumeProfileAttached = false;
+      let upperVerticalPrimitive = null;
+      let upperVerticalAttached = false;
+
+      // ---- CustomShapePointsPrimitive (POINTS, DOTS, SQUARES, TRIANGLES, HORIZONTAL) ----
+      function CustomShapePointsPrimitive(shape, defaultColor, lineWidth, explicitRadius) {
+        this._chart = null;
+        this._series = null;
+        this._requestUpdate = null;
+        this._shape = shape;
+        this._defaultColor = defaultColor || '#38BDF8';
+        this._radius = explicitRadius || Math.max(2, Math.min(5, (lineWidth || 2) + 1));
+        this._points = [];
+      }
+      CustomShapePointsPrimitive.prototype.attached = function (param) {
+        this._chart = param.chart;
+        this._series = param.series;
+        this._requestUpdate = param.requestUpdate;
+      };
+      CustomShapePointsPrimitive.prototype.detached = function () {
+        this._chart = null;
+        this._series = null;
+        this._requestUpdate = null;
+      };
+      CustomShapePointsPrimitive.prototype.setPoints = function (points) {
+        this._points = points || [];
+        if (this._requestUpdate) {
+          try { this._requestUpdate(); } catch (e) {}
+        }
+      };
+      CustomShapePointsPrimitive.prototype.paneViews = function () {
+        const self = this;
+        return [{
+          zOrder: function () { return 'top'; },
+          renderer: function () {
+            return {
+              draw: function (target) {
+                if (!self._chart || !self._series || !self._points || self._points.length === 0) return;
+                const ts = self._chart.timeScale();
+                target.useMediaCoordinateSpace(function (scope) {
+                  const ctx = scope.context;
+                  const pts = self._points;
+                  const mediaW = scope.mediaSize.width;
+                  let startIdx = 0;
+                  let endIdx = pts.length - 1;
+                  const visRange = typeof ts.getVisibleRange === 'function' ? ts.getVisibleRange() : null;
+                  if (visRange && visRange.from !== null && visRange.from !== undefined &&
+                      visRange.to !== null && visRange.to !== undefined) {
+                    const fromT = Number(visRange.from);
+                    const toT = Number(visRange.to);
+                    if (isFinite(fromT) && isFinite(toT)) {
+                      let lo = 0, hi = pts.length - 1, firstVis = pts.length;
+                      while (lo <= hi) {
+                        const mid = (lo + hi) >> 1;
+                        if (Number(pts[mid].time) >= fromT) { firstVis = mid; hi = mid - 1; } else { lo = mid + 1; }
+                      }
+                      lo = 0; hi = pts.length - 1;
+                      let lastVis = -1;
+                      while (lo <= hi) {
+                        const mid = (lo + hi) >> 1;
+                        if (Number(pts[mid].time) <= toT) { lastVis = mid; lo = mid + 1; } else { hi = mid - 1; }
+                      }
+                      if (lastVis < firstVis) return;
+                      startIdx = Math.max(0, firstVis - 2);
+                      endIdx = Math.min(pts.length - 1, lastVis + 2);
+                    }
+                  }
+                  const r = self._radius;
+                  const isCircle = self._shape === 'POINTS' || self._shape === 'DOTS';
+                  for (let i = startIdx; i <= endIdx; i++) {
+                    const pt = pts[i];
+                    if (!pt || !isFinite(pt.value)) continue;
+                    const x = ts.timeToCoordinate(pt.time);
+                    const y = self._series.priceToCoordinate(pt.value);
+                    if (x === null || y === null || !isFinite(x) || !isFinite(y)) continue;
+                    if (x < -r || x > mediaW + r) continue;
+                    ctx.fillStyle = pt.color || self._defaultColor;
+                    if (isCircle) {
+                      ctx.beginPath();
+                      ctx.arc(x, y, r, 0, Math.PI * 2);
+                      ctx.fill();
+                    } else if (self._shape === 'SQUARES') {
+                      ctx.fillRect(x - r, y - r, r * 2, r * 2);
+                    } else if (self._shape === 'TRIANGLES') {
+                      ctx.beginPath();
+                      ctx.moveTo(x, y - r);
+                      ctx.lineTo(x + r, y + r);
+                      ctx.lineTo(x - r, y + r);
+                      ctx.closePath();
+                      ctx.fill();
+                    } else if (self._shape === 'HORIZONTAL') {
+                      ctx.fillRect(x - r - 1, y - 1, (r + 1) * 2, 2);
+                    }
+                  }
+                });
+              }
+            };
+          }
+        }];
+      };
+
+      // ---- VerticalLinePrimitive (AddVerticalLine) ----
+      function VerticalLinePrimitive() {
+        this._chart = null;
+        this._series = null;
+        this._requestUpdate = null;
+        this._lines = [];
+      }
+      VerticalLinePrimitive.prototype.attached = function (param) {
+        this._chart = param.chart;
+        this._series = param.series;
+        this._requestUpdate = param.requestUpdate;
+      };
+      VerticalLinePrimitive.prototype.detached = function () {
+        this._chart = null;
+        this._series = null;
+        this._requestUpdate = null;
+      };
+      VerticalLinePrimitive.prototype.setLines = function (lines) {
+        this._lines = lines || [];
+        if (this._requestUpdate) {
+          try { this._requestUpdate(); } catch (e) {}
+        }
+      };
+      VerticalLinePrimitive.prototype.paneViews = function () {
+        const self = this;
+        return [{
+          zOrder: function () { return 'bottom'; },
+          renderer: function () {
+            return {
+              draw: function (target) {
+                if (!self._chart || !self._lines || self._lines.length === 0) return;
+                const ts = self._chart.timeScale();
+                target.useMediaCoordinateSpace(function (scope) {
+                  const ctx = scope.context;
+                  const h = scope.mediaSize.height;
+                  for (let i = 0; i < self._lines.length; i++) {
+                    const vl = self._lines[i];
+                    const x = ts.timeToCoordinate(vl.time);
+                    if (x === null || !isFinite(x)) continue;
+                    ctx.save();
+                    ctx.strokeStyle = vl.color || '#9CA3AF';
+                    ctx.lineWidth = 1;
+                    if (vl.dashed) ctx.setLineDash([4, 3]);
+                    ctx.beginPath();
+                    ctx.moveTo(x, 0);
+                    ctx.lineTo(x, h);
+                    ctx.stroke();
+                    if (vl.label) {
+                      ctx.setLineDash([]);
+                      ctx.font = '10px sans-serif';
+                      ctx.fillStyle = vl.color || '#9CA3AF';
+                      ctx.fillText(vl.label, x + 3, 12);
+                    }
+                    ctx.restore();
+                  }
+                });
+              }
+            };
+          }
+        }];
+      };
+
+      function ensureUpperVerticalAttached(shouldAttach) {
+        if (typeof candleSeries.attachPrimitive !== 'function') return;
+        if (shouldAttach) {
+          if (!upperVerticalPrimitive) upperVerticalPrimitive = new VerticalLinePrimitive();
+          if (!upperVerticalAttached) {
+            try {
+              candleSeries.attachPrimitive(upperVerticalPrimitive);
+              upperVerticalAttached = true;
+            } catch (e) {}
+          }
+        } else if (upperVerticalAttached && upperVerticalPrimitive) {
+          upperVerticalPrimitive.setLines([]);
+          if (typeof candleSeries.detachPrimitive === 'function') {
+            try { candleSeries.detachPrimitive(upperVerticalPrimitive); } catch (e) {}
+          }
+          upperVerticalAttached = false;
+        }
+      }
 
       function ensureBandCloudAttached(shouldAttach) {
         if (typeof candleSeries.attachPrimitive !== 'function') return;
@@ -587,7 +770,26 @@
         return aligned;
       }
 
-      function addStyledStudySeries(targetChart, spec, priceFormatOpts, alignToMaster) {
+      function requestAllShapePrimitiveUpdates() {
+        for (let i = 0; i < upperShapePrimitives.length; i++) {
+          const prim = upperShapePrimitives[i];
+          if (prim && prim._requestUpdate) {
+            try { prim._requestUpdate(); } catch (e) {}
+          }
+        }
+        for (let i = 0; i < lowerPanes.length; i++) {
+          const plist = lowerPanes[i].shapePrimitives;
+          if (!plist) continue;
+          for (let j = 0; j < plist.length; j++) {
+            const prim = plist[j];
+            if (prim && prim._requestUpdate) {
+              try { prim._requestUpdate(); } catch (e) {}
+            }
+          }
+        }
+      }
+
+      function addStyledStudySeries(targetChart, spec, priceFormatOpts, alignToMaster, primitiveCollector) {
         const pts = alignToMaster
           ? alignPointsToMasterTimes(spec.points)
           : (spec.points || []).map(function (pt) {
@@ -606,7 +808,33 @@
           s.setData(pts);
           return s;
         }
+        const ps = spec.paintingStrategy || '';
         const isDots = spec.style === 'DOTS';
+        const isCustomShape = isDots || ps === 'SQUARES' || ps === 'TRIANGLES' || ps === 'HORIZONTAL';
+        if (isCustomShape) {
+          const shapeKey = (ps === 'SQUARES' || ps === 'TRIANGLES' || ps === 'HORIZONTAL') ? ps : 'POINTS';
+          const explicitR = spec.plotKey === 'squeeze' ? 4 : null;
+          const shapeOpts = {
+            color: spec.color,
+            lineVisible: false,
+            pointMarkersVisible: false,
+            priceLineVisible: false,
+            lastValueVisible: false,
+            crosshairMarkerVisible: false,
+            title: ''
+          };
+          if (priceFormatOpts) shapeOpts.priceFormat = priceFormatOpts;
+          const s = targetChart.addLineSeries(shapeOpts);
+          s.setData(pts);
+          if (typeof s.attachPrimitive === 'function') {
+            const prim = new CustomShapePointsPrimitive(shapeKey, spec.color, spec.lineWidth, explicitR);
+            s.attachPrimitive(prim);
+            prim.setPoints(spec.points || []);
+            if (primitiveCollector) primitiveCollector.push(prim);
+          }
+          return s;
+        }
+        const hasLineMarkers = ps === 'LINE_VS_POINTS' || ps === 'LINE_VS_TRIANGLES' || ps === 'LINE_VS_SQUARES';
         const lineOpts = {
           color: spec.color,
           lineWidth: spec.lineWidth || 2,
@@ -614,12 +842,11 @@
           priceLineVisible: false,
           lastValueVisible: false,
           crosshairMarkerVisible: false,
-          title: isDots ? '' : (spec.label || '')
+          title: spec.label || ''
         };
-        if (isDots) {
-          lineOpts.lineVisible = false;
+        if (hasLineMarkers) {
           lineOpts.pointMarkersVisible = true;
-          lineOpts.pointMarkersRadius = spec.plotKey === 'squeeze' ? 4 : 2;
+          lineOpts.pointMarkersRadius = Math.max(2, Math.min(4, spec.lineWidth || 2));
         }
         if (priceFormatOpts) lineOpts.priceFormat = priceFormatOpts;
         const s = targetChart.addLineSeries(lineOpts);
@@ -657,6 +884,7 @@
             try { p.chart.resize(pw, ph); } catch (e) {}
           }
         }
+        requestAllShapePrimitiveUpdates();
       }
 
       if (typeof ResizeObserver !== 'undefined') {
@@ -678,10 +906,14 @@
           }
         }
         isSyncingRange = false;
+        requestAllShapePrimitiveUpdates();
       }
 
       mainChart.timeScale().subscribeVisibleLogicalRangeChange(function (range) {
-        if (lowerPanes.length === 0) return;
+        if (lowerPanes.length === 0) {
+          requestAllShapePrimitiveUpdates();
+          return;
+        }
         syncLogicalRangeFrom(mainChart, range);
       });
 
@@ -836,6 +1068,7 @@
       }
 
       function clearStudiesOverlays() {
+        upperShapePrimitives = [];
         upperStudySeries.forEach(function (s) {
           try { mainChart.removeSeries(s); } catch (e) {}
         });
@@ -846,6 +1079,17 @@
         upperStudyPriceLines = [];
         ensureBandCloudAttached(false);
         ensureVolumeProfileAttached(false);
+        ensureUpperVerticalAttached(false);
+        if (typeof candleSeries.setMarkers === 'function') {
+          try { candleSeries.setMarkers([]); } catch (e) {}
+        }
+        if (hasBarColorOverrides && baseCandleBars.length > 0) {
+          try { candleSeries.setData(baseCandleBars); } catch (e) {}
+        }
+        hasBarColorOverrides = false;
+        try {
+          mainChart.applyOptions({ layout: { background: { color: currentTheme.backgroundColor } } });
+        } catch (e) {}
         clearCustomLabels();
         clearLowerPanes();
       }
@@ -896,20 +1140,90 @@
             })
           });
 
-          const priceFmt = spec.yAxisFormat === 'volume' ? { type: 'volume' } : null;
+          let priceFmt = null;
+          if (spec.yAxisFormat === 'volume') {
+            priceFmt = { type: 'volume' };
+          } else if (spec.yAxisFormat === 'integer') {
+            priceFmt = {
+              type: 'custom',
+              formatter: function (p) { return String(Math.round(p)); },
+              minMove: 1
+            };
+          }
           const seriesList = [];
+          const paneShapePrimitives = [];
           let primarySeries = null;
           let primaryValueMap = new Map();
 
           const specSeries = spec.series || [];
           for (let sIdx = 0; sIdx < specSeries.length; sIdx++) {
             const sSpec = specSeries[sIdx];
-            const created = addStyledStudySeries(paneChart, sSpec, priceFmt, true);
+            const created = addStyledStudySeries(paneChart, sSpec, priceFmt, true, paneShapePrimitives);
             seriesList.push(created);
             if (sIdx === 0) {
               primarySeries = created;
               primaryValueMap = indexMap(sSpec.points);
             }
+          }
+          if (specSeries.length === 0 && masterCandleTimes.length > 0) {
+            let cloudMin = Infinity;
+            let cloudMax = -Infinity;
+            const clouds = spec.clouds || [];
+            for (let cIdx = 0; cIdx < clouds.length; cIdx++) {
+              const pts = clouds[cIdx].points || [];
+              for (let pIdx = 0; pIdx < pts.length; pIdx++) {
+                const pt = pts[pIdx];
+                if (isFinite(pt.upper) && isFinite(pt.lower)) {
+                  if (pt.upper < cloudMin) cloudMin = pt.upper;
+                  if (pt.lower < cloudMin) cloudMin = pt.lower;
+                  if (pt.upper > cloudMax) cloudMax = pt.upper;
+                  if (pt.lower > cloudMax) cloudMax = pt.lower;
+                }
+              }
+            }
+            const hasCloudBounds = isFinite(cloudMin) && isFinite(cloudMax);
+            const anchorVal = hasCloudBounds ? (cloudMin + cloudMax) * 0.5 : 0;
+            const anchorOpts = {
+              color: 'rgba(0, 0, 0, 0)',
+              lineWidth: 1,
+              lineVisible: false,
+              pointMarkersVisible: false,
+              priceLineVisible: false,
+              lastValueVisible: false,
+              crosshairMarkerVisible: false,
+              title: ''
+            };
+            if (priceFmt) anchorOpts.priceFormat = priceFmt;
+            if (hasCloudBounds) {
+              anchorOpts.autoscaleInfoProvider = function () {
+                return { priceRange: { minValue: cloudMin, maxValue: cloudMax } };
+              };
+            }
+            const anchorSeries = paneChart.addLineSeries(anchorOpts);
+            anchorSeries.setData(masterCandleTimes.map(function (t) {
+              return { time: t, value: anchorVal };
+            }));
+            seriesList.push(anchorSeries);
+            primarySeries = anchorSeries;
+          }
+
+          if (primarySeries && typeof primarySeries.attachPrimitive === 'function') {
+            if (spec.clouds && spec.clouds.length > 0) {
+              const lowerCloud = new BandCloudPrimitive();
+              primarySeries.attachPrimitive(lowerCloud);
+              lowerCloud.setClouds(spec.clouds);
+            }
+            if (spec.verticalLines && spec.verticalLines.length > 0) {
+              const lowerVert = new VerticalLinePrimitive();
+              primarySeries.attachPrimitive(lowerVert);
+              lowerVert.setLines(spec.verticalLines);
+            }
+          }
+          if (primarySeries && spec.markers && spec.markers.length > 0 && typeof primarySeries.setMarkers === 'function') {
+            const sortedLowerMarkers = spec.markers.slice().sort(function (a, b) {
+              return Number(a.time) - Number(b.time);
+            });
+            try { primarySeries.setMarkers(sortedLowerMarkers); } catch (e) {}
           }
 
           const guideLines = [];
@@ -948,6 +1262,7 @@
             titleEl: titleEl,
             chart: paneChart,
             seriesList: seriesList,
+            shapePrimitives: paneShapePrimitives,
             primarySeries: primarySeries,
             primaryValueMap: primaryValueMap,
             guideLines: guideLines
@@ -966,6 +1281,7 @@
             if (postLr) {
               syncLogicalRangeFrom(mainChart, postLr);
             }
+            requestAllShapePrimitiveUpdates();
           });
         }
       }
@@ -1005,6 +1321,7 @@
           const data = parsePayloadArg(payloadArg) || {};
           const cArr = data.candles || [];
           const vArr = data.volume || [];
+          baseCandleBars = cArr.slice();
           masterCandleTimes = cArr.map(function (b) { return Number(b.time); });
           candleSeries.setData(cArr);
           volumeSeries.setData(vArr);
@@ -1095,7 +1412,7 @@
 
           const uSeries = payload.upperSeries || [];
           for (let i = 0; i < uSeries.length; i++) {
-            upperStudySeries.push(addStyledStudySeries(mainChart, uSeries[i], null, false));
+            upperStudySeries.push(addStyledStudySeries(mainChart, uSeries[i], null, true, upperShapePrimitives));
           }
 
           const uClouds = payload.upperClouds || [];
@@ -1132,6 +1449,56 @@
             ensureVolumeProfileAttached(false);
           }
 
+          const uMarkers = payload.upperMarkers || [];
+          if (uMarkers.length > 0 && typeof candleSeries.setMarkers === 'function') {
+            const sortedMarkers = uMarkers.slice().sort(function (a, b) {
+              return Number(a.time) - Number(b.time);
+            });
+            try { candleSeries.setMarkers(sortedMarkers); } catch (e) {}
+          }
+
+          const uVerts = payload.upperVerticalLines || [];
+          if (uVerts.length > 0) {
+            ensureUpperVerticalAttached(true);
+            if (upperVerticalPrimitive) {
+              upperVerticalPrimitive.setLines(uVerts);
+            }
+          } else {
+            ensureUpperVerticalAttached(false);
+          }
+
+          const barColors = payload.barColorOverrides || [];
+          if (barColors.length > 0 && baseCandleBars.length > 0) {
+            const colorByTime = new Map();
+            for (let i = 0; i < barColors.length; i++) {
+              colorByTime.set(Number(barColors[i].time), barColors[i].color);
+            }
+            const painted = baseCandleBars.map(function (bar) {
+              const col = colorByTime.get(Number(bar.time));
+              if (!col) return bar;
+              return {
+                time: bar.time,
+                open: bar.open,
+                high: bar.high,
+                low: bar.low,
+                close: bar.close,
+                color: col,
+                borderColor: col,
+                wickColor: col
+              };
+            });
+            try {
+              candleSeries.setData(painted);
+              hasBarColorOverrides = true;
+            } catch (e) {}
+          }
+
+          if (typeof payload.backgroundColor === 'string' && /^#[0-9A-Fa-f]{6}$/.test(payload.backgroundColor)) {
+            try {
+              mainChart.applyOptions({ layout: { background: { color: payload.backgroundColor } } });
+            } catch (e) {}
+          }
+
           mountLowerPanes(payload.lowerPanes || []);
           renderCustomLabels(payload.customLabels || []);
           if (typeof requestAnimationFrame === 'function') {
@@ -1142,6 +1509,10 @@
               if (volumeProfilePrimitive && volumeProfilePrimitive._requestUpdate) {
                 try { volumeProfilePrimitive._requestUpdate(); } catch (e) {}
               }
+              if (upperVerticalPrimitive && upperVerticalPrimitive._requestUpdate) {
+                try { upperVerticalPrimitive._requestUpdate(); } catch (e) {}
+              }
+              requestAllShapePrimitiveUpdates();
             });
           }
         } catch (e) {}
@@ -1164,12 +1535,15 @@
             if (lastCandleTime === null || t > lastCandleTime) {
               lastCandleTime = t;
               masterCandleTimes.push(t);
+              baseCandleBars.push(c);
               for (let i = 0; i < lowerPanes.length; i++) {
                 const sList = lowerPanes[i].seriesList || [];
                 for (let j = 0; j < sList.length; j++) {
                   try { sList[j].update({ time: t }); } catch (e) {}
                 }
               }
+            } else if (baseCandleBars.length > 0 && Number(baseCandleBars[baseCandleBars.length - 1].time) === t) {
+              baseCandleBars[baseCandleBars.length - 1] = c;
             }
             const prevMeta = barLookup.get(t);
             barLookup.set(t, {

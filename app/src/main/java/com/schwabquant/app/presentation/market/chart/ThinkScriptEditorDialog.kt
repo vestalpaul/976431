@@ -3,6 +3,8 @@ package com.schwabquant.app.presentation.market.chart
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -58,6 +60,7 @@ import com.schwabquant.app.core.quant.thinkscript.ThinkScriptTemplates
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptValidationResult
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ThinkScriptEditorDialog(
     initialStudy: CustomThinkScriptStudy?,
@@ -85,6 +88,9 @@ fun ThinkScriptEditorDialog(
     var validationResult by remember(initialStudy, initialTemplateSource) {
         mutableStateOf(onValidate(sourceCode))
     }
+    var hasUnvalidatedEdits by remember(initialStudy, initialTemplateSource) {
+        mutableStateOf(false)
+    }
     val inputValues = remember(initialStudy) {
         mutableStateMapOf<String, String>().apply {
             initialStudy?.inputOverrides?.forEach { (k, v) -> put(k, v) }
@@ -98,7 +104,7 @@ fun ThinkScriptEditorDialog(
     val canSave = scriptName.trim().isNotEmpty() &&
         sourceCode.trim().isNotEmpty() &&
         !overCharLimit &&
-        !validationResult.hasErrors
+        (!validationResult.hasErrors || hasUnvalidatedEdits)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -177,6 +183,7 @@ fun ThinkScriptEditorDialog(
                                     sourceCode = template.sourceCode
                                     inputValues.clear()
                                     validationResult = onValidate(template.sourceCode)
+                                    hasUnvalidatedEdits = false
                                 },
                                 label = {
                                     Text(
@@ -191,7 +198,10 @@ fun ThinkScriptEditorDialog(
 
                     OutlinedTextField(
                         value = sourceCode,
-                        onValueChange = { sourceCode = it },
+                        onValueChange = {
+                            sourceCode = it
+                            hasUnvalidatedEdits = true
+                        },
                         label = { Text("thinkScript Source") },
                         textStyle = TextStyle(
                             fontFamily = FontFamily.Monospace,
@@ -209,7 +219,10 @@ fun ThinkScriptEditorDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         OutlinedButton(
-                            onClick = { validationResult = onValidate(sourceCode) }
+                            onClick = {
+                                validationResult = onValidate(sourceCode)
+                                hasUnvalidatedEdits = false
+                            }
                         ) {
                             Icon(
                                 Icons.Filled.PlayArrow,
@@ -234,6 +247,23 @@ fun ThinkScriptEditorDialog(
                                     text = "Valid (${validationResult.placement.name})",
                                     style = SchwabQuantTheme.numericTypography.badgeMono,
                                     color = SchwabQuantTheme.colors.profit
+                                )
+                            }
+                        } else if (!validationResult.hasErrors && validationResult.diagnostics.isNotEmpty() && !overCharLimit) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = SchwabQuantTheme.colors.warning,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Valid (${validationResult.placement.name}) • ${validationResult.diagnostics.size} warning(s) — safe to save",
+                                    style = SchwabQuantTheme.numericTypography.badgeMono,
+                                    color = SchwabQuantTheme.colors.warning
                                 )
                             }
                         }
@@ -311,19 +341,41 @@ fun ThinkScriptEditorDialog(
                                 ThinkScriptInputType.INTEGER,
                                 ThinkScriptInputType.DOUBLE,
                                 ThinkScriptInputType.STRING -> {
-                                    val kbType = when (spec.type) {
-                                        ThinkScriptInputType.INTEGER -> KeyboardType.Number
-                                        ThinkScriptInputType.DOUBLE -> KeyboardType.Decimal
-                                        else -> KeyboardType.Text
+                                    if (spec.enumValues.isNotEmpty()) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(
+                                                text = "${spec.name} (default ${spec.defaultValue})",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                spec.enumValues.forEach { option ->
+                                                    FilterChip(
+                                                        selected = currentVal.equals(option, ignoreCase = true),
+                                                        onClick = { inputValues[spec.name] = option },
+                                                        label = { Text(option) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        val kbType = when (spec.type) {
+                                            ThinkScriptInputType.INTEGER -> KeyboardType.Number
+                                            ThinkScriptInputType.DOUBLE -> KeyboardType.Decimal
+                                            else -> KeyboardType.Text
+                                        }
+                                        OutlinedTextField(
+                                            value = currentVal,
+                                            onValueChange = { inputValues[spec.name] = it },
+                                            label = { Text("${spec.name} (default ${spec.defaultValue})") },
+                                            keyboardOptions = KeyboardOptions(keyboardType = kbType),
+                                            singleLine = true,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
                                     }
-                                    OutlinedTextField(
-                                        value = currentVal,
-                                        onValueChange = { inputValues[spec.name] = it },
-                                        label = { Text("${spec.name} (default ${spec.defaultValue})") },
-                                        keyboardOptions = KeyboardOptions(keyboardType = kbType),
-                                        singleLine = true,
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
                                 }
                             }
                         }
@@ -346,6 +398,7 @@ fun ThinkScriptEditorDialog(
                         onClick = {
                             val checkedValidation = onValidate(sourceCode)
                             validationResult = checkedValidation
+                            hasUnvalidatedEdits = false
                             if (checkedValidation.hasErrors || sourceCode.length > ThinkScriptLimits.MAX_SOURCE_CHARS) {
                                 return@Button
                             }

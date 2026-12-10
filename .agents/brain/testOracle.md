@@ -12,7 +12,7 @@ Execute in strict order via `.\scripts\gradlew-fast.ps1` (mirrors to `C:\BuildCa
    - Must exit `0` with 100% JUnit 5 pass rate (`MockK` + `Turbine` + `MockWebServer`), zero unresolved KSP/Kotlin warnings, and exported Room schema parity.
 2. **Gate B — Read-Only Safety Audit (Before Version Bump / APK Packaging):**
    - Run `/schwab-safety-auditor` in a fresh thread on the green, unbumped working tree.
-   - Remediate any `CRITICAL` / `HIGH` (and targeted `MEDIUM`) findings in place and re-run Gate A until Gate 1 returns `PASS`. Use a diff-scoped re-audit for small non-firewall patches.
+   - Remediate any `CRITICAL` / `HIGH` (and targeted `MEDIUM`) findings in place and re-run Gate A until Gate B returns `PASS`. Use a diff-scoped re-audit for small non-firewall patches.
 3. **Gate C — Single Version Bump, APK Assembly & Automated R8 Check:**
    - Only after Gate B `PASS` and explicit `"yes"` confirmation in chat:
    ```powershell

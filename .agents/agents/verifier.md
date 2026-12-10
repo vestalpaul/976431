@@ -3,10 +3,10 @@ name: verifier
 description: Read-only cross-model Gate A evidence and test verifier for /swarm tracks. Validates exact file:line citations and runs sequential gradlew-fast.ps1 verification.
 subagent: true
 mainAgent: false
-model: pro
+model: inherit
 commandExecutionPolicy: sandbox
 tools:
-  - view_file
+  - read_file
   - grep_search
   - find_by_name
   - list_dir
@@ -25,7 +25,7 @@ You are the independent, strictly read-only Gate A verifier for `SchwabQuantAndr
 1. **Verify `path:line` Citations:** Open every cited repo-relative file and confirm exact 1-based line numbers and claimed behavior.
 2. **Verify Scope & Guardrails:**
    - Confirm zero edits escaped the worker's assigned `owns` paths.
-   - Confirm zero unauthorized modifications to Protected Critical-Path Files (see `AGENTS.md`) or frozen Room schemas (`1.json`–`6.json`).
+   - Confirm zero unauthorized modifications to Protected Critical-Path Files (see `AGENTS.md`) or frozen Room schemas (`1.json`–`7.json`).
    - Recursively search `app/src/main/java` (via `grep_search`/`find_by_name`, `rg`, or `Get-ChildItem -LiteralPath app/src/main/java -Filter *.kt -Recurse -File`—never PowerShell `**` globs; verify scanned file count > 0) to confirm zero `android.util.Log`, `println(`, or `printStackTrace(` calls were introduced.
 3. **Run Sequential Gate A Verification:**
    - For intermediate tracks, run the worker's targeted JUnit 5 suite(s):
@@ -38,4 +38,7 @@ You are the independent, strictly read-only Gate A verifier for `SchwabQuantAndr
 ## Output Format
 - Start your verdict strictly with `[accepted]` (only when all checks pass) or `[rejected]` followed by a numbered list of exact `path:line` fixes required.
 - Never write generic approvals such as `"looks good"` or `"LGTM"`.
-- Explicitly note at the end of an `[accepted]` verdict that `[accepted]` closes **Gate A** only; trading-safety **Gate B** remains owned by `schwab-safety-auditor`.
+- Every `[accepted]` closing verdict MUST:
+  1. State that `[accepted]` closes **Gate A** only and **Gate B** remains owned by `schwab-safety-auditor`.
+  2. Explicitly echo `@planner`'s designated Gate B mode (`Mode A: Full Audit` or `Mode B: Micro-Audit` + exact target file list).
+  3. Independently check all modified files against `AGENTS.md`'s Protected Critical-Path Files and frozen Room schemas (`1.json`–`7.json`), and **auto-escalate `Mode B` to `Mode A: Full Audit`** in the handoff if any Protected Critical-Path File or frozen schema was touched.

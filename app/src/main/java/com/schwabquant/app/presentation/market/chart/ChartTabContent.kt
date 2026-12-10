@@ -94,9 +94,12 @@ fun ChartTabContent(
             analyzerOverlays = state.analyzerChartOverlays,
             chandelierStopLine = chandelierLine
         )
-        val strategyLines = state.previewStrategyLines.map { line ->
+        val strategyLines = state.previewStrategyLines.mapNotNull { line ->
+            if (!line.price.isFinite() || line.price <= 0.0) return@mapNotNull null
+            val roundedPrice = roundBridgeDouble(line.price)
+            if (!roundedPrice.isFinite() || roundedPrice <= 0.0) return@mapNotNull null
             JsPriceLine(
-                price = line.price,
+                price = roundedPrice,
                 color = if (line.isBreakeven) "#FFB300" else "#A78BFA",
                 lineWidth = if (line.isBreakeven) 2 else 1,
                 dashed = true,
