@@ -1,14 +1,14 @@
 package com.schwabquant.app.domain.usecase
 
-import com.schwabquant.app.core.quant.OptionChainParser
+import com.schwabquant.app.core.quant.ChartTimeframe
 import com.schwabquant.app.core.quant.ParsedOptionChain
 import com.schwabquant.app.core.quant.ParsedOptionContract
 import com.schwabquant.app.core.quant.StrategyExplainerGenerator
 import com.schwabquant.app.core.quant.VolRankCalculator
 import com.schwabquant.app.core.quant.VolRankResult
-import com.schwabquant.app.data.repository.DemoOptionChainProvider
 import com.schwabquant.app.domain.model.BearChecklistEvaluation
 import com.schwabquant.app.domain.model.EarningsCheckStatus
+import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.LegAction
 import com.schwabquant.app.domain.model.LiquidUniverse
 import com.schwabquant.app.domain.model.MarketRegime
@@ -42,26 +42,20 @@ import kotlin.math.roundToInt
 @Singleton
 class ScanOptionsStrategiesUseCase(
     private val marketDataRepository: MarketDataRepository? = null,
-    private val optionChainParser: OptionChainParser = OptionChainParser(),
     private val volRankCalculator: VolRankCalculator = VolRankCalculator(),
     private val explainerGenerator: StrategyExplainerGenerator = StrategyExplainerGenerator(),
-    private val demoOptionChainProvider: DemoOptionChainProvider = DemoOptionChainProvider(),
-    private val nowProvider: () -> Long = System::currentTimeMillis
+    @Suppress("unused") private val nowProvider: () -> Long = System::currentTimeMillis
 ) {
 
     @Inject
     constructor(
         marketDataRepository: MarketDataRepository,
-        optionChainParser: OptionChainParser,
         volRankCalculator: VolRankCalculator,
-        explainerGenerator: StrategyExplainerGenerator,
-        demoOptionChainProvider: DemoOptionChainProvider
+        explainerGenerator: StrategyExplainerGenerator
     ) : this(
         marketDataRepository = marketDataRepository,
-        optionChainParser = optionChainParser,
         volRankCalculator = volRankCalculator,
         explainerGenerator = explainerGenerator,
-        demoOptionChainProvider = demoOptionChainProvider,
         nowProvider = System::currentTimeMillis
     )
 
@@ -79,29 +73,12 @@ class ScanOptionsStrategiesUseCase(
     ): List<StrategyCandidate> {
         val cleanTickers = tickers.map { it.trim().uppercase() }.filter { it.isNotEmpty() }.distinct()
         if (cleanTickers.isEmpty()) return emptyList()
+        val repo = marketDataRepository ?: return emptyList()
 
         val completedCounter = AtomicInteger(0)
         val total = cleanTickers.size
-
-        if (useDemoData || marketDataRepository == null) {
-            val allCandidates = mutableListOf<StrategyCandidate>()
-            for (ticker in cleanTickers) {
-                currentCoroutineContext().ensureActive()
-                val done = completedCounter.incrementAndGet()
-                onProgress(ScanProgress(completed = done, total = total, currentTicker = ticker))
-                val demo = demoOptionChainProvider.buildDemoData(ticker, nowEpochMs = nowProvider())
-                allCandidates += scanChain(
-                    chain = demo.chain,
-                    volRank = demo.volRank,
-                    sma50 = demo.sma50,
-                    regimeEvaluation = regimeEvaluation,
-                    maxCapitalDollars = maxCapitalDollars,
-                    selectedFilters = selectedFilters,
-                    isDemoData = true
-                )
-            }
-            return allCandidates.sortedWith(CANDIDATE_COMPARATOR)
-        }
+        val executionMode = if (useDemoData) ExecutionMode.SHADOW else ExecutionMode.LIVE
+        val allowLiveNetwork = !useDemoData
 
         // Bounded live concurrency via Semaphore(3) flowing cleanly through TokenBucketRateLimiter
         val semaphore = Semaphore(MAX_LIVE_SCAN_CONCURRENCY)
@@ -111,32 +88,40 @@ class ScanOptionsStrategiesUseCase(
                     semaphore.withPermit {
                         currentCoroutineContext().ensureActive()
                         try {
-                            val chainDto = marketDataRepository.getOptionChain(
+                            val chainResult = repo.getOptionChain(
                                 symbol = ticker,
-                                forceRefresh = forceRefresh
+                                executionMode = executionMode,
+                                forceRefresh = forceRefresh,
+                                allowLiveNetwork = allowLiveNetwork
                             ).getOrNull() ?: return@withPermit emptyList()
 
-                            val parsedChain = optionChainParser.parse(chainDto, fetchedAtEpochMs = nowProvider())
+                            val parsedChain = chainResult.chain
                             if (parsedChain.underlyingPrice <= 0.0 || parsedChain.contracts.isEmpty()) {
                                 return@withPermit emptyList()
                             }
 
-                            val historyDto = marketDataRepository.getPriceHistory(
-                                symbol = ticker,
-                                forceRefresh = false
-                            ).getOrNull()
-
-                            val closes = historyDto?.candles
-                                .orEmpty()
-                                .sortedBy { it.datetime ?: 0L }
-                                .mapNotNull { it.close?.takeIf { c -> c.isFinite() && c > 0.0 } }
-
-                            val volRank = if (closes.isNotEmpty()) {
-                                volRankCalculator.computeVolRank(closes, parsedChain.atm30DayIv)
+                            val (volRank, sma50) = if (chainResult.origin.isDemo) {
+                                chainResult.volRank to chainResult.sma50
                             } else {
-                                null
+                                val candles = repo.getChartCandles(
+                                    symbol = ticker,
+                                    timeframe = ChartTimeframe.D1,
+                                    executionMode = ExecutionMode.LIVE,
+                                    forceRefresh = false
+                                ).getOrNull()?.candles.orEmpty()
+
+                                val closes = candles
+                                    .sortedBy { it.epochSeconds }
+                                    .mapNotNull { it.close.takeIf { c -> c.isFinite() && c > 0.0 } }
+
+                                val computedVolRank = if (closes.isNotEmpty()) {
+                                    volRankCalculator.computeVolRank(closes, parsedChain.atm30DayIv)
+                                } else {
+                                    null
+                                }
+                                val computedSma50 = if (closes.size >= 50) closes.takeLast(50).average() else null
+                                computedVolRank to computedSma50
                             }
-                            val sma50 = if (closes.size >= 50) closes.takeLast(50).average() else null
 
                             scanChain(
                                 chain = parsedChain,
@@ -145,7 +130,7 @@ class ScanOptionsStrategiesUseCase(
                                 regimeEvaluation = regimeEvaluation,
                                 maxCapitalDollars = maxCapitalDollars,
                                 selectedFilters = selectedFilters,
-                                isDemoData = false
+                                isDemoData = chainResult.origin.isDemo
                             )
                         } finally {
                             val done = completedCounter.incrementAndGet()

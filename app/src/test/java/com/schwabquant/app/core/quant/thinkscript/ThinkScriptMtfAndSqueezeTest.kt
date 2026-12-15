@@ -4,6 +4,9 @@ import com.schwabquant.app.core.quant.ChartCandle
 import com.schwabquant.app.core.quant.ChartTimeframe
 import com.schwabquant.app.data.repository.DemoChartCandleProvider
 import com.schwabquant.app.data.repository.ThinkScriptExecutionCoordinator
+import com.schwabquant.app.domain.model.ChartCandlesResult
+import com.schwabquant.app.domain.model.ExecutionMode
+import com.schwabquant.app.domain.model.MarketDataOrigin
 import com.schwabquant.app.domain.repository.MarketDataRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -378,7 +381,6 @@ class ThinkScriptMtfAndSqueezeTest {
         val demoProvider = DemoChartCandleProvider()
         val coordinator = ThinkScriptExecutionCoordinator(
             marketDataRepository = marketDataRepository,
-            demoChartCandleProvider = demoProvider,
             evaluator = ThinkScriptEvaluator(),
             ioDispatcher = Dispatchers.Unconfined,
             defaultDispatcher = Dispatchers.Unconfined
@@ -392,13 +394,27 @@ class ThinkScriptMtfAndSqueezeTest {
         val bars1wCandles = demoProvider.buildAlignedDemoCandles("SPY", ChartTimeframe.W1, bars1mCandles.last().epochSeconds, 120)
         val bars1moCandles = demoProvider.buildAlignedDemoCandles("SPY", ChartTimeframe.MO1, bars1mCandles.last().epochSeconds, 60)
 
-        coEvery { marketDataRepository.getChartCandles("SPY", ChartTimeframe.M30, false) } returns Result.success(bars30mCandles)
-        coEvery { marketDataRepository.getChartCandles("SPY", ChartTimeframe.D1, false) } returns Result.success(bars1dCandles)
-        coEvery { marketDataRepository.getChartCandles("SPY", ChartTimeframe.W1, false) } returns Result.success(bars1wCandles)
-        coEvery { marketDataRepository.getChartCandles("SPY", ChartTimeframe.MO1, false) } returns Result.success(bars1moCandles)
-        coEvery { marketDataRepository.getChartCandles("SPY", ChartTimeframe.M15, false) } returns Result.success(emptyList())
-        coEvery { marketDataRepository.getChartCandles("SPY", ChartTimeframe.M5, false) } returns Result.success(emptyList())
-        coEvery { marketDataRepository.getChartCandles("SPY", ChartTimeframe.M1, false) } returns Result.success(emptyList())
+        coEvery {
+            marketDataRepository.getChartCandles("SPY", ChartTimeframe.M30, ExecutionMode.LIVE, false, true, any(), any())
+        } returns Result.success(ChartCandlesResult("SPY", ChartTimeframe.M30, bars30mCandles, MarketDataOrigin.LIVE))
+        coEvery {
+            marketDataRepository.getChartCandles("SPY", ChartTimeframe.D1, ExecutionMode.LIVE, false, true, any(), any())
+        } returns Result.success(ChartCandlesResult("SPY", ChartTimeframe.D1, bars1dCandles, MarketDataOrigin.LIVE))
+        coEvery {
+            marketDataRepository.getChartCandles("SPY", ChartTimeframe.W1, ExecutionMode.LIVE, false, true, any(), any())
+        } returns Result.success(ChartCandlesResult("SPY", ChartTimeframe.W1, bars1wCandles, MarketDataOrigin.LIVE))
+        coEvery {
+            marketDataRepository.getChartCandles("SPY", ChartTimeframe.MO1, ExecutionMode.LIVE, false, true, any(), any())
+        } returns Result.success(ChartCandlesResult("SPY", ChartTimeframe.MO1, bars1moCandles, MarketDataOrigin.LIVE))
+        coEvery {
+            marketDataRepository.getChartCandles("SPY", ChartTimeframe.M15, ExecutionMode.LIVE, false, true, any(), any())
+        } returns Result.success(ChartCandlesResult("SPY", ChartTimeframe.M15, emptyList(), MarketDataOrigin.LIVE))
+        coEvery {
+            marketDataRepository.getChartCandles("SPY", ChartTimeframe.M5, ExecutionMode.LIVE, false, true, any(), any())
+        } returns Result.success(ChartCandlesResult("SPY", ChartTimeframe.M5, emptyList(), MarketDataOrigin.LIVE))
+        coEvery {
+            marketDataRepository.getChartCandles("SPY", ChartTimeframe.M1, ExecutionMode.LIVE, false, true, any(), any())
+        } returns Result.success(ChartCandlesResult("SPY", ChartTimeframe.M1, emptyList(), MarketDataOrigin.LIVE))
 
         // On 30m chart: M1, M5, M15 branches are dead -> zero fetches allowed!
         val res30m = coordinator.evaluateScripts(
@@ -410,9 +426,9 @@ class ThinkScriptMtfAndSqueezeTest {
         )
         assertEquals(1, res30m.outputs.size)
         assertFalse(res30m.outputs[0].result.hasErrors)
-        coVerify(exactly = 0) { marketDataRepository.getChartCandles("SPY", ChartTimeframe.M1, any()) }
-        coVerify(exactly = 0) { marketDataRepository.getChartCandles("SPY", ChartTimeframe.M5, any()) }
-        coVerify(exactly = 0) { marketDataRepository.getChartCandles("SPY", ChartTimeframe.M15, any()) }
+        coVerify(exactly = 0) { marketDataRepository.getChartCandles("SPY", ChartTimeframe.M1, any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { marketDataRepository.getChartCandles("SPY", ChartTimeframe.M5, any(), any(), any(), any(), any()) }
+        coVerify(exactly = 0) { marketDataRepository.getChartCandles("SPY", ChartTimeframe.M15, any(), any(), any(), any(), any()) }
 
         // On 1m chart: M30 and D1 warmup histories ARE fetched for higher-TF resampling!
         val res1m = coordinator.evaluateScripts(
@@ -424,8 +440,8 @@ class ThinkScriptMtfAndSqueezeTest {
         )
         assertEquals(1, res1m.outputs.size)
         assertFalse(res1m.outputs[0].result.hasErrors)
-        coVerify(exactly = 1) { marketDataRepository.getChartCandles("SPY", ChartTimeframe.M30, any()) }
-        coVerify(atLeast = 1) { marketDataRepository.getChartCandles("SPY", ChartTimeframe.D1, any()) }
+        coVerify(exactly = 1) { marketDataRepository.getChartCandles("SPY", ChartTimeframe.M30, any(), any(), any(), any(), any()) }
+        coVerify(atLeast = 1) { marketDataRepository.getChartCandles("SPY", ChartTimeframe.D1, any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -457,7 +473,6 @@ class ThinkScriptMtfAndSqueezeTest {
         val demoProvider = DemoChartCandleProvider()
         val coordinator = ThinkScriptExecutionCoordinator(
             marketDataRepository = marketDataRepository,
-            demoChartCandleProvider = demoProvider,
             evaluator = ThinkScriptEvaluator(),
             ioDispatcher = Dispatchers.Unconfined,
             defaultDispatcher = Dispatchers.Unconfined
@@ -467,7 +482,9 @@ class ThinkScriptMtfAndSqueezeTest {
             ChartCandle(it.epochSeconds, it.open, it.high, it.low, it.close, it.volume)
         }
         val d1Fallback = demoProvider.buildAlignedDemoCandles("AAPL", ChartTimeframe.D1, primaryCandles.last().epochSeconds, 60)
-        coEvery { marketDataRepository.getChartCandles(any(), any(), any()) } returns Result.success(d1Fallback)
+        coEvery {
+            marketDataRepository.getChartCandles(any(), any(), any(), any(), any(), any(), any())
+        } returns Result.success(ChartCandlesResult("AAPL", ChartTimeframe.D1, d1Fallback, MarketDataOrigin.LIVE))
 
         // 1. Invalid secondary symbols must trigger 0 fetches and emit WARNING diagnostics
         val invalidSymScript = CustomThinkScriptStudy(
@@ -486,7 +503,7 @@ class ThinkScriptMtfAndSqueezeTest {
             isDemoMode = false,
             scripts = listOf(invalidSymScript)
         )
-        coVerify(exactly = 0) { marketDataRepository.getChartCandles(any(), any(), any()) }
+        coVerify(exactly = 0) { marketDataRepository.getChartCandles(any(), any(), any(), any(), any(), any(), any()) }
         assertTrue(
             invalidRes.diagnosticsById["bad_sym"].orEmpty().any {
                 it.severity == ThinkScriptDiagnosticSeverity.WARNING && it.message.contains("invalid", ignoreCase = true)
@@ -507,10 +524,10 @@ class ThinkScriptMtfAndSqueezeTest {
             scripts = listOf(singleCapScript)
         )
         coVerify(atMost = ThinkScriptLimits.MAX_SECONDARY_FETCHES_PER_SCRIPT) {
-            marketDataRepository.getChartCandles(any(), any(), any())
+            marketDataRepository.getChartCandles(any(), any(), any(), any(), any(), any(), any())
         }
         coVerify(exactly = ThinkScriptLimits.MAX_SECONDARY_FETCHES_PER_SCRIPT) {
-            marketDataRepository.getChartCandles(any(), ChartTimeframe.D1, any())
+            marketDataRepository.getChartCandles(any(), ChartTimeframe.D1, any(), any(), any(), any(), any())
         }
         assertTrue(
             singleCapRes.diagnosticsById["cap_1"].orEmpty().any {
@@ -520,10 +537,11 @@ class ThinkScriptMtfAndSqueezeTest {
 
         // 3. Batch of 2 scripts each requesting 7 unique symbols (14 total) is capped at MAX_TOTAL_SECONDARY_FETCHES (12)
         val marketRepoBatch = mockk<MarketDataRepository>()
-        coEvery { marketRepoBatch.getChartCandles(any(), any(), any()) } returns Result.success(d1Fallback)
+        coEvery {
+            marketRepoBatch.getChartCandles(any(), any(), any(), any(), any(), any(), any())
+        } returns Result.success(ChartCandlesResult("AAPL", ChartTimeframe.D1, d1Fallback, MarketDataOrigin.LIVE))
         val batchCoordinator = ThinkScriptExecutionCoordinator(
             marketDataRepository = marketRepoBatch,
-            demoChartCandleProvider = demoProvider,
             evaluator = ThinkScriptEvaluator(),
             ioDispatcher = Dispatchers.Unconfined,
             defaultDispatcher = Dispatchers.Unconfined
@@ -548,7 +566,7 @@ class ThinkScriptMtfAndSqueezeTest {
             scripts = listOf(batch1, batch2)
         )
         coVerify(exactly = ThinkScriptLimits.MAX_TOTAL_SECONDARY_FETCHES) {
-            marketRepoBatch.getChartCandles(any(), ChartTimeframe.D1, any())
+            marketRepoBatch.getChartCandles(any(), ChartTimeframe.D1, any(), any(), any(), any(), any())
         }
         assertTrue(
             batchRes.diagnosticsById["b2"].orEmpty().any {
@@ -698,16 +716,27 @@ class ThinkScriptMtfAndSqueezeTest {
             val mo1 = demoProvider.buildAlignedDemoCandles("NVDA", ChartTimeframe.MO1, candles15k.last().epochSeconds, 120)
 
             val repo = mockk<MarketDataRepository>()
-            coEvery { repo.getChartCandles("NVDA", ChartTimeframe.M5, false) } returns Result.success(m5)
-            coEvery { repo.getChartCandles("NVDA", ChartTimeframe.M15, false) } returns Result.success(m15)
-            coEvery { repo.getChartCandles("NVDA", ChartTimeframe.M30, false) } returns Result.success(m30)
-            coEvery { repo.getChartCandles("NVDA", ChartTimeframe.D1, false) } returns Result.success(candles1d6800)
-            coEvery { repo.getChartCandles("NVDA", ChartTimeframe.W1, false) } returns Result.success(w1)
-            coEvery { repo.getChartCandles("NVDA", ChartTimeframe.MO1, false) } returns Result.success(mo1)
+            coEvery {
+                repo.getChartCandles("NVDA", ChartTimeframe.M5, ExecutionMode.LIVE, false, true, any(), any())
+            } returns Result.success(ChartCandlesResult("NVDA", ChartTimeframe.M5, m5, MarketDataOrigin.LIVE))
+            coEvery {
+                repo.getChartCandles("NVDA", ChartTimeframe.M15, ExecutionMode.LIVE, false, true, any(), any())
+            } returns Result.success(ChartCandlesResult("NVDA", ChartTimeframe.M15, m15, MarketDataOrigin.LIVE))
+            coEvery {
+                repo.getChartCandles("NVDA", ChartTimeframe.M30, ExecutionMode.LIVE, false, true, any(), any())
+            } returns Result.success(ChartCandlesResult("NVDA", ChartTimeframe.M30, m30, MarketDataOrigin.LIVE))
+            coEvery {
+                repo.getChartCandles("NVDA", ChartTimeframe.D1, ExecutionMode.LIVE, false, true, any(), any())
+            } returns Result.success(ChartCandlesResult("NVDA", ChartTimeframe.D1, candles1d6800, MarketDataOrigin.LIVE))
+            coEvery {
+                repo.getChartCandles("NVDA", ChartTimeframe.W1, ExecutionMode.LIVE, false, true, any(), any())
+            } returns Result.success(ChartCandlesResult("NVDA", ChartTimeframe.W1, w1, MarketDataOrigin.LIVE))
+            coEvery {
+                repo.getChartCandles("NVDA", ChartTimeframe.MO1, ExecutionMode.LIVE, false, true, any(), any())
+            } returns Result.success(ChartCandlesResult("NVDA", ChartTimeframe.MO1, mo1, MarketDataOrigin.LIVE))
 
             val coordinator = ThinkScriptExecutionCoordinator(
                 marketDataRepository = repo,
-                demoChartCandleProvider = demoProvider,
                 evaluator = ThinkScriptEvaluator(),
                 ioDispatcher = Dispatchers.Unconfined,
                 defaultDispatcher = Dispatchers.Unconfined

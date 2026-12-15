@@ -640,4 +640,100 @@ object ToSStudyCatalog {
             }
         }
     }
+
+    fun mergeWithQuickToggles(
+        activeStudies: List<StudyInstance>,
+        quickToggles: QuickToggleStudiesConfig,
+        maxLowerPanes: Int = 3,
+        customLowerPaneCount: Int = 0
+    ): List<StudyInstance> {
+        val result = activeStudies.toMutableList()
+        val enabledUpperTypes = activeStudies
+            .filter { it.enabled && it.pane == StudyPane.UPPER }
+            .mapTo(HashSet()) { it.type }
+        val enabledLowerStudies = activeStudies.filter { it.enabled && it.pane == StudyPane.LOWER }
+        val hasEnabledLowerRsi = enabledLowerStudies.any { it.type == StudyType.RSI }
+
+        if (StudyType.EMA !in enabledUpperTypes) {
+            if (quickToggles.ema9) {
+                result += createDefaultInstance(StudyType.EMA, "quick_ema9").copy(
+                    intParams = mapOf("period" to 9),
+                    plotStyles = listOf(StudyPlotStyle("line", "EMA9", "#38BDF8", 2, StudyLineStyle.SOLID)),
+                    customTitle = "EMA9"
+                )
+            }
+            if (quickToggles.ema21) {
+                result += createDefaultInstance(StudyType.EMA, "quick_ema21").copy(
+                    intParams = mapOf("period" to 21),
+                    plotStyles = listOf(StudyPlotStyle("line", "EMA21", "#F59E0B", 2, StudyLineStyle.SOLID)),
+                    customTitle = "EMA21"
+                )
+            }
+        }
+
+        if (StudyType.SMA !in enabledUpperTypes) {
+            if (quickToggles.sma50) {
+                result += createDefaultInstance(StudyType.SMA, "quick_sma50").copy(
+                    intParams = mapOf("period" to 50),
+                    plotStyles = listOf(StudyPlotStyle("line", "SMA50", "#A78BFA", 2, StudyLineStyle.SOLID)),
+                    customTitle = "SMA50"
+                )
+            }
+            if (quickToggles.sma200) {
+                result += createDefaultInstance(StudyType.SMA, "quick_sma200").copy(
+                    intParams = mapOf("period" to 200),
+                    plotStyles = listOf(StudyPlotStyle("line", "SMA200", "#EC4899", 2, StudyLineStyle.SOLID)),
+                    customTitle = "SMA200"
+                )
+            }
+        }
+
+        if (StudyType.RMA !in enabledUpperTypes && quickToggles.rma) {
+            result += createDefaultInstance(StudyType.RMA, "quick_rma9").copy(
+                intParams = mapOf("period" to 9),
+                plotStyles = listOf(StudyPlotStyle("line", "RMA9", "#2DD4BF", 2, StudyLineStyle.SOLID)),
+                customTitle = "RMA9"
+            )
+            result += createDefaultInstance(StudyType.RMA, "quick_rma21").copy(
+                intParams = mapOf("period" to 21),
+                plotStyles = listOf(StudyPlotStyle("line", "RMA21", "#FB7185", 2, StudyLineStyle.SOLID)),
+                customTitle = "RMA21"
+            )
+        }
+
+        if (StudyType.VWAP_BANDS !in enabledUpperTypes && quickToggles.vwap) {
+            result += createDefaultInstance(StudyType.VWAP_BANDS, "quick_vwap").copy(
+                plotStyles = listOf(
+                    StudyPlotStyle("vwap", "VWAP", "#FBBF24", 2, StudyLineStyle.SOLID, visible = true),
+                    StudyPlotStyle("upper1", "+1SD", "#80DEEA", 1, StudyLineStyle.DASHED, visible = false),
+                    StudyPlotStyle("lower1", "-1SD", "#80DEEA", 1, StudyLineStyle.DASHED, visible = false),
+                    StudyPlotStyle("upper2", "+2SD", "#4DD0E1", 1, StudyLineStyle.DOTTED, visible = false),
+                    StudyPlotStyle("lower2", "-2SD", "#4DD0E1", 1, StudyLineStyle.DOTTED, visible = false)
+                ),
+                customTitle = "VWAP"
+            )
+        }
+
+        val rsiMode = quickToggles.rsiMode
+        val enabledActiveLowerCount = enabledLowerStudies.size
+        val safeCustomLowerCount = customLowerPaneCount.coerceAtLeast(0)
+        val safeMaxLowerPanes = maxLowerPanes.coerceAtLeast(0)
+        if (!hasEnabledLowerRsi &&
+            rsiMode != QuickToggleRsiMode.OFF &&
+            (enabledActiveLowerCount + safeCustomLowerCount) < safeMaxLowerPanes
+        ) {
+            val rsiColor = quickToggles.rsiAccentColorHex.trim().ifBlank { "#58A6FF" }
+            result += createDefaultInstance(StudyType.RSI, "quick_rsi_${rsiMode.name}").copy(
+                intParams = mapOf(
+                    "period" to rsiMode.period,
+                    "overbought" to rsiMode.overbought,
+                    "oversold" to rsiMode.oversold
+                ),
+                plotStyles = listOf(StudyPlotStyle("rsi", rsiMode.label, rsiColor, 2, StudyLineStyle.SOLID)),
+                customTitle = rsiMode.label
+            )
+        }
+
+        return result
+    }
 }

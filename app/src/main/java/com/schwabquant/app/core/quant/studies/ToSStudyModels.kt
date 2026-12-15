@@ -115,7 +115,8 @@ data class StudyInstance(
     val priceSource: StudyPriceSource = StudyPriceSource.CLOSE,
     val intParams: Map<String, Int> = emptyMap(),
     val doubleParams: Map<String, Double> = emptyMap(),
-    val plotStyles: List<StudyPlotStyle> = emptyList()
+    val plotStyles: List<StudyPlotStyle> = emptyList(),
+    val customTitle: String? = null
 )
 
 @Serializable

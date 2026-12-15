@@ -72,7 +72,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.schwabquant.app.domain.model.SentinelRuleType
 import com.schwabquant.app.presentation.components.ChartTimezonePickerSheet
-import com.schwabquant.app.presentation.dashboard.OptimalShortCallModalSheet
+import com.schwabquant.app.presentation.components.OptimalShortCallModalSheet
 import com.schwabquant.app.presentation.market.chain.OptionsChainTabContent
 import com.schwabquant.app.presentation.market.chart.ChartTabContent
 import com.schwabquant.app.presentation.market.chart.StudiesManagerSheet
@@ -338,7 +338,7 @@ fun MarketDetailScreen(
         OptimalShortCallModalSheet(
             state = finderState,
             onUpdateFilter = viewModel::updateShortCallFilter,
-            onRetry = viewModel::openHeldLeapsShortCallFinder,
+            onRetry = viewModel::retryShortCallFinder,
             onStageCandidate = viewModel::stageOptimalShortCall,
             onCopyAiPacket = viewModel::copyShortCallAiPacket,
             onDismiss = viewModel::dismissOptimalShortCallFinder
@@ -355,28 +355,9 @@ fun MarketDetailScreen(
 
     if (showStudiesManagerSheet) {
         StudiesManagerSheet(
-            studySets = state.studySets,
-            activeStudySetId = state.activeStudySetId,
-            activeStudies = state.activeStudies,
-            isIntradayTimeframe = state.timeframe.isIntraday,
-            customScripts = state.customThinkScriptStudies,
-            customScriptDiagnosticsById = state.customStudyDiagnosticsById,
-            customLowerPaneCapWarning = state.customLowerPaneCapWarning,
-            onSelectStudySet = viewModel::selectStudySet,
-            onSaveCurrentSet = viewModel::saveCurrentStudySet,
-            onSaveStudySetAs = viewModel::saveStudySetAs,
-            onDeleteStudySet = viewModel::deleteStudySet,
-            onResetStudySets = viewModel::resetStudySetsToDefaults,
-            onAddStudy = viewModel::addStudy,
-            onToggleStudyEnabled = viewModel::toggleStudyEnabled,
-            onUpdateStudy = viewModel::updateStudyInstance,
-            onRemoveStudy = viewModel::removeStudy,
+            uiModel = state.toStudyWorkspaceUiModel(),
+            onAction = viewModel::onStudyWorkspaceAction,
             onValidateCustomScript = viewModel::validateThinkScript,
-            onSaveCustomScript = viewModel::saveCustomThinkScriptStudy,
-            onToggleCustomScriptEnabled = viewModel::toggleCustomThinkScriptStudy,
-            onDeleteCustomScript = viewModel::deleteCustomThinkScriptStudy,
-            onImportCustomScript = viewModel::importCustomThinkScript,
-            onCustomScriptMessage = viewModel::showCustomScriptMessage,
             onDismiss = { showStudiesManagerSheet = false }
         )
     }

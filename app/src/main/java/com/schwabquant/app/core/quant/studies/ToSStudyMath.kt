@@ -512,10 +512,13 @@ object ToSStudyMath {
 
     fun rsiFromAverages(avgGain: Double, avgLoss: Double): Double = when {
         !avgGain.isFinite() || !avgLoss.isFinite() -> Double.NaN
-        avgGain == 0.0 && avgLoss == 0.0 -> 50.0
-        avgLoss == 0.0 -> 100.0
-        avgGain == 0.0 -> 0.0
-        else -> 100.0 - 100.0 / (1.0 + avgGain / avgLoss)
+        avgGain <= 0.0 && avgLoss <= 0.0 -> 50.0
+        avgLoss <= 0.0 -> 100.0
+        avgGain <= 0.0 -> 0.0
+        else -> {
+            val raw = 100.0 - 100.0 / (1.0 + avgGain / avgLoss)
+            if (raw.isFinite()) raw.coerceIn(0.0, 100.0) else 100.0
+        }
     }
 
     fun rawStochasticArray(

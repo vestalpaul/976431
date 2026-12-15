@@ -1,15 +1,27 @@
 package com.schwabquant.app.domain.usecase
 
 import com.schwabquant.app.core.quant.BlackScholesEngine
+import com.schwabquant.app.core.quant.ChartCandle
+import com.schwabquant.app.core.quant.ChartTimeframe
 import com.schwabquant.app.core.quant.OccSymbolFormatter
 import com.schwabquant.app.core.quant.ParsedOptionChain
 import com.schwabquant.app.core.quant.ParsedOptionContract
 import com.schwabquant.app.core.quant.VolRankResult
 import com.schwabquant.app.data.repository.DemoOptionChainProvider
+import com.schwabquant.app.domain.model.ChartCandlesResult
 import com.schwabquant.app.domain.model.DemoRegimePreset
+import com.schwabquant.app.domain.model.ExecutionMode
+import com.schwabquant.app.domain.model.MarketDataOrigin
+import com.schwabquant.app.domain.model.OptionChainResult
 import com.schwabquant.app.domain.model.OptionStrategyType
 import com.schwabquant.app.domain.model.StrategyFilterChip
+import com.schwabquant.app.domain.repository.MarketDataRepository
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.mockk
+import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -140,6 +152,108 @@ class ScanOptionsStrategiesUseCaseTest {
         assertTrue((contCal.metrics.ivTermSpread ?: 0.0) < 0.0)
         assertTrue(backwCal.compositeScore > contCal.compositeScore)
         assertTrue(contCal.explainer.warnings.any { it.contains("Contango", ignoreCase = true) })
+    }
+
+    @Test
+    fun `scanWatchlist routes demo through SHADOW and live through LIVE while failing closed without repo`() = runTest {
+        val caution = regimeEvaluator.evaluateDemo(DemoRegimePreset.CAUTION)
+        val demoData = demoProvider.buildDemoData("IWM")
+
+        // 1. Fail closed when marketDataRepository is null
+        val noRepoScanner = ScanOptionsStrategiesUseCase()
+        val noRepoResult = noRepoScanner.scanWatchlist(
+            tickers = listOf("IWM"),
+            regimeEvaluation = caution,
+            maxCapitalDollars = null,
+            useDemoData = true
+        )
+        assertTrue(noRepoResult.isEmpty())
+
+        // 2. Demo scan routes through MarketDataRepository SHADOW with allowLiveNetwork = false
+        val repo = mockk<MarketDataRepository>()
+        coEvery {
+            repo.getOptionChain(
+                symbol = "IWM",
+                executionMode = ExecutionMode.SHADOW,
+                forceRefresh = false,
+                allowLiveNetwork = false,
+                divYield = any()
+            )
+        } returns Result.success(
+            OptionChainResult(
+                symbol = "IWM",
+                chain = demoData.chain,
+                origin = MarketDataOrigin.DEMO,
+                volRank = demoData.volRank,
+                sma50 = demoData.sma50
+            )
+        )
+        val wiredScanner = ScanOptionsStrategiesUseCase(marketDataRepository = repo)
+        val demoCandidates = wiredScanner.scanWatchlist(
+            tickers = listOf("IWM"),
+            regimeEvaluation = caution,
+            maxCapitalDollars = null,
+            useDemoData = true
+        )
+        assertTrue(demoCandidates.isNotEmpty())
+        assertTrue(demoCandidates.all { it.isDemoData })
+        coVerify(exactly = 1) {
+            repo.getOptionChain("IWM", ExecutionMode.SHADOW, false, false, any())
+        }
+        coVerify(exactly = 0) {
+            repo.getChartCandles(any(), any(), any(), any(), any(), any(), any())
+        }
+
+        // 3. Live scan routes through ExecutionMode.LIVE + D1 candles for volRank/sma50
+        val dailyCandles = (0 until 60).map { idx ->
+            ChartCandle(
+                epochSeconds = 1_700_000_000L + idx * 86_400L,
+                open = 220.0 + idx * 0.1,
+                high = 222.0 + idx * 0.1,
+                low = 219.0 + idx * 0.1,
+                close = 221.0 + idx * 0.1,
+                volume = 1_000_000L
+            )
+        }
+        coEvery {
+            repo.getOptionChain(
+                symbol = "IWM",
+                executionMode = ExecutionMode.LIVE,
+                forceRefresh = true,
+                allowLiveNetwork = true,
+                divYield = any()
+            )
+        } returns Result.success(
+            OptionChainResult(
+                symbol = "IWM",
+                chain = demoData.chain,
+                origin = MarketDataOrigin.LIVE
+            )
+        )
+        coEvery {
+            repo.getChartCandles(
+                symbol = "IWM",
+                timeframe = ChartTimeframe.D1,
+                executionMode = ExecutionMode.LIVE,
+                forceRefresh = false,
+                allowLiveNetwork = true,
+                anchorEndEpochSeconds = null,
+                minDemoBars = 0
+            )
+        } returns Result.success(
+            ChartCandlesResult("IWM", ChartTimeframe.D1, dailyCandles, MarketDataOrigin.LIVE)
+        )
+        val liveCandidates = wiredScanner.scanWatchlist(
+            tickers = listOf("IWM"),
+            regimeEvaluation = caution,
+            maxCapitalDollars = null,
+            useDemoData = false,
+            forceRefresh = true
+        )
+        assertTrue(liveCandidates.isNotEmpty())
+        assertTrue(liveCandidates.none { it.isDemoData })
+        assertFalse(liveCandidates.any { it.isDemoData })
+        assertNotNull(liveCandidates.first().metrics.volRank52w)
     }
 
     private fun buildOverpricedPmccChain(): ParsedOptionChain {

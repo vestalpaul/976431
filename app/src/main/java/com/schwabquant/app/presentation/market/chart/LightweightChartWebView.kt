@@ -238,7 +238,7 @@ fun LightweightChartWebView(
 
     LaunchedEffect(isChartReady, chartDataJson, priceLines) {
         if (!isChartReady) return@LaunchedEffect
-        val json = runCatching { ChartBridgePayloadBuilder.serializePriceLines(priceLines) }.getOrNull()
+        val json = runCatching { ChartRenderPipeline.serializePriceLines(priceLines) }.getOrNull()
             ?: return@LaunchedEffect
         webView.evaluateJavascript("window.sqSetPriceLines(${sanitizeJsonForJsLiteral(json)});", null)
     }

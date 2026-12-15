@@ -89,6 +89,7 @@ import com.schwabquant.app.domain.usecase.ExDivRiskLevel
 import com.schwabquant.app.domain.usecase.PortfolioAdviceCard
 import com.schwabquant.app.domain.usecase.WashSaleFlag
 import com.schwabquant.app.presentation.components.DeepAnalysisButton
+import com.schwabquant.app.presentation.components.OptimalShortCallModalSheet
 import com.schwabquant.app.presentation.components.WorkingOrdersAndAuditCard
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
 import java.math.BigDecimal
@@ -368,12 +369,7 @@ fun DashboardScreen(
         OptimalShortCallModalSheet(
             state = finderState,
             onUpdateFilter = viewModel::updateShortCallFilter,
-            onRetry = {
-                viewModel.openOptimalShortCallFinder(
-                    finderState.leapsLeg,
-                    finderState.currentShortLeg
-                )
-            },
+            onRetry = viewModel::retryShortCallFinder,
             onStageCandidate = viewModel::stageOptimalShortCall,
             onCopyAiPacket = viewModel::copyShortCallAiPacket,
             onDismiss = viewModel::dismissOptimalShortCallFinder

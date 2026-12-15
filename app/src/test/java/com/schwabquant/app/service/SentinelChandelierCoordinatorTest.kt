@@ -14,7 +14,9 @@ import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
 import com.schwabquant.app.data.remote.streamer.LiveEquityQuote
 import com.schwabquant.app.data.remote.streamer.SchwabStreamerClient
 import com.schwabquant.app.domain.model.ChandelierBarTimeframe
+import com.schwabquant.app.domain.model.ChartCandlesResult
 import com.schwabquant.app.domain.model.ExecutionMode
+import com.schwabquant.app.domain.model.MarketDataOrigin
 import com.schwabquant.app.domain.model.MicrostructureEvalOutcome
 import com.schwabquant.app.domain.model.RuleRuntimeTelemetry
 import com.schwabquant.app.domain.model.SentinelRule
@@ -117,7 +119,19 @@ class SentinelChandelierCoordinatorTest {
         )
 
         val marketDataRepo = mockk<MarketDataRepository> {
-            coEvery { getChartCandles("NVDA", ChartTimeframe.M15, true) } returns Result.success(candles)
+            coEvery {
+                getChartCandles(
+                    symbol = "NVDA",
+                    timeframe = ChartTimeframe.M15,
+                    executionMode = ExecutionMode.SHADOW,
+                    forceRefresh = true,
+                    allowLiveNetwork = true,
+                    anchorEndEpochSeconds = null,
+                    minDemoBars = 0
+                )
+            } returns Result.success(
+                ChartCandlesResult("NVDA", ChartTimeframe.M15, candles, MarketDataOrigin.DEMO)
+            )
         }
         val streamer = mockk<SchwabStreamerClient>(relaxed = true) {
             every { liveQuotesSnapshot } returns MutableStateFlow(emptyMap())
@@ -208,7 +222,19 @@ class SentinelChandelierCoordinatorTest {
         }
         val gapBar = listOf(ChartCandle(t1000, open = 94.0, high = 95.0, low = 93.0, close = 93.5, volume = 500L))
         val marketData = mockk<MarketDataRepository> {
-            coEvery { getChartCandles("AAPL", ChartTimeframe.M15, true) } returns Result.success(gapBar)
+            coEvery {
+                getChartCandles(
+                    symbol = "AAPL",
+                    timeframe = ChartTimeframe.M15,
+                    executionMode = ExecutionMode.SHADOW,
+                    forceRefresh = true,
+                    allowLiveNetwork = true,
+                    anchorEndEpochSeconds = null,
+                    minDemoBars = 0
+                )
+            } returns Result.success(
+                ChartCandlesResult("AAPL", ChartTimeframe.M15, gapBar, MarketDataOrigin.DEMO)
+            )
         }
         val prefs = mockk<AppPreferencesDataStore>(relaxed = true) {
             every { isLiveMode } returns flowOf(false)
@@ -279,7 +305,19 @@ class SentinelChandelierCoordinatorTest {
         val extoRepo = FakeSentinelRepository(extoRule)
         val barCloseBreach = listOf(ChartCandle(t1945, open = 96.0, high = 97.0, low = 94.0, close = 94.5, volume = 500L))
         val extoMarketData = mockk<MarketDataRepository> {
-            coEvery { getChartCandles("AAPL", ChartTimeframe.M15, true) } returns Result.success(barCloseBreach)
+            coEvery {
+                getChartCandles(
+                    symbol = "AAPL",
+                    timeframe = ChartTimeframe.M15,
+                    executionMode = ExecutionMode.SHADOW,
+                    forceRefresh = true,
+                    allowLiveNetwork = true,
+                    anchorEndEpochSeconds = null,
+                    minDemoBars = 0
+                )
+            } returns Result.success(
+                ChartCandlesResult("AAPL", ChartTimeframe.M15, barCloseBreach, MarketDataOrigin.DEMO)
+            )
         }
         val extoCoord = SentinelChandelierCoordinator(
             sentinelRepository = extoRepo,
@@ -412,7 +450,19 @@ class SentinelChandelierCoordinatorTest {
         val repo = FakeSentinelRepository(rule)
         val breachBar = listOf(ChartCandle(t1000, open = 96.0, high = 97.0, low = 94.0, close = 94.2, volume = 1000L))
         val marketData = mockk<MarketDataRepository> {
-            coEvery { getChartCandles("NVDA", ChartTimeframe.M15, true) } returns Result.success(breachBar)
+            coEvery {
+                getChartCandles(
+                    symbol = "NVDA",
+                    timeframe = ChartTimeframe.M15,
+                    executionMode = ExecutionMode.SHADOW,
+                    forceRefresh = true,
+                    allowLiveNetwork = true,
+                    anchorEndEpochSeconds = null,
+                    minDemoBars = 0
+                )
+            } returns Result.success(
+                ChartCandlesResult("NVDA", ChartTimeframe.M15, breachBar, MarketDataOrigin.DEMO)
+            )
         }
         val streamer = mockk<SchwabStreamerClient>(relaxed = true) {
             every { liveQuotesSnapshot } returns MutableStateFlow(emptyMap())
@@ -519,7 +569,19 @@ class SentinelChandelierCoordinatorTest {
         val rthRepo = FakeSentinelRepository(rthRule)
         val breachBar = listOf(ChartCandle(t1000, open = 96.0, high = 97.0, low = 94.0, close = 94.5, volume = 500L))
         val marketData = mockk<MarketDataRepository> {
-            coEvery { getChartCandles("AAPL", ChartTimeframe.M15, true) } returns Result.success(breachBar)
+            coEvery {
+                getChartCandles(
+                    symbol = "AAPL",
+                    timeframe = ChartTimeframe.M15,
+                    executionMode = ExecutionMode.SHADOW,
+                    forceRefresh = true,
+                    allowLiveNetwork = true,
+                    anchorEndEpochSeconds = null,
+                    minDemoBars = 0
+                )
+            } returns Result.success(
+                ChartCandlesResult("AAPL", ChartTimeframe.M15, breachBar, MarketDataOrigin.DEMO)
+            )
         }
         val streamer = mockk<SchwabStreamerClient>(relaxed = true) {
             every { liveQuotesSnapshot } returns MutableStateFlow(emptyMap())
@@ -554,8 +616,23 @@ class SentinelChandelierCoordinatorTest {
         val extoRule = rthRule.copy(id = 43L, chandelierLastProcessedBarEpochSeconds = t0945)
         val extoRepo = FakeSentinelRepository(extoRule)
         val extoMarketData = mockk<MarketDataRepository> {
-            coEvery { getChartCandles("AAPL", ChartTimeframe.M15, true) } returns Result.success(
-                listOf(ChartCandle(t1945, open = 96.0, high = 97.0, low = 94.0, close = 94.5, volume = 500L))
+            coEvery {
+                getChartCandles(
+                    symbol = "AAPL",
+                    timeframe = ChartTimeframe.M15,
+                    executionMode = ExecutionMode.SHADOW,
+                    forceRefresh = true,
+                    allowLiveNetwork = true,
+                    anchorEndEpochSeconds = null,
+                    minDemoBars = 0
+                )
+            } returns Result.success(
+                ChartCandlesResult(
+                    "AAPL",
+                    ChartTimeframe.M15,
+                    listOf(ChartCandle(t1945, open = 96.0, high = 97.0, low = 94.0, close = 94.5, volume = 500L)),
+                    MarketDataOrigin.DEMO
+                )
             )
         }
         val extoCoord = SentinelChandelierCoordinator(
@@ -644,8 +721,32 @@ class SentinelChandelierCoordinatorTest {
             ChartCandle(t1015, open = 98.0, high = 100.0, low = 97.0, close = 99.0, volume = 500L)
         )
         val marketData = mockk<MarketDataRepository> {
-            coEvery { getChartCandles("NVDA", ChartTimeframe.M15, true) } returns Result.success(nvdaBars)
-            coEvery { getChartCandles("AMD", ChartTimeframe.M15, true) } returns Result.success(amdBars)
+            coEvery {
+                getChartCandles(
+                    symbol = "NVDA",
+                    timeframe = ChartTimeframe.M15,
+                    executionMode = ExecutionMode.SHADOW,
+                    forceRefresh = true,
+                    allowLiveNetwork = true,
+                    anchorEndEpochSeconds = null,
+                    minDemoBars = 0
+                )
+            } returns Result.success(
+                ChartCandlesResult("NVDA", ChartTimeframe.M15, nvdaBars, MarketDataOrigin.DEMO)
+            )
+            coEvery {
+                getChartCandles(
+                    symbol = "AMD",
+                    timeframe = ChartTimeframe.M15,
+                    executionMode = ExecutionMode.SHADOW,
+                    forceRefresh = true,
+                    allowLiveNetwork = true,
+                    anchorEndEpochSeconds = null,
+                    minDemoBars = 0
+                )
+            } returns Result.success(
+                ChartCandlesResult("AMD", ChartTimeframe.M15, amdBars, MarketDataOrigin.DEMO)
+            )
         }
         val streamer = mockk<SchwabStreamerClient>(relaxed = true) {
             every { liveQuotesSnapshot } returns MutableStateFlow(emptyMap())
@@ -724,7 +825,19 @@ class SentinelChandelierCoordinatorTest {
             ChartCandle(tueDailyStart, open = 94.0, high = 104.0, low = 93.0, close = 103.0, volume = 1000L)
         )
         val d1MarketData = mockk<MarketDataRepository> {
-            coEvery { getChartCandles("AAPL", ChartTimeframe.D1, true) } returns Result.success(d1Candles)
+            coEvery {
+                getChartCandles(
+                    symbol = "AAPL",
+                    timeframe = ChartTimeframe.D1,
+                    executionMode = ExecutionMode.SHADOW,
+                    forceRefresh = true,
+                    allowLiveNetwork = true,
+                    anchorEndEpochSeconds = null,
+                    minDemoBars = 0
+                )
+            } returns Result.success(
+                ChartCandlesResult("AAPL", ChartTimeframe.D1, d1Candles, MarketDataOrigin.DEMO)
+            )
         }
         val d1Coord = SentinelChandelierCoordinator(
             sentinelRepository = d1Repo,
@@ -777,7 +890,19 @@ class SentinelChandelierCoordinatorTest {
             ChartCandle(t1000, open = 94.0, high = 103.0, low = 94.0, close = 102.0, volume = 1000L)
         )
         val m15MarketData = mockk<MarketDataRepository> {
-            coEvery { getChartCandles("NVDA", ChartTimeframe.M15, true) } returns Result.success(m15Candles)
+            coEvery {
+                getChartCandles(
+                    symbol = "NVDA",
+                    timeframe = ChartTimeframe.M15,
+                    executionMode = ExecutionMode.SHADOW,
+                    forceRefresh = true,
+                    allowLiveNetwork = true,
+                    anchorEndEpochSeconds = null,
+                    minDemoBars = 0
+                )
+            } returns Result.success(
+                ChartCandlesResult("NVDA", ChartTimeframe.M15, m15Candles, MarketDataOrigin.DEMO)
+            )
         }
         val m15Coord = SentinelChandelierCoordinator(
             sentinelRepository = m15Repo,
@@ -845,7 +970,19 @@ class SentinelChandelierCoordinatorTest {
         }
         val bar = listOf(ChartCandle(t1000, open = 100.0, high = 103.0, low = 99.0, close = 102.0, volume = 500L))
         val marketData = mockk<MarketDataRepository> {
-            coEvery { getChartCandles("NVDA", ChartTimeframe.M15, true) } returns Result.success(bar)
+            coEvery {
+                getChartCandles(
+                    symbol = "NVDA",
+                    timeframe = ChartTimeframe.M15,
+                    executionMode = ExecutionMode.SHADOW,
+                    forceRefresh = true,
+                    allowLiveNetwork = true,
+                    anchorEndEpochSeconds = null,
+                    minDemoBars = 0
+                )
+            } returns Result.success(
+                ChartCandlesResult("NVDA", ChartTimeframe.M15, bar, MarketDataOrigin.DEMO)
+            )
         }
         val coord = SentinelChandelierCoordinator(
             sentinelRepository = repo,
@@ -870,9 +1007,19 @@ class SentinelChandelierCoordinatorTest {
         val t1015 = t1000 + 900L
         val nowLater = t1015 + 905L
         val breachBar = listOf(ChartCandle(t1015, open = 94.0, high = 95.0, low = 93.0, close = 93.5, volume = 500L))
-        coEvery { marketData.getChartCandles("NVDA", ChartTimeframe.M15, true) } coAnswers {
+        coEvery {
+            marketData.getChartCandles(
+                symbol = "NVDA",
+                timeframe = ChartTimeframe.M15,
+                executionMode = ExecutionMode.SHADOW,
+                forceRefresh = true,
+                allowLiveNetwork = true,
+                anchorEndEpochSeconds = null,
+                minDemoBars = 0
+            )
+        } coAnswers {
             isLiveFlow.value = true
-            Result.success(breachBar)
+            Result.success(ChartCandlesResult("NVDA", ChartTimeframe.M15, breachBar, MarketDataOrigin.DEMO))
         }
         var dispatchesOnFlip = 0
         coord.evaluateArmedChandelierRulesOnce(
@@ -885,6 +1032,105 @@ class SentinelChandelierCoordinatorTest {
         assertEquals(0, dispatchesOnFlip)
         assertEquals(1, repo.getRuleById(71L)!!.chandelierState!!.barsProcessed)
         assertEquals(t1000, repo.getRuleById(71L)!!.chandelierLastProcessedBarEpochSeconds)
+    }
+
+    @Test
+    fun `LIVE mode uses 7-arg mode-isolated getChartCandles with ExecutionMode_LIVE and skips stepping on failure`() = runTest {
+        val dispatcher = UnconfinedTestDispatcher(testScheduler)
+        val config = ChandelierConfig(
+            side = PositionSide.LONG,
+            atrPeriod = 2,
+            triggerMode = ChandelierTriggerMode.BAR_CLOSE,
+            kTiers = listOf(ChandelierKTier(0.0, 2.0))
+        )
+        val t0945 = ZonedDateTime.of(2026, 2, 5, 9, 45, 0, 0, MarketSessionResolver.NY_ZONE).toEpochSecond()
+        val t1000 = t0945 + 900L
+        val nowRth = t1000 + 905L
+        val liveRule = SentinelRule(
+            id = 81L,
+            symbol = "SPY",
+            ruleType = SentinelRuleType.LONG_STOP_LOSS,
+            triggerPrice = BigDecimal("540.00"),
+            quantity = 5,
+            executionMode = ExecutionMode.LIVE,
+            trailingMode = SentinelTrailingMode.CHANDELIER,
+            chandelierTimeframe = ChandelierBarTimeframe.M15,
+            chandelierState = ChandelierExitEngine.initialize(config, 550.0, 540.0, entryEpochSeconds = t0945)
+        )
+        val repo = FakeSentinelRepository(liveRule)
+        val prefs = mockk<AppPreferencesDataStore>(relaxed = true) {
+            every { isLiveMode } returns flowOf(true)
+        }
+        val streamer = mockk<SchwabStreamerClient>(relaxed = true) {
+            every { liveQuotesSnapshot } returns MutableStateFlow(emptyMap())
+        }
+        val marketData = mockk<MarketDataRepository>()
+        coEvery {
+            marketData.getChartCandles(
+                symbol = "SPY",
+                timeframe = ChartTimeframe.M15,
+                executionMode = ExecutionMode.LIVE,
+                forceRefresh = true,
+                allowLiveNetwork = true,
+                anchorEndEpochSeconds = null,
+                minDemoBars = 0
+            )
+        } returns Result.failure(IllegalStateException("Live Schwab unavailable"))
+
+        val coord = SentinelChandelierCoordinator(
+            sentinelRepository = repo,
+            marketDataRepository = marketData,
+            marketSessionResolver = MarketSessionResolver(Clock.fixed(Instant.ofEpochSecond(nowRth), MarketSessionResolver.NY_ZONE)),
+            streamerClient = streamer,
+            preferences = prefs,
+            defaultDispatcher = dispatcher,
+            ioDispatcher = dispatcher
+        )
+        var exitDispatches = 0
+        coord.evaluateArmedChandelierRulesOnce(
+            activeMode = ExecutionMode.LIVE,
+            scope = this,
+            nowEpochSeconds = nowRth,
+            onDispatchTriggeredExit = { _, _, _, _, _, _ -> exitDispatches++; true },
+            onDispatchOvernightAlert = { _, _, _, _ -> true }
+        )
+        assertEquals(0, exitDispatches)
+        assertEquals(0, repo.getRuleById(81L)!!.chandelierState!!.barsProcessed)
+        coVerify(exactly = 1) {
+            marketData.getChartCandles(
+                symbol = "SPY",
+                timeframe = ChartTimeframe.M15,
+                executionMode = ExecutionMode.LIVE,
+                forceRefresh = true,
+                allowLiveNetwork = true,
+                anchorEndEpochSeconds = null,
+                minDemoBars = 0
+            )
+        }
+
+        val breachBar = listOf(ChartCandle(t1000, open = 539.0, high = 541.0, low = 537.0, close = 538.0, volume = 1_000L))
+        coEvery {
+            marketData.getChartCandles(
+                symbol = "SPY",
+                timeframe = ChartTimeframe.M15,
+                executionMode = ExecutionMode.LIVE,
+                forceRefresh = true,
+                allowLiveNetwork = true,
+                anchorEndEpochSeconds = null,
+                minDemoBars = 0
+            )
+        } returns Result.success(
+            ChartCandlesResult("SPY", ChartTimeframe.M15, breachBar, MarketDataOrigin.LIVE)
+        )
+        coord.evaluateArmedChandelierRulesOnce(
+            activeMode = ExecutionMode.LIVE,
+            scope = this,
+            nowEpochSeconds = nowRth,
+            onDispatchTriggeredExit = { _, _, _, _, _, _ -> exitDispatches++; true },
+            onDispatchOvernightAlert = { _, _, _, _ -> true }
+        )
+        assertEquals(1, exitDispatches)
+        assertEquals(ChandelierPhase.TRIGGERED, repo.getRuleById(81L)!!.chandelierState!!.phase)
     }
 
     private class FakeSentinelRepository(initialRule: SentinelRule) : SentinelRepository {

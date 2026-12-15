@@ -8,6 +8,7 @@ import com.schwabquant.app.core.quant.studies.StudyPane
 import com.schwabquant.app.core.quant.studies.StudyType
 import com.schwabquant.app.core.quant.studies.VolumeProfileBin
 import com.schwabquant.app.core.quant.studies.VolumeProfileOutput
+import com.schwabquant.app.core.quant.thinkscript.ComputedCustomThinkScriptOutput
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptCloudOutput
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptCurveStyle
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptEvalResult
@@ -22,6 +23,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class ChartStudiesBridgeMapperTest {
+
+    private val pipeline = ChartRenderPipeline()
 
     @Test
     fun `maps BOOLEAN_POINTS VALUES_ABOVE VALUES_BELOW and BOOLEAN_WEDGE strategies to JsChartMarker`() {
@@ -83,7 +86,7 @@ class ChartStudiesBridgeMapperTest {
             )
         )
 
-        val payload = ChartStudiesBridgeMapper.buildPayloadWithMeta(
+        val payload = pipeline.buildStudiesBridge(
             computedStudies = emptyList(),
             customStudies = listOf(custom),
             barTimestamps = barTimes
@@ -167,7 +170,7 @@ class ChartStudiesBridgeMapperTest {
             )
         )
 
-        val payload = ChartStudiesBridgeMapper.buildPayloadWithMeta(
+        val payload = pipeline.buildStudiesBridge(
             computedStudies = listOf(builtInCloudStudy),
             customStudies = listOf(customLower),
             barTimestamps = barTimes
@@ -186,7 +189,7 @@ class ChartStudiesBridgeMapperTest {
             studyName = "VerticalOnlyNoCloud",
             result = customLower.result.copy(clouds = emptyList())
         )
-        val vertOnlyPayload = ChartStudiesBridgeMapper.buildPayloadWithMeta(
+        val vertOnlyPayload = pipeline.buildStudiesBridge(
             computedStudies = emptyList(),
             customStudies = listOf(vertOnlyLower),
             barTimestamps = barTimes
@@ -210,7 +213,7 @@ class ChartStudiesBridgeMapperTest {
                 valPrice = 100.0
             )
         )
-        val payload = ChartStudiesBridgeMapper.buildPayloadWithMeta(
+        val payload = pipeline.buildStudiesBridge(
             computedStudies = listOf(vpStudy)
         ).payload
         assertNull(payload.volumeProfile)
@@ -224,7 +227,7 @@ class ChartStudiesBridgeMapperTest {
             downColor = "#EF4444",
             accentColor = "#58A6FF"
         )
-        val liveUpdate = ChartThemeMapper.buildLiveBarUpdate(
+        val liveUpdate = ChartRenderPipeline.buildLiveBarUpdate(
             candle = ChartCandle(1_700_000_000L, 100.0, 101.0, 99.0, Double.NaN, 100L),
             theme = theme
         )

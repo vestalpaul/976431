@@ -3,6 +3,7 @@ package com.schwabquant.app.data.repository
 import com.schwabquant.app.core.quant.ChartCandle
 import com.schwabquant.app.core.quant.ChartTimeframe
 import com.schwabquant.app.core.quant.thinkscript.BarSeriesData
+import com.schwabquant.app.core.quant.thinkscript.ComputedCustomThinkScriptOutput
 import com.schwabquant.app.core.quant.thinkscript.CustomThinkScriptStudy
 import com.schwabquant.app.core.quant.thinkscript.MultiTimeframeBarContext
 import com.schwabquant.app.core.quant.thinkscript.SecondarySeriesKey
@@ -18,8 +19,8 @@ import com.schwabquant.app.core.quant.thinkscript.ThinkScriptEvaluator
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptLimits
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptPlotOutput
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptSanitizer
+import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.repository.MarketDataRepository
-import com.schwabquant.app.presentation.market.chart.ComputedCustomThinkScriptOutput
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -48,7 +49,6 @@ data class ThinkScriptBatchEvaluationResult(
 @Singleton
 class ThinkScriptExecutionCoordinator(
     private val marketDataRepository: MarketDataRepository,
-    private val demoChartCandleProvider: DemoChartCandleProvider,
     private val evaluator: ThinkScriptEvaluator,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default
@@ -57,14 +57,26 @@ class ThinkScriptExecutionCoordinator(
     @Inject
     constructor(
         marketDataRepository: MarketDataRepository,
-        demoChartCandleProvider: DemoChartCandleProvider,
         evaluator: ThinkScriptEvaluator
     ) : this(
         marketDataRepository = marketDataRepository,
-        demoChartCandleProvider = demoChartCandleProvider,
         evaluator = evaluator,
         ioDispatcher = Dispatchers.IO,
         defaultDispatcher = Dispatchers.Default
+    )
+
+    @Deprecated("DemoChartCandleProvider is now owned by MarketDataRepository; use constructor without demoChartCandleProvider.")
+    constructor(
+        marketDataRepository: MarketDataRepository,
+        @Suppress("UNUSED_PARAMETER") demoChartCandleProvider: DemoChartCandleProvider,
+        evaluator: ThinkScriptEvaluator,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+        defaultDispatcher: CoroutineDispatcher = Dispatchers.Default
+    ) : this(
+        marketDataRepository = marketDataRepository,
+        evaluator = evaluator,
+        ioDispatcher = ioDispatcher,
+        defaultDispatcher = defaultDispatcher
     )
 
     private data class BaseFetchKey(
@@ -324,25 +336,20 @@ class ThinkScriptExecutionCoordinator(
                     val validSym = ThinkScriptSanitizer.normalizeAndValidateSecondarySymbol(key.symbol)
                         ?: return@async key to null
                     val candles = semaphore.withPermit {
-                        if (isDemoMode) {
-                            demoChartCandleProvider.buildAlignedDemoCandles(
+                        try {
+                            marketDataRepository.getChartCandles(
                                 symbol = validSym,
                                 timeframe = key.baseTimeframe,
+                                executionMode = if (isDemoMode) ExecutionMode.SHADOW else ExecutionMode.LIVE,
+                                forceRefresh = false,
+                                allowLiveNetwork = !isDemoMode,
                                 anchorEndEpochSeconds = anchorEndEpochSeconds,
-                                minBars = 240
-                            )
-                        } else {
-                            try {
-                                marketDataRepository.getChartCandles(
-                                    symbol = validSym,
-                                    timeframe = key.baseTimeframe,
-                                    forceRefresh = false
-                                ).getOrNull().orEmpty()
-                            } catch (ce: CancellationException) {
-                                throw ce
-                            } catch (_: Throwable) {
-                                emptyList()
-                            }
+                                minDemoBars = 240
+                            ).getOrNull()?.candles.orEmpty()
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            emptyList()
                         }
                     }
                     if (candles.isEmpty()) {

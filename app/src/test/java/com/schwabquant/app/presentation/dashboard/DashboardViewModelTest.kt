@@ -4,18 +4,19 @@ import com.schwabquant.app.core.handoff.GeminiHandoffManager
 import com.schwabquant.app.core.handoff.HandoffResult
 import com.schwabquant.app.core.handoff.PmccShortCallHandoffFormatter
 import com.schwabquant.app.core.quant.BetaSource
-import com.schwabquant.app.core.quant.BetaWeightingCalculator
 import com.schwabquant.app.core.quant.BlackScholesEngine
 import com.schwabquant.app.core.quant.OptionChainParser
 import com.schwabquant.app.core.quant.PortfolioStressCalculator
+import com.schwabquant.app.core.quant.StressIvMode
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
 import com.schwabquant.app.data.remote.dto.OptionChainResponseDto
 import com.schwabquant.app.data.remote.dto.OptionContractDto
-import com.schwabquant.app.data.repository.DemoOptionChainProvider
 import com.schwabquant.app.domain.model.AccountSummary
 import com.schwabquant.app.domain.model.AggregatedGreeks
 import com.schwabquant.app.domain.model.AssetCategory
 import com.schwabquant.app.domain.model.ExecutionMode
+import com.schwabquant.app.domain.model.MarketDataOrigin
+import com.schwabquant.app.domain.model.OptionChainResult
 import com.schwabquant.app.domain.model.OrderDraft
 import com.schwabquant.app.domain.model.OrderLeg
 import com.schwabquant.app.domain.model.OrderSide
@@ -40,8 +41,9 @@ import com.schwabquant.app.domain.repository.PortfolioRepository
 import com.schwabquant.app.domain.usecase.EvaluateExDivRadarUseCase
 import com.schwabquant.app.domain.usecase.EvaluateOptimalShortCallsUseCase
 import com.schwabquant.app.domain.usecase.GeneratePortfolioAdviceUseCase
+import com.schwabquant.app.domain.usecase.PortfolioAnalyticsEngine
 import com.schwabquant.app.domain.usecase.TrackWashSalesUseCase
-import com.schwabquant.app.domain.usecase.ValidatePmccStructureUseCase
+import com.schwabquant.app.presentation.components.PmccShortCallFinder
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -49,6 +51,7 @@ import io.mockk.mockk
 import io.mockk.spyk
 import io.mockk.verify
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -99,10 +102,10 @@ class DashboardViewModelTest {
     private lateinit var orderRepository: OrderRepository
     private lateinit var pmccLedgerRepository: PmccLedgerRepository
     private lateinit var marketDataRepository: MarketDataRepository
-    private lateinit var demoOptionChainProvider: DemoOptionChainProvider
     private lateinit var geminiHandoffManager: GeminiHandoffManager
     private lateinit var trackWashSalesUseCase: TrackWashSalesUseCase
     private lateinit var stagedOrderHolder: StagedOrderHolder
+    private val optionChainParser = OptionChainParser(BlackScholesEngine())
     private val evaluateOptimalShortCallsUseCase = EvaluateOptimalShortCallsUseCase()
 
     private val leaps85 = PmccOptionLeg(
@@ -139,7 +142,6 @@ class DashboardViewModelTest {
         orderRepository = mockk(relaxed = true)
         pmccLedgerRepository = mockk(relaxed = true)
         marketDataRepository = mockk(relaxed = true)
-        demoOptionChainProvider = mockk(relaxed = true)
         geminiHandoffManager = mockk(relaxed = true)
         trackWashSalesUseCase = mockk(relaxed = true)
         stagedOrderHolder = StagedOrderHolder()
@@ -164,9 +166,16 @@ class DashboardViewModelTest {
 
         shadowSnapshotFlow.value = buildNvdaSnapshot(ExecutionMode.SHADOW, "SHADOW_PAPER")
         liveSnapshotFlow.value = null
-        coEvery { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) } returns Result.success(
-            buildNvdaChainDto()
-        )
+        coEvery {
+            marketDataRepository.getSingleTickerOptionChain("NVDA", any(), any(), any(), any())
+        } answers {
+            val mode = secondArg<ExecutionMode>()
+            Result.success(
+                buildNvdaChainResult(
+                    origin = if (mode == ExecutionMode.LIVE) MarketDataOrigin.LIVE else MarketDataOrigin.DEMO
+                )
+            )
+        }
     }
 
     @AfterEach
@@ -194,7 +203,9 @@ class DashboardViewModelTest {
         assertNotNull(secondResult)
         assertEquals(leaps165.symbol, vm.uiState.value.shortCallFinderState?.leapsLeg?.symbol)
 
-        coVerify(exactly = 1) { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) }
+        coVerify(exactly = 1) {
+            marketDataRepository.getSingleTickerOptionChain("NVDA", any(), any(), any(), any())
+        }
     }
 
     @Test
@@ -224,7 +235,9 @@ class DashboardViewModelTest {
         assertFalse(updatedSheet?.filterConfig?.strictBasisSafeOnly ?: true)
         assertTrue(updatedSheet?.result?.candidates?.isNotEmpty() == true)
 
-        coVerify(exactly = 1) { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) }
+        coVerify(exactly = 1) {
+            marketDataRepository.getSingleTickerOptionChain("NVDA", any(), any(), any(), any())
+        }
     }
 
     @Test
@@ -332,16 +345,14 @@ class DashboardViewModelTest {
 
     @Test
     fun `V2-1-1 MEDIUM-2 SHADOW demo fallback chain is never served after switching to LIVE within 60 seconds`() = runTest {
-        coEvery { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) } returnsMany listOf(
-            Result.failure(RuntimeException("offline in shadow")),
-            Result.failure(RuntimeException("live fetch error"))
+        coEvery {
+            marketDataRepository.getSingleTickerOptionChain("NVDA", ExecutionMode.SHADOW, any(), any(), any())
+        } returns Result.success(
+            buildNvdaChainResult(origin = MarketDataOrigin.DEMO_FALLBACK, fetchedAtEpochMs = 1_000L)
         )
-        val demoChain = OptionChainParser(BlackScholesEngine()).parse(buildNvdaChainDto(), fetchedAtEpochMs = 1_000L)
-        every { demoOptionChainProvider.buildDemoData("NVDA", any(), any()) } returns com.schwabquant.app.data.repository.DemoSymbolData(
-            chain = demoChain,
-            volRank = mockk(relaxed = true),
-            sma50 = 140.0
-        )
+        coEvery {
+            marketDataRepository.getSingleTickerOptionChain("NVDA", ExecutionMode.LIVE, any(), any(), any())
+        } returns Result.failure(RuntimeException("live fetch error"))
 
         val vm = createViewModel().apply {
             nowProvider = { 10_000L }
@@ -349,7 +360,7 @@ class DashboardViewModelTest {
         backgroundScope.launch(mainDispatcher) { vm.uiState.collect {} }
         advanceUntilIdle()
 
-        // 1. In SHADOW mode, failure falls back to demoOptionChainProvider and caches under SHADOW
+        // 1. In SHADOW mode, fallback chain is served and cached under SHADOW
         vm.openOptimalShortCallFinder(leaps85)
         advanceUntilIdle()
         assertTrue(vm.uiState.value.shortCallFinderState?.result?.candidates?.isNotEmpty() == true)
@@ -368,7 +379,13 @@ class DashboardViewModelTest {
         assertNotNull(liveSheet)
         assertNull(liveSheet!!.result)
         assertEquals("live fetch error", liveSheet.errorMessage)
-        coVerify(exactly = 2) { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) }
+        assertNotNull(liveSheet.stagingBlockedReason)
+        coVerify(exactly = 1) {
+            marketDataRepository.getSingleTickerOptionChain("NVDA", ExecutionMode.SHADOW, any(), any(), any())
+        }
+        coVerify(exactly = 1) {
+            marketDataRepository.getSingleTickerOptionChain("NVDA", ExecutionMode.LIVE, any(), any(), any())
+        }
     }
 
     @Test
@@ -416,7 +433,9 @@ class DashboardViewModelTest {
         assertEquals(PmccExitAssumption.STC_UNWIND, backToUnwind!!.exitAssumption)
         assertEquals(backToUnwind.minSafeUnwindStrikeAtZeroCredit, backToUnwind.minSafeStrikeAtZeroCredit, 1e-6)
 
-        coVerify(exactly = 1) { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) }
+        coVerify(exactly = 1) {
+            marketDataRepository.getSingleTickerOptionChain("NVDA", any(), any(), any(), any())
+        }
     }
 
     @Test
@@ -424,16 +443,12 @@ class DashboardViewModelTest {
         val standardDispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(standardDispatcher)
         try {
-            val chainGate = CompletableDeferred<Result<OptionChainResponseDto>>()
-            coEvery { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) } coAnswers { chainGate.await() }
-            val demoChain = OptionChainParser(BlackScholesEngine()).parse(buildNvdaChainDto(), fetchedAtEpochMs = 1_000L)
-            every { demoOptionChainProvider.buildDemoData("NVDA", any(), any()) } returns com.schwabquant.app.data.repository.DemoSymbolData(
-                chain = demoChain,
-                volRank = mockk(relaxed = true),
-                sma50 = 140.0
-            )
+            val chainGate = CompletableDeferred<Result<OptionChainResult>>()
+            coEvery {
+                marketDataRepository.getSingleTickerOptionChain("NVDA", ExecutionMode.SHADOW, any(), any(), any())
+            } coAnswers { chainGate.await() }
 
-            val vm = createViewModel().apply {
+            val vm = createViewModel(defaultDispatcher = standardDispatcher).apply {
                 nowProvider = { 7_000_000L }
             }
             val collectJob = backgroundScope.launch(standardDispatcher) { vm.uiState.collect {} }
@@ -449,11 +464,12 @@ class DashboardViewModelTest {
             liveSnapshotFlow.value = buildNvdaSnapshot(ExecutionMode.LIVE, "LIVE_HASH_999")
             testScheduler.runCurrent()
 
-            // Resume failing network fetch; demo provider must NOT run and sheet must not contain demo contracts
-            chainGate.complete(Result.failure(RuntimeException("network timeout")))
+            // Even if in-flight SHADOW call resolves with demo fallback chain, LIVE sheet must stay purged
+            chainGate.complete(
+                Result.success(buildNvdaChainResult(origin = MarketDataOrigin.DEMO_FALLBACK, fetchedAtEpochMs = 1_000L))
+            )
             testScheduler.runCurrent()
 
-            verify(exactly = 0) { demoOptionChainProvider.buildDemoData(any(), any(), any()) }
             assertNull(vm.uiState.value.shortCallFinderState)
             collectJob.cancel()
         } finally {
@@ -466,15 +482,17 @@ class DashboardViewModelTest {
         val standardDispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(standardDispatcher)
         try {
-            val firstGate = CompletableDeferred<Result<OptionChainResponseDto>>()
-            val secondGate = CompletableDeferred<Result<OptionChainResponseDto>>()
+            val firstGate = CompletableDeferred<Result<OptionChainResult>>()
+            val secondGate = CompletableDeferred<Result<OptionChainResult>>()
             var callCount = 0
-            coEvery { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) } coAnswers {
+            coEvery {
+                marketDataRepository.getSingleTickerOptionChain("NVDA", any(), any(), any(), any())
+            } coAnswers {
                 callCount++
                 if (callCount == 1) firstGate.await() else secondGate.await()
             }
 
-            val vm = createViewModel().apply {
+            val vm = createViewModel(defaultDispatcher = standardDispatcher).apply {
                 nowProvider = { 8_000_000L }
             }
             val collectJob = backgroundScope.launch(standardDispatcher) { vm.uiState.collect {} }
@@ -493,9 +511,9 @@ class DashboardViewModelTest {
             testScheduler.runCurrent()
 
             // Complete fetch #2 first, then resume stale fetch #1
-            secondGate.complete(Result.success(buildNvdaChainDto()))
+            secondGate.complete(Result.success(buildNvdaChainResult(origin = MarketDataOrigin.DEMO)))
             testScheduler.runCurrent()
-            firstGate.complete(Result.success(buildNvdaChainDto()))
+            firstGate.complete(Result.success(buildNvdaChainResult(origin = MarketDataOrigin.DEMO)))
             testScheduler.runCurrent()
 
             val finalSheet = vm.uiState.value.shortCallFinderState
@@ -523,7 +541,7 @@ class DashboardViewModelTest {
                 if (callCount == 1) firstRefresh.await() else secondRefresh.await()
             }
 
-            val vm = createViewModel()
+            val vm = createViewModel(defaultDispatcher = standardDispatcher)
             val collectJob = backgroundScope.launch(standardDispatcher) { vm.uiState.collect {} }
             testScheduler.runCurrent()
 
@@ -574,7 +592,7 @@ class DashboardViewModelTest {
                 if (syncCount == 1) firstSync.await() else secondSync.await()
             }
 
-            val vm = createViewModel()
+            val vm = createViewModel(defaultDispatcher = standardDispatcher)
             val collectJob = backgroundScope.launch(standardDispatcher) { vm.uiState.collect {} }
             testScheduler.runCurrent()
 
@@ -623,18 +641,16 @@ class DashboardViewModelTest {
         val standardDispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(standardDispatcher)
         try {
-            coEvery { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) } returnsMany listOf(
-                Result.failure(RuntimeException("offline in shadow")),
-                Result.failure(RuntimeException("live fetch error"))
+            coEvery {
+                marketDataRepository.getSingleTickerOptionChain("NVDA", ExecutionMode.SHADOW, any(), any(), any())
+            } returns Result.success(
+                buildNvdaChainResult(origin = MarketDataOrigin.DEMO_FALLBACK, fetchedAtEpochMs = 1_000L)
             )
-            val demoChain = OptionChainParser(BlackScholesEngine()).parse(buildNvdaChainDto(), fetchedAtEpochMs = 1_000L)
-            every { demoOptionChainProvider.buildDemoData("NVDA", any(), any()) } returns com.schwabquant.app.data.repository.DemoSymbolData(
-                chain = demoChain,
-                volRank = mockk(relaxed = true),
-                sma50 = 140.0
-            )
+            coEvery {
+                marketDataRepository.getSingleTickerOptionChain("NVDA", ExecutionMode.LIVE, any(), any(), any())
+            } returns Result.failure(RuntimeException("live fetch error"))
 
-            val vm = createViewModel().apply {
+            val vm = createViewModel(defaultDispatcher = standardDispatcher).apply {
                 nowProvider = { 10_000L }
             }
             val collector1 = backgroundScope.launch(standardDispatcher) { vm.uiState.collect {} }
@@ -671,7 +687,12 @@ class DashboardViewModelTest {
             assertFalse(liveSheet!!.isDemoChain)
             assertNull(liveSheet.result)
             assertEquals("live fetch error", liveSheet.errorMessage)
-            coVerify(exactly = 2) { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) }
+            coVerify(exactly = 1) {
+                marketDataRepository.getSingleTickerOptionChain("NVDA", ExecutionMode.SHADOW, any(), any(), any())
+            }
+            coVerify(exactly = 1) {
+                marketDataRepository.getSingleTickerOptionChain("NVDA", ExecutionMode.LIVE, any(), any(), any())
+            }
             collector2.cancel()
         } finally {
             Dispatchers.setMain(mainDispatcher)
@@ -681,13 +702,10 @@ class DashboardViewModelTest {
     @Test
     fun `HIGH-1 stageOptimalShortCall blocks staging when sheet isDemoChain is true in LIVE mode`() = runTest {
         stagedOrderHolder = spyk(StagedOrderHolder())
-        coEvery { marketDataRepository.getSingleTickerOptionChain("NVDA", any()) } returns
-            Result.failure(RuntimeException("offline in shadow"))
-        val demoChain = OptionChainParser(BlackScholesEngine()).parse(buildNvdaChainDto(), fetchedAtEpochMs = 1_000L)
-        every { demoOptionChainProvider.buildDemoData("NVDA", any(), any()) } returns com.schwabquant.app.data.repository.DemoSymbolData(
-            chain = demoChain,
-            volRank = mockk(relaxed = true),
-            sma50 = 140.0
+        coEvery {
+            marketDataRepository.getSingleTickerOptionChain("NVDA", ExecutionMode.SHADOW, any(), any(), any())
+        } returns Result.success(
+            buildNvdaChainResult(origin = MarketDataOrigin.DEMO_FALLBACK, fetchedAtEpochMs = 1_000L)
         )
 
         val vm = createViewModel().apply {
@@ -721,7 +739,7 @@ class DashboardViewModelTest {
         Dispatchers.setMain(standardDispatcher)
         try {
             stagedOrderHolder = spyk(StagedOrderHolder())
-            val vm = createViewModel().apply {
+            val vm = createViewModel(defaultDispatcher = standardDispatcher).apply {
                 nowProvider = { 10_000L }
             }
             val collector = backgroundScope.launch(standardDispatcher) { vm.uiState.collect {} }
@@ -910,29 +928,148 @@ class DashboardViewModelTest {
         assertEquals(BigDecimal("270.00"), draft.limitPrice)
     }
 
-    private fun createViewModel(): DashboardViewModel {
+    @Test
+    fun `retryShortCallFinder forces refresh through PmccShortCallFinder`() = runTest {
+        val vm = createViewModel().apply {
+            nowProvider = { 9_000_000L }
+        }
+        backgroundScope.launch(mainDispatcher) { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        vm.openOptimalShortCallFinder(leaps85)
+        advanceUntilIdle()
+        assertNotNull(vm.uiState.value.shortCallFinderState?.result)
+
+        vm.retryShortCallFinder()
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) {
+            marketDataRepository.getSingleTickerOptionChain("NVDA", ExecutionMode.SHADOW, false, true, any())
+        }
+        coVerify(exactly = 1) {
+            marketDataRepository.getSingleTickerOptionChain("NVDA", ExecutionMode.SHADOW, true, true, any())
+        }
+    }
+
+    @Test
+    fun `unrelated UI taps do not recompute heavy PMCC stress exDiv or advice calculations`() = runTest {
         val bs = BlackScholesEngine()
+        val stressSpy = spyk(PortfolioStressCalculator(bs))
+        val analyticsSpy = spyk(PortfolioAnalyticsEngine())
+        val exDivSpy = spyk(EvaluateExDivRadarUseCase())
+        val adviceSpy = spyk(GeneratePortfolioAdviceUseCase(analyticsSpy))
+
+        val vm = createViewModel(
+            portfolioStressCalculator = stressSpy,
+            portfolioAnalyticsEngine = analyticsSpy,
+            evaluateExDivRadarUseCase = exDivSpy,
+            generatePortfolioAdviceUseCase = adviceSpy
+        ).apply {
+            nowProvider = { 10_000_000L }
+        }
+        backgroundScope.launch(mainDispatcher) { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        verify(exactly = 1) { stressSpy.computeStressSummary(any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 1) { analyticsSpy.validatePortfolioPmcc(any(), any(), any(), any(), any()) }
+        verify(exactly = 1) { exDivSpy.invoke(any(), any()) }
+        verify(exactly = 1) { adviceSpy.generateAdviceCards(any(), any(), any()) }
+
+        // Unrelated UI interactions must NOT re-trigger heavy analytics
+        vm.toggleGroupExpanded("NVDA")
+        vm.openOptimalShortCallFinder(leaps85)
+        advanceUntilIdle()
+        vm.updateShortCallFilter(ShortCallFilterConfig(deltaPreset = ShortCallDeltaPreset.WIDE))
+        advanceUntilIdle()
+        vm.copyShortCallAiPacket()
+        vm.consumeSnackbar()
+        vm.dismissOptimalShortCallFinder()
+        advanceUntilIdle()
+
+        verify(exactly = 1) { stressSpy.computeStressSummary(any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 1) { analyticsSpy.validatePortfolioPmcc(any(), any(), any(), any(), any()) }
+        verify(exactly = 1) { exDivSpy.invoke(any(), any()) }
+        verify(exactly = 1) { adviceSpy.generateAdviceCards(any(), any(), any()) }
+
+        // Stress UI controls ONLY re-run stress summary, never PMCC/exDiv/advice
+        vm.toggleVolSkewShock(false)
+        vm.selectStressIvMode(StressIvMode.PARALLEL)
+        advanceUntilIdle()
+
+        verify(exactly = 3) { stressSpy.computeStressSummary(any(), any(), any(), any(), any(), any(), any()) }
+        verify(exactly = 1) { analyticsSpy.validatePortfolioPmcc(any(), any(), any(), any(), any()) }
+        verify(exactly = 1) { exDivSpy.invoke(any(), any()) }
+        verify(exactly = 1) { adviceSpy.generateAdviceCards(any(), any(), any()) }
+    }
+
+    @Test
+    fun `copyShortCallAiPacket redacts accountHash and surfaces snackbar message`() = runTest {
+        executionModeFlow.value = ExecutionMode.LIVE
+        selectedSourceFlow.value = PortfolioDataSource.LIVE_SCHWAB_READ_ONLY
+        liveSnapshotFlow.value = buildNvdaSnapshot(ExecutionMode.LIVE, "LIVE_HASH_999")
+
+        val vm = createViewModel().apply {
+            nowProvider = { 11_000_000L }
+        }
+        backgroundScope.launch(mainDispatcher) { vm.uiState.collect {} }
+        advanceUntilIdle()
+
+        vm.openOptimalShortCallFinder(leaps85)
+        advanceUntilIdle()
+
+        vm.copyShortCallAiPacket()
+        advanceUntilIdle()
+
+        verify(exactly = 1) {
+            geminiHandoffManager.handoffPrompt(
+                prompt = any(),
+                subject = "SchwabQuant NVDA Optimal Short Call",
+                sensitiveValuesToRedact = match { "LIVE_HASH_999" in it }
+            )
+        }
+        assertEquals("Copied prompt", vm.uiState.value.snackbarMessage)
+    }
+
+    private fun createViewModel(
+        defaultDispatcher: CoroutineDispatcher = mainDispatcher,
+        portfolioStressCalculator: PortfolioStressCalculator = PortfolioStressCalculator(BlackScholesEngine()),
+        portfolioAnalyticsEngine: PortfolioAnalyticsEngine = PortfolioAnalyticsEngine(),
+        evaluateExDivRadarUseCase: EvaluateExDivRadarUseCase = EvaluateExDivRadarUseCase(),
+        generatePortfolioAdviceUseCase: GeneratePortfolioAdviceUseCase = GeneratePortfolioAdviceUseCase(portfolioAnalyticsEngine)
+    ): DashboardViewModel {
+        val pmccShortCallFinder = PmccShortCallFinder(
+            marketDataRepository = marketDataRepository,
+            evaluateOptimalShortCallsUseCase = evaluateOptimalShortCallsUseCase,
+            pmccShortCallHandoffFormatter = PmccShortCallHandoffFormatter(),
+            geminiHandoffManager = geminiHandoffManager,
+            stagedOrderHolder = stagedOrderHolder,
+            defaultDispatcher = defaultDispatcher
+        )
         return DashboardViewModel(
             preferences = preferences,
             portfolioRepository = portfolioRepository,
             orderRepository = orderRepository,
             pmccLedgerRepository = pmccLedgerRepository,
-            marketDataRepository = marketDataRepository,
-            optionChainParser = OptionChainParser(bs),
-            demoOptionChainProvider = demoOptionChainProvider,
-            evaluateOptimalShortCallsUseCase = evaluateOptimalShortCallsUseCase,
-            pmccShortCallHandoffFormatter = PmccShortCallHandoffFormatter(),
-            betaWeightingCalculator = BetaWeightingCalculator(bs),
-            portfolioStressCalculator = PortfolioStressCalculator(bs),
-            validatePmccStructureUseCase = ValidatePmccStructureUseCase(),
+            portfolioStressCalculator = portfolioStressCalculator,
+            portfolioAnalyticsEngine = portfolioAnalyticsEngine,
+            pmccShortCallFinder = pmccShortCallFinder,
             trackWashSalesUseCase = trackWashSalesUseCase,
-            evaluateExDivRadarUseCase = EvaluateExDivRadarUseCase(),
-            generatePortfolioAdviceUseCase = GeneratePortfolioAdviceUseCase(),
+            evaluateExDivRadarUseCase = evaluateExDivRadarUseCase,
+            generatePortfolioAdviceUseCase = generatePortfolioAdviceUseCase,
             geminiHandoffManager = geminiHandoffManager,
             regimeStateHolder = RegimeStateHolder(),
             stagedOrderHolder = stagedOrderHolder
         )
     }
+
+    private fun buildNvdaChainResult(
+        origin: MarketDataOrigin = MarketDataOrigin.LIVE,
+        fetchedAtEpochMs: Long = 1_000L
+    ): OptionChainResult = OptionChainResult(
+        symbol = "NVDA",
+        chain = optionChainParser.parse(buildNvdaChainDto(), fetchedAtEpochMs = fetchedAtEpochMs),
+        origin = origin
+    )
 
     private fun buildNvdaSnapshot(
         mode: ExecutionMode,

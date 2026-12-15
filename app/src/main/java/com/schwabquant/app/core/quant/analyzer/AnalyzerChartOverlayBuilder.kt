@@ -70,7 +70,7 @@ object AnalyzerChartOverlayBuilder {
                 )
             }
 
-            val canEmitPositionCost = allowPositionCostLine && report.origin != MarketDataOrigin.DEMO
+            val canEmitPositionCost = allowPositionCostLine && !report.origin.isDemo
             val avgCost = report.positionInvalidation?.avgCost
             if (canEmitPositionCost && avgCost != null && isPositiveFinite(avgCost)) {
                 keyLevels.add(

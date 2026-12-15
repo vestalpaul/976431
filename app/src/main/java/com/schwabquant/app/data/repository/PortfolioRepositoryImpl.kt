@@ -36,6 +36,8 @@ import com.schwabquant.app.domain.model.UnderlyingPositionGroup
 import com.schwabquant.app.domain.repository.MarketDataRepository
 import com.schwabquant.app.domain.repository.PmccLedgerRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
+import com.schwabquant.app.domain.usecase.PortfolioAnalyticsEngine
+import com.schwabquant.app.domain.usecase.PortfolioHealthThresholds
 import com.schwabquant.app.domain.usecase.ValidatePmccStructureUseCase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -69,7 +71,10 @@ class PortfolioRepositoryImpl(
     private val occSymbolFormatter: OccSymbolFormatter,
     private val pmccLedgerRepository: PmccLedgerRepository? = null,
     private val validatePmccStructureUseCase: ValidatePmccStructureUseCase? = null,
-    private val nowProvider: () -> Long = System::currentTimeMillis
+    private val nowProvider: () -> Long = System::currentTimeMillis,
+    private val analyticsEngine: PortfolioAnalyticsEngine = PortfolioAnalyticsEngine(
+        validatePmccStructureUseCase ?: ValidatePmccStructureUseCase()
+    )
 ) : PortfolioRepository {
 
     @Inject
@@ -84,7 +89,8 @@ class PortfolioRepositoryImpl(
         betaWeightingCalculator: BetaWeightingCalculator,
         occSymbolFormatter: OccSymbolFormatter,
         pmccLedgerRepository: PmccLedgerRepository,
-        validatePmccStructureUseCase: ValidatePmccStructureUseCase
+        validatePmccStructureUseCase: ValidatePmccStructureUseCase,
+        analyticsEngine: PortfolioAnalyticsEngine
     ) : this(
         traderApi = traderApi,
         marketDataRepository = marketDataRepository,
@@ -97,7 +103,8 @@ class PortfolioRepositoryImpl(
         occSymbolFormatter = occSymbolFormatter,
         pmccLedgerRepository = pmccLedgerRepository,
         validatePmccStructureUseCase = validatePmccStructureUseCase,
-        nowProvider = System::currentTimeMillis
+        nowProvider = System::currentTimeMillis,
+        analyticsEngine = analyticsEngine
     )
 
     private val stressCalculator = PortfolioStressCalculator(blackScholesEngine)
@@ -954,11 +961,11 @@ class PortfolioRepositoryImpl(
         }
 
         val portfolioAnomalies = mutableListOf<PortfolioAnomaly>()
-        if (netLiq > BigDecimal.ZERO && cashBufferPct < 12.0) {
+        if (netLiq > BigDecimal.ZERO && cashBufferPct < PortfolioHealthThresholds.CASH_BUFFER_WARNING_PCT) {
             portfolioAnomalies += PortfolioAnomaly(
                 type = PortfolioAnomalyType.CASH_BUFFER_BELOW_12_PCT,
                 symbol = null,
-                message = "Cash buffer ${String.format(java.util.Locale.US, "%.1f", cashBufferPct)}% < 12% target reserve"
+                message = "Cash buffer ${String.format(java.util.Locale.US, "%.1f", cashBufferPct)}% < ${PortfolioHealthThresholds.CASH_BUFFER_WARNING_PCT.toInt()}% target reserve"
             )
         }
         if (ledgerSummary != null) {
@@ -1002,8 +1009,7 @@ class PortfolioRepositoryImpl(
                     leg.quantity.toDouble() * (leg.theta ?: 0.0) * mult
                 }
 
-                val isCashOrIndexOnlyGroup = legs.isNotEmpty() &&
-                    legs.all { it.category == AssetCategory.CASH || it.category == AssetCategory.INDEX }
+                val isConcentrationEligible = analyticsEngine.isConcentrationEligible(legs)
                 val activeLeg = legs.firstOrNull {
                     it.category == AssetCategory.EQUITY || it.category == AssetCategory.OPTION
                 } ?: legs.firstOrNull()
@@ -1011,14 +1017,14 @@ class PortfolioRepositoryImpl(
                 val groupBetaSource = activeLeg?.betaSource ?: BetaSource.FUNDAMENTAL
 
                 val groupAnomalies = mutableListOf<PortfolioAnomaly>()
-                if (!isCashOrIndexOnlyGroup && weightPct > 25.0) {
+                if (isConcentrationEligible && weightPct > PortfolioHealthThresholds.TICKER_CONCENTRATION_WARNING_PCT) {
                     groupAnomalies += PortfolioAnomaly(
                         type = PortfolioAnomalyType.CONCENTRATION_OVER_25_PCT,
                         symbol = underlying,
-                        message = ">25% WT (${String.format(java.util.Locale.US, "%.1f", weightPct)}%)"
+                        message = ">${PortfolioHealthThresholds.TICKER_CONCENTRATION_WARNING_PCT.toInt()}% WT (${String.format(java.util.Locale.US, "%.1f", weightPct)}%)"
                     )
                 }
-                if (!isCashOrIndexOnlyGroup && legs.any {
+                if (isConcentrationEligible && legs.any {
                         (it.category == AssetCategory.EQUITY || it.category == AssetCategory.OPTION) &&
                             it.betaSource == BetaSource.FALLBACK_1_0
                     }
@@ -1030,17 +1036,12 @@ class PortfolioRepositoryImpl(
                     )
                 }
                 legs.forEach { leg ->
-                    val dte = leg.daysToExpiration ?: 0
-                    val absDelta = abs(leg.delta ?: 0.0)
-                    if (leg.category == AssetCategory.OPTION &&
-                        leg.quantity > BigDecimal.ZERO &&
-                        dte >= 180 &&
-                        absDelta < 0.65
-                    ) {
+                    if (analyticsEngine.isLeapsDeltaDrift(leg)) {
+                        val absDelta = abs(leg.delta ?: 0.0)
                         groupAnomalies += PortfolioAnomaly(
                             type = PortfolioAnomalyType.LEAPS_LOW_DELTA,
                             symbol = leg.symbol,
-                            message = "LEAPS < 0.65Δ (${String.format(java.util.Locale.US, "%.2f", absDelta)})"
+                            message = "LEAPS < ${String.format(java.util.Locale.US, "%.2f", PortfolioHealthThresholds.LEAPS_MIN_DELTA)}Δ (${String.format(java.util.Locale.US, "%.2f", absDelta)})"
                         )
                     }
                 }
@@ -1082,7 +1083,7 @@ class PortfolioRepositoryImpl(
                 portfolioAnomalies += PortfolioAnomaly(
                     type = PortfolioAnomalyType.NEGATIVE_SKEW,
                     symbol = null,
-                    message = "Negative Payoff Skew (${String.format(java.util.Locale.US, "%.2f", skewVal)}x > 2.0x)"
+                    message = "Negative Payoff Skew (${String.format(java.util.Locale.US, "%.2f", skewVal)}x > ${String.format(java.util.Locale.US, "%.1f", PortfolioHealthThresholds.PAYOFF_SKEW_MAX_RATIO)}x)"
                 )
             }
             if (stressSummary.isUpsideCapped) {
@@ -1090,44 +1091,16 @@ class PortfolioRepositoryImpl(
                 portfolioAnomalies += PortfolioAnomaly(
                     type = PortfolioAnomalyType.UPSIDE_CAPPED,
                     symbol = null,
-                    message = "Upside Capped (${String.format(java.util.Locale.US, "%.0f", capPct)}% < 50% @ +5%)"
+                    message = "Upside Capped (${String.format(java.util.Locale.US, "%.0f", capPct)}% < ${String.format(java.util.Locale.US, "%.0f", PortfolioHealthThresholds.UPSIDE_CAPTURE_MIN_RATIO * 100.0)}% @ +5%)"
                 )
             }
         }
 
-        val spotByUnderlying = buildMap<String, Double> {
-            groups.forEach { g ->
-                if (g.underlyingSpot.isFinite() && g.underlyingSpot > 0.0) {
-                    put(SchwabSymbolNormalizer.toDisplaySymbol(g.underlyingSymbol), g.underlyingSpot)
-                }
-            }
-            positions.forEach { pos ->
-                val key = SchwabSymbolNormalizer.toDisplaySymbol(pos.underlyingSymbol)
-                if (!containsKey(key)) {
-                    val spot = pos.underlyingSpot?.takeIf { it.isFinite() && it > 0.0 }
-                        ?: if (pos.category == AssetCategory.EQUITY) {
-                            pos.markPrice.toDouble().takeIf { it.isFinite() && it > 0.0 }
-                        } else {
-                            null
-                        }
-                    if (spot != null) put(key, spot)
-                }
-            }
-        }
-        val dividendYieldByUnderlying = buildMap<String, Double> {
-            positions.forEach { pos ->
-                val div = pos.divYield?.takeIf { it.isFinite() && it >= 0.0 } ?: return@forEach
-                val key = SchwabSymbolNormalizer.toDisplaySymbol(pos.underlyingSymbol)
-                if (!containsKey(key)) put(key, div)
-            }
-        }
-
         val pmccReport = if (positions.isNotEmpty()) {
-            validatePmccStructureUseCase?.validatePortfolio(
+            analyticsEngine.validatePortfolioPmcc(
                 positions = positions,
-                rollCreditsByLongSymbol = ledgerSummary?.closedRollCreditsByLongSymbol?.takeIf { it.isNotEmpty() },
-                spotByUnderlying = spotByUnderlying,
-                dividendYieldByUnderlying = dividendYieldByUnderlying
+                groups = groups,
+                rollCreditsByLongSymbol = ledgerSummary?.closedRollCreditsByLongSymbol?.takeIf { it.isNotEmpty() }
             )
         } else {
             null
@@ -1194,38 +1167,11 @@ class PortfolioRepositoryImpl(
             )
         }
         val rollCredits = ledgerSummary.closedRollCreditsByLongSymbol.takeIf { it.isNotEmpty() }
-        val spotByUnderlying = buildMap<String, Double> {
-            snapshot.groups.forEach { g ->
-                if (g.underlyingSpot.isFinite() && g.underlyingSpot > 0.0) {
-                    put(SchwabSymbolNormalizer.toDisplaySymbol(g.underlyingSymbol), g.underlyingSpot)
-                }
-            }
-            snapshot.positions.forEach { pos ->
-                val key = SchwabSymbolNormalizer.toDisplaySymbol(pos.underlyingSymbol)
-                if (!containsKey(key)) {
-                    val spot = pos.underlyingSpot?.takeIf { it.isFinite() && it > 0.0 }
-                        ?: if (pos.category == AssetCategory.EQUITY) {
-                            pos.markPrice.toDouble().takeIf { it.isFinite() && it > 0.0 }
-                        } else {
-                            null
-                        }
-                    if (spot != null) put(key, spot)
-                }
-            }
-        }
-        val dividendYieldByUnderlying = buildMap<String, Double> {
-            snapshot.positions.forEach { pos ->
-                val div = pos.divYield?.takeIf { it.isFinite() && it >= 0.0 } ?: return@forEach
-                val key = SchwabSymbolNormalizer.toDisplaySymbol(pos.underlyingSymbol)
-                if (!containsKey(key)) put(key, div)
-            }
-        }
         val updatedPmccReport = if (snapshot.positions.isNotEmpty()) {
-            validatePmccStructureUseCase?.validatePortfolio(
+            analyticsEngine.validatePortfolioPmcc(
                 positions = snapshot.positions,
-                rollCreditsByLongSymbol = rollCredits,
-                spotByUnderlying = spotByUnderlying,
-                dividendYieldByUnderlying = dividendYieldByUnderlying
+                groups = snapshot.groups,
+                rollCreditsByLongSymbol = rollCredits
             )
         } else {
             null

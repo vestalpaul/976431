@@ -10,6 +10,7 @@ import com.schwabquant.app.domain.model.PortfolioSnapshot
 import com.schwabquant.app.domain.model.Position
 import com.schwabquant.app.domain.model.UnderlyingPositionGroup
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -210,5 +211,75 @@ class GeneratePortfolioAdviceUseCaseTest {
         val cards = useCase.generateAdviceCards(snapshot)
         assertTrue(cards.none { it.title.contains("Concentration", ignoreCase = true) })
         assertTrue(cards.none { it.recommendedActionLabel == "Trim Shares" })
+    }
+
+    @Test
+    fun `emits LEAPS_DELTA_DRIFT at 120 DTE boundary and ignores 119 DTE or puts`() {
+        val call119 = Position(
+            symbol = "NVDA  270319C00160000",
+            underlyingSymbol = "NVDA",
+            category = AssetCategory.OPTION,
+            quantity = BigDecimal("1"),
+            averageCost = BigDecimal("20.00"),
+            markPrice = BigDecimal("18.00"),
+            marketValue = BigDecimal("1800.00"),
+            unrealizedPnl = BigDecimal("-200.00"),
+            unrealizedPnlPercent = -10.0,
+            delta = 0.52,
+            isCall = true,
+            strike = 160.0,
+            daysToExpiration = 119
+        )
+        val call120LowDelta = call119.copy(
+            symbol = "AAPL  270320C00210000",
+            underlyingSymbol = "AAPL",
+            strike = 210.0,
+            daysToExpiration = 120
+        )
+        val call120OkDelta = call119.copy(
+            symbol = "MSFT  270320C00400000",
+            underlyingSymbol = "MSFT",
+            delta = 0.65,
+            strike = 400.0,
+            daysToExpiration = 120
+        )
+        val put180 = call119.copy(
+            symbol = "AMD   270618P00140000",
+            underlyingSymbol = "AMD",
+            delta = -0.45,
+            isCall = false,
+            strike = 140.0,
+            daysToExpiration = 180
+        )
+        val snapshot = PortfolioSnapshot(
+            dataSource = PortfolioDataSource.SHADOW_PAPER_LEDGER,
+            accountSummary = AccountSummary(
+                accountHash = "SHADOW_PAPER",
+                maskedAccountNumber = "PAPER-SIM",
+                executionMode = ExecutionMode.SHADOW,
+                netLiquidationValue = BigDecimal("100000.00"),
+                cashBalance = BigDecimal("50000.00"),
+                settledCash = BigDecimal("50000.00"),
+                cashBufferPercent = 50.0,
+                buyingPower = BigDecimal("80000.00"),
+                optionBuyingPower = BigDecimal("50000.00"),
+                dayPnl = BigDecimal.ZERO,
+                dayPnlPercent = 0.0,
+                portfolioSpyBetaWeightedDelta = 20.0,
+                updatedAtEpochMs = 1L
+            ),
+            positions = listOf(call119, call120LowDelta, call120OkDelta, put180),
+            groups = emptyList(),
+            aggregatedGreeks = AggregatedGreeks(),
+            spySpot = 585.0
+        )
+
+        val driftCards = useCase.generateAdviceCards(snapshot)
+            .filter { it.category == AdviceCategory.LEAPS_DELTA_DRIFT }
+        assertEquals(1, driftCards.size)
+        assertEquals("AAPL", driftCards.single().underlyingSymbol)
+        assertFalse(driftCards.any { it.underlyingSymbol == "NVDA" })
+        assertFalse(driftCards.any { it.underlyingSymbol == "MSFT" })
+        assertFalse(driftCards.any { it.underlyingSymbol == "AMD" })
     }
 }

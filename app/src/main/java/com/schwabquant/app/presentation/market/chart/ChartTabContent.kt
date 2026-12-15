@@ -31,7 +31,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -41,7 +40,6 @@ import com.schwabquant.app.core.quant.ChartTimeframe
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.presentation.market.MarketDataOrigin
 import com.schwabquant.app.presentation.market.MarketDetailUiState
-import com.schwabquant.app.presentation.theme.LocalAppThemeType
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
 import java.util.Locale
 
@@ -70,45 +68,6 @@ fun ChartTabContent(
     onToggleFullscreen: () -> Unit = {},
     onToggleRotate: () -> Unit = {}
 ) {
-    val themeType = LocalAppThemeType.current
-    val themePayload = remember(themeType) { ChartThemeMapper.fromAppTheme(themeType) }
-
-    val liveBarUpdate = remember(state.latestLiveBar, themePayload) {
-        state.latestLiveBar?.let { bar -> ChartThemeMapper.buildLiveBarUpdate(bar, themePayload) }
-    }
-
-    val combinedPriceLines = remember(
-        state.baseOverlayPriceLines,
-        state.analyzerChartOverlays,
-        state.previewStrategyLines,
-        state.chandelierTelemetry,
-        state.overlayToggles.showChandelierStop,
-        themePayload
-    ) {
-        val chandelierLine = buildChandelierStopPriceLine(
-            activeStop = state.chandelierTelemetry?.activeStop,
-            enabled = state.overlayToggles.showChandelierStop
-        )
-        val effectiveBaseLines = resolveEffectiveBasePriceLines(
-            baseLines = state.baseOverlayPriceLines,
-            analyzerOverlays = state.analyzerChartOverlays,
-            chandelierStopLine = chandelierLine
-        )
-        val strategyLines = state.previewStrategyLines.mapNotNull { line ->
-            if (!line.price.isFinite() || line.price <= 0.0) return@mapNotNull null
-            val roundedPrice = roundBridgeDouble(line.price)
-            if (!roundedPrice.isFinite() || roundedPrice <= 0.0) return@mapNotNull null
-            JsPriceLine(
-                price = roundedPrice,
-                color = if (line.isBreakeven) "#FFB300" else "#A78BFA",
-                lineWidth = if (line.isBreakeven) 2 else 1,
-                dashed = true,
-                title = line.label
-            )
-        }
-        effectiveBaseLines + strategyLines
-    }
-
     Column(modifier = modifier.fillMaxSize()) {
         if (isCompactMode) {
             CompactFullscreenTopBar(
@@ -310,10 +269,10 @@ fun ChartTabContent(
                 .heightIn(min = if (isCompactMode) 160.dp else 240.dp)
         ) {
             LightweightChartWebView(
-                themePayload = themePayload,
+                themePayload = state.chartThemePayload,
                 chartDataJson = state.chartDataJson,
-                priceLines = combinedPriceLines,
-                liveBarUpdate = liveBarUpdate,
+                priceLines = state.combinedPriceLines,
+                liveBarUpdate = state.liveBarUpdate,
                 chartTimezoneIanaId = state.chartTimezone.ianaId,
                 isIntradayTimeframe = state.timeframe.isIntraday,
                 analyzerOverlaysJson = state.analyzerOverlaysJson,

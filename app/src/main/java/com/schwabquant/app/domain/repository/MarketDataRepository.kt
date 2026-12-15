@@ -6,8 +6,10 @@ import com.schwabquant.app.data.remote.dto.OptionChainResponseDto
 import com.schwabquant.app.data.remote.dto.PriceHistoryResponseDto
 import com.schwabquant.app.data.remote.dto.QuoteEntryDto
 import com.schwabquant.app.domain.model.AssetCategory
+import com.schwabquant.app.domain.model.ChartCandlesResult
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.FundamentalSummary
+import com.schwabquant.app.domain.model.OptionChainResult
 import com.schwabquant.app.domain.model.TwoYearBarsResult
 import com.schwabquant.app.domain.model.Watchlist
 import kotlinx.coroutines.flow.Flow
@@ -31,21 +33,50 @@ interface MarketDataRepository {
         forceRefresh: Boolean = false
     ): Result<Map<String, QuoteEntryDto>>
 
+    @Deprecated("Use mode-isolated getOptionChain(symbol, executionMode, ...)")
     suspend fun getOptionChain(
         symbol: String,
         forceRefresh: Boolean = false
     ): Result<OptionChainResponseDto>
 
+    @Deprecated("Use mode-isolated getSingleTickerOptionChain(symbol, executionMode, ...)")
     suspend fun getSingleTickerOptionChain(
         symbol: String,
         forceRefresh: Boolean = false
     ): Result<OptionChainResponseDto> = getOptionChain(symbol, forceRefresh)
 
+    @Deprecated("Use mode-isolated getChartCandles(symbol, timeframe, executionMode, ...)")
     suspend fun getChartCandles(
         symbol: String,
         timeframe: ChartTimeframe,
         forceRefresh: Boolean = false
     ): Result<List<ChartCandle>> = Result.failure(UnsupportedOperationException("getChartCandles not implemented"))
+
+    suspend fun getChartCandles(
+        symbol: String,
+        timeframe: ChartTimeframe,
+        executionMode: ExecutionMode,
+        forceRefresh: Boolean,
+        allowLiveNetwork: Boolean = true,
+        anchorEndEpochSeconds: Long? = null,
+        minDemoBars: Int = 0
+    ): Result<ChartCandlesResult> = Result.failure(UnsupportedOperationException("getChartCandles not implemented"))
+
+    suspend fun getOptionChain(
+        symbol: String,
+        executionMode: ExecutionMode,
+        forceRefresh: Boolean,
+        allowLiveNetwork: Boolean = true,
+        divYield: Double = 0.0
+    ): Result<OptionChainResult> = Result.failure(UnsupportedOperationException("getOptionChain not implemented"))
+
+    suspend fun getSingleTickerOptionChain(
+        symbol: String,
+        executionMode: ExecutionMode,
+        forceRefresh: Boolean,
+        allowLiveNetwork: Boolean = true,
+        divYield: Double = 0.0
+    ): Result<OptionChainResult> = getOptionChain(symbol, executionMode, forceRefresh, allowLiveNetwork, divYield)
 
     suspend fun getPriceHistory(
         symbol: String,
@@ -60,7 +91,8 @@ interface MarketDataRepository {
         symbol: String,
         tradingDate: LocalDate,
         forceRefresh: Boolean = false
-    ): Result<List<ChartCandle>> = getChartCandles(symbol, ChartTimeframe.D1, forceRefresh)
+    ): Result<List<ChartCandle>> =
+        getChartCandles(symbol, ChartTimeframe.D1, ExecutionMode.LIVE, forceRefresh).map { it.candles }
 
     suspend fun getTwoYearDailyBars(
         symbol: String,

@@ -14,8 +14,10 @@ import com.schwabquant.app.domain.model.PortfolioDataSource
 import com.schwabquant.app.domain.model.PortfolioSnapshot
 import com.schwabquant.app.domain.model.Position
 import com.schwabquant.app.domain.model.RiskRuleCode
+import com.schwabquant.app.domain.model.RiskSeverity
 import com.schwabquant.app.domain.model.TradingSession
 import com.schwabquant.app.domain.model.UnderlyingPositionGroup
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -926,6 +928,74 @@ class EvaluatePreTradeRisksUseCaseTest {
         assertFalse(
             coveredAssessment.warnings.any { it.code == RiskRuleCode.NAKED_SHORT_CALL },
             "100 equity shares must cover 1 SELL_TO_OPEN call without NAKED_SHORT_CALL: ${coveredAssessment.warnings}"
+        )
+    }
+
+    @Test
+    fun `enforces canonical PortfolioHealthThresholds for concentration and cash reserve warning vs critical`() {
+        val baseSnapshot = sampleSnapshot(
+            netLiq = 100_000.0,
+            settledCash = 20_000.0,
+            groups = emptyList()
+        )
+        fun equityDraft(symbol: String, dollars: Double) = OrderDraft(
+            strategyCategory = OrderStrategyCategory.SINGLE_EQUITY,
+            underlyingSymbol = symbol,
+            orderType = OrderType.LIMIT,
+            limitPrice = BigDecimal("100.00"),
+            legs = listOf(OrderLeg(symbol, AssetCategory.EQUITY, OrderSide.BUY, (dollars / 100.0).toInt())),
+            estimatedBpr = dollars
+        )
+
+        // Ticker concentration: 25.0% OK, 26.0% WARNING, 36.0% CRITICAL
+        val ticker25 = useCase.evaluate(equityDraft("JPM", 25_000.0), baseSnapshot.copy(
+            accountSummary = baseSnapshot.accountSummary.copy(settledCash = BigDecimal("50000.00"))
+        ), emptyList(), today = today)
+        assertFalse(ticker25.warnings.any { it.code == RiskRuleCode.CONCENTRATION_BREACH })
+
+        val ticker26 = useCase.evaluate(equityDraft("JPM", 26_000.0), baseSnapshot.copy(
+            accountSummary = baseSnapshot.accountSummary.copy(settledCash = BigDecimal("50000.00"))
+        ), emptyList(), today = today)
+        assertEquals(
+            RiskSeverity.WARNING,
+            ticker26.warnings.first { it.code == RiskRuleCode.CONCENTRATION_BREACH }.severity
+        )
+
+        val ticker36 = useCase.evaluate(equityDraft("JPM", 36_000.0), baseSnapshot.copy(
+            accountSummary = baseSnapshot.accountSummary.copy(settledCash = BigDecimal("50000.00"))
+        ), emptyList(), today = today)
+        assertEquals(
+            RiskSeverity.CRITICAL,
+            ticker36.warnings.first { it.code == RiskRuleCode.CONCENTRATION_BREACH }.severity
+        )
+
+        // Cash reserve: postCash 12.0% OK, 11.9% WARNING, 4.9% CRITICAL (draft price 0/small exposure via cashOutlay)
+        fun cashOnlySnapshot(cash: Double) = sampleSnapshot(
+            netLiq = 100_000.0,
+            settledCash = cash,
+            groups = emptyList()
+        )
+        val cashOutlay8k = OrderDraft(
+            strategyCategory = OrderStrategyCategory.SINGLE_EQUITY,
+            underlyingSymbol = "XOM",
+            orderType = OrderType.LIMIT,
+            limitPrice = BigDecimal("100.00"),
+            legs = listOf(OrderLeg("XOM", AssetCategory.EQUITY, OrderSide.BUY, 80)),
+            estimatedBpr = 8_000.0
+        )
+        val post12 = useCase.evaluate(cashOutlay8k, cashOnlySnapshot(20_000.0), emptyList(), today = today)
+        assertFalse(post12.warnings.any { it.code == RiskRuleCode.LOW_CASH_RESERVE })
+
+        val post11_9 = useCase.evaluate(cashOutlay8k, cashOnlySnapshot(19_900.0), emptyList(), today = today)
+        assertEquals(
+            RiskSeverity.WARNING,
+            post11_9.warnings.first { it.code == RiskRuleCode.LOW_CASH_RESERVE }.severity
+        )
+
+        val post4_9 = useCase.evaluate(cashOutlay8k, cashOnlySnapshot(12_900.0), emptyList(), today = today)
+        assertEquals(
+            RiskSeverity.CRITICAL,
+            post4_9.warnings.first { it.code == RiskRuleCode.LOW_CASH_RESERVE }.severity
         )
     }
 

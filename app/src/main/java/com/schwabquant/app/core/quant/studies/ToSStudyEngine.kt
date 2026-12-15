@@ -51,7 +51,7 @@ class ToSStudyEngine @Inject constructor() {
             return ComputedStudyOutput(
                 instanceId = instance.instanceId,
                 type = instance.type,
-                title = meta.shortName,
+                title = instance.customTitle?.takeIf { it.isNotBlank() } ?: meta.shortName,
                 pane = instance.pane,
                 intradayOnlySkipped = true
             )
@@ -61,7 +61,7 @@ class ToSStudyEngine @Inject constructor() {
         val doubleParams = clampDoubleParams(instance, meta)
         val styles = resolvePlotStyles(instance, meta)
         val styleByKey = styles.associateBy { it.plotKey }
-        val title = formatTitle(meta, intParams, doubleParams)
+        val title = instance.customTitle?.takeIf { it.isNotBlank() } ?: formatTitle(meta, intParams, doubleParams)
 
         if (bars.isEmpty()) {
             return ComputedStudyOutput(

@@ -108,32 +108,6 @@
         scaleMargins: { top: 0.82, bottom: 0.0 }
       });
 
-      function makeLine(color, lineWidth, title) {
-        return mainChart.addLineSeries({
-          color: color,
-          lineWidth: lineWidth || 1,
-          priceLineVisible: false,
-          lastValueVisible: false,
-          crosshairMarkerVisible: false,
-          title: title || ''
-        });
-      }
-
-      const ema9Series = makeLine('#38BDF8', 1.5, 'EMA9');
-      const ema21Series = makeLine('#F59E0B', 1.5, 'EMA21');
-      const sma50Series = makeLine('#A78BFA', 1.5, 'SMA50');
-      const sma200Series = makeLine('#EC4899', 1.5, 'SMA200');
-      const rmaFastSeries = makeLine('#2DD4BF', 1.5, 'RMA9');
-      const rmaSlowSeries = makeLine('#FB7185', 1.5, 'RMA21');
-      const vwapSeries = mainChart.addLineSeries({
-        color: '#FBBF24',
-        lineWidth: 1.5,
-        priceLineVisible: false,
-        lastValueVisible: true,
-        crosshairMarkerVisible: false,
-        title: 'VWAP'
-      });
-
       let activePriceLines = [];
       let analyzerPriceLines = [];
       let analyzerSeries = [];
@@ -153,10 +127,6 @@
       let barLookup = new Map();
       let candleDateToTime = new Map();
       let sortedCandleDates = [];
-      let indLookup = {
-        ema9: new Map(), ema21: new Map(), sma50: new Map(), sma200: new Map(),
-        rmaFast: new Map(), rmaSlow: new Map(), vwap: new Map(), rsi: new Map()
-      };
       let lastTelemetryMs = 0;
       let isSyncingRange = false;
       let isSyncingCrosshair = false;
@@ -983,14 +953,6 @@
           low: candle ? candle.low : barMeta.low,
           close: candle ? candle.close : barMeta.close,
           volume: barMeta ? barMeta.volume : null,
-          ema9: indLookup.ema9.get(t) ?? null,
-          ema21: indLookup.ema21.get(t) ?? null,
-          sma50: indLookup.sma50.get(t) ?? null,
-          sma200: indLookup.sma200.get(t) ?? null,
-          rmaFast: indLookup.rmaFast.get(t) ?? null,
-          rmaSlow: indLookup.rmaSlow.get(t) ?? null,
-          vwap: indLookup.vwap.get(t) ?? null,
-          rsi: indLookup.rsi.get(t) ?? null,
           active: true
         };
         bridge.onCrosshairMove(JSON.stringify(payload));
@@ -1341,23 +1303,6 @@
               sortedCandleDates.push({ isoDate: iso, time: c.time });
             }
           }
-
-          ema9Series.setData(data.ema9 || []);
-          ema21Series.setData(data.ema21 || []);
-          sma50Series.setData(data.sma50 || []);
-          sma200Series.setData(data.sma200 || []);
-          rmaFastSeries.setData(data.rmaFast || []);
-          rmaSlowSeries.setData(data.rmaSlow || []);
-          vwapSeries.setData(data.vwap || []);
-
-          indLookup.ema9 = indexMap(data.ema9);
-          indLookup.ema21 = indexMap(data.ema21);
-          indLookup.sma50 = indexMap(data.sma50);
-          indLookup.sma200 = indexMap(data.sma200);
-          indLookup.rmaFast = indexMap(data.rmaFast);
-          indLookup.rmaSlow = indexMap(data.rmaSlow);
-          indLookup.vwap = indexMap(data.vwap);
-          indLookup.rsi = indexMap(data.rsi);
 
           if (cArr.length === 0) {
             if (typeof candleSeries.setMarkers === 'function') {

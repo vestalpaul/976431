@@ -55,7 +55,11 @@ data class PortfolioAdviceCard(
  * 1) Generates structured, one-tap actionable PortfolioAdviceCard diagnostics with pre-filled OrderDrafts.
  * 2) Generates the institutional Markdown portfolio context packet for zero-API-cost Gemini handoff.
  */
-class GeneratePortfolioAdviceUseCase @Inject constructor() {
+class GeneratePortfolioAdviceUseCase @Inject constructor(
+    private val analyticsEngine: PortfolioAnalyticsEngine
+) {
+
+    constructor() : this(PortfolioAnalyticsEngine())
 
     fun generateAdviceCards(
         snapshot: PortfolioSnapshot?,
@@ -108,19 +112,21 @@ class GeneratePortfolioAdviceUseCase @Inject constructor() {
             .forEach { pos ->
                 val dte = pos.daysToExpiration
                 val absDelta = pos.delta?.let { abs(it) }
-                val triggerDte = dte != null && dte <= 14
-                val triggerDelta = absDelta != null && absDelta >= 0.40
+                val triggerDte = dte != null && dte <= PortfolioHealthThresholds.SHORT_ROLL_TRIGGER_DTE
+                val triggerDelta = absDelta != null && absDelta >= PortfolioHealthThresholds.SHORT_ROLL_TRIGGER_DELTA
                 if (triggerDte || triggerDelta) {
                     val reasons = buildList {
-                        if (triggerDte) add("${dte} DTE <= 14d")
-                        if (triggerDelta) add("|Δ|=${fmt2(absDelta!!)} >= 0.40")
+                        if (triggerDte) add("${dte} DTE <= ${PortfolioHealthThresholds.SHORT_ROLL_TRIGGER_DTE}d")
+                        if (triggerDelta) add("|Δ|=${fmt2(absDelta!!)} >= ${fmt2(PortfolioHealthThresholds.SHORT_ROLL_TRIGGER_DELTA)}")
                     }
                     val btcPrice = pos.markPrice.max(BigDecimal("0.05"))
                         .setScale(2, RoundingMode.HALF_UP)
 
                     cards += PortfolioAdviceCard(
                         id = "roll_${pos.symbol}",
-                        severity = if ((dte ?: 99) <= 7 || (absDelta ?: 0.0) >= 0.55) {
+                        severity = if ((dte ?: 99) <= PortfolioHealthThresholds.SHORT_ROLL_CRITICAL_DTE ||
+                            (absDelta ?: 0.0) >= PortfolioHealthThresholds.SHORT_ROLL_CRITICAL_DELTA
+                        ) {
                             AdviceSeverity.CRITICAL
                         } else {
                             AdviceSeverity.WARNING
@@ -153,7 +159,7 @@ class GeneratePortfolioAdviceUseCase @Inject constructor() {
                 val openCredit = pos.averageCost.toDouble()
                 val mark = pos.markPrice.toDouble()
                 val capturedPct = ((openCredit - mark) / openCredit) * 100.0
-                if (capturedPct >= 50.0) {
+                if (capturedPct >= PortfolioHealthThresholds.SHORT_PROFIT_TAKE_PCT) {
                     val btcPrice = BigDecimal.valueOf(mark.coerceAtLeast(0.01))
                         .setScale(2, RoundingMode.HALF_UP)
                     cards += PortfolioAdviceCard(
@@ -178,13 +184,7 @@ class GeneratePortfolioAdviceUseCase @Inject constructor() {
 
         // 4. LEAPS Delta Drift (< 0.65Δ) recovery mode
         snapshot.positions
-            .filter {
-                it.category == AssetCategory.OPTION &&
-                    it.quantity > BigDecimal.ZERO &&
-                    it.isCall == true &&
-                    (it.daysToExpiration ?: 0) >= 90 &&
-                    (it.delta ?: 1.0) < 0.65
-            }
+            .filter { analyticsEngine.isLeapsDeltaDrift(it) }
             .forEach { leaps ->
                 cards += PortfolioAdviceCard(
                     id = "leaps_drift_${leaps.symbol}",
@@ -192,7 +192,7 @@ class GeneratePortfolioAdviceUseCase @Inject constructor() {
                     category = AdviceCategory.LEAPS_DELTA_DRIFT,
                     underlyingSymbol = leaps.underlyingSymbol,
                     title = "LEAPS Delta Drift: ${leaps.symbol} (Δ=${fmt2(leaps.delta ?: 0.0)})",
-                    rationale = "Long ${leaps.daysToExpiration} DTE call delta drifted below 0.65Δ. Switch short calls to conservative 0.18–0.24Δ recovery mode and NEVER sell strikes below your long strike ($${fmt2(leaps.strike ?: 0.0)}).",
+                    rationale = "Long ${leaps.daysToExpiration} DTE call delta drifted below ${fmt2(PortfolioHealthThresholds.LEAPS_MIN_DELTA)}Δ. Switch short calls to conservative 0.18–0.24Δ recovery mode and NEVER sell strikes below your long strike ($${fmt2(leaps.strike ?: 0.0)}).",
                     recommendedActionLabel = null,
                     orderDraft = null
                 )
@@ -212,28 +212,33 @@ class GeneratePortfolioAdviceUseCase @Inject constructor() {
             )
         }
 
-        val targetCashFloor = if (regime?.redCount != null && regime.redCount >= 4) 30.0 else 12.0
-        if (netLiq > 0.0 && summary.cashBufferPercent < 12.0) {
+        val targetCashFloor = if (regime?.redCount != null &&
+            regime.redCount >= PortfolioHealthThresholds.BEAR_REGIME_MIN_RED_COUNT
+        ) {
+            PortfolioHealthThresholds.BEAR_REGIME_TARGET_CASH_PCT
+        } else {
+            PortfolioHealthThresholds.CASH_BUFFER_WARNING_PCT
+        }
+        if (netLiq > 0.0 && summary.cashBufferPercent < PortfolioHealthThresholds.CASH_BUFFER_WARNING_PCT) {
             cards += PortfolioAdviceCard(
                 id = "cash_buffer_low",
                 severity = AdviceSeverity.WARNING,
                 category = AdviceCategory.PORTFOLIO_HEALTH,
                 underlyingSymbol = null,
-                title = "Low Cash Reserve (${fmt1(summary.cashBufferPercent)}% < 12%)",
-                rationale = "Settled cash ($${summary.settledCash}) sits below the 12% baseline reserve (active target ${fmt0(targetCashFloor)}%). Defer new debit entries until cash rebuilds.",
+                title = "Low Cash Reserve (${fmt1(summary.cashBufferPercent)}% < ${fmt0(PortfolioHealthThresholds.CASH_BUFFER_WARNING_PCT)}%)",
+                rationale = "Settled cash ($${summary.settledCash}) sits below the ${fmt0(PortfolioHealthThresholds.CASH_BUFFER_WARNING_PCT)}% baseline reserve (active target ${fmt0(targetCashFloor)}%). Defer new debit entries until cash rebuilds.",
                 recommendedActionLabel = null,
                 orderDraft = null
             )
         }
 
-        val concentrationEligibleGroups = snapshot.groups.filterNot { group ->
-            group.legs.isNotEmpty() &&
-                group.legs.all { it.category == AssetCategory.CASH || it.category == AssetCategory.INDEX }
+        val concentrationEligibleGroups = snapshot.groups.filter {
+            analyticsEngine.isConcentrationEligible(it)
         }
 
         // Ticker > 25% concentration
         concentrationEligibleGroups
-            .filter { it.weightPercent > 25.0 }
+            .filter { it.weightPercent > PortfolioHealthThresholds.TICKER_CONCENTRATION_WARNING_PCT }
             .forEach { group ->
                 val equityLeg = group.legs.firstOrNull {
                     it.category == AssetCategory.EQUITY && it.quantity > BigDecimal.ZERO
@@ -270,7 +275,7 @@ class GeneratePortfolioAdviceUseCase @Inject constructor() {
                     severity = AdviceSeverity.WARNING,
                     category = AdviceCategory.PORTFOLIO_HEALTH,
                     underlyingSymbol = group.underlyingSymbol,
-                    title = "Ticker Concentration: ${group.underlyingSymbol} (${fmt1(group.weightPercent)}% > 25%)",
+                    title = "Ticker Concentration: ${group.underlyingSymbol} (${fmt1(group.weightPercent)}% > ${fmt0(PortfolioHealthThresholds.TICKER_CONCENTRATION_WARNING_PCT)}%)",
                     rationale = "${group.underlyingSymbol} consumes ${fmt1(group.weightPercent)}% of Net Liq ($${group.totalMarketValue}). Trim partial exposure or avoid adding correlated beta.",
                     recommendedActionLabel = if (trimDraft != null) "Trim Shares" else null,
                     orderDraft = trimDraft
@@ -283,13 +288,13 @@ class GeneratePortfolioAdviceUseCase @Inject constructor() {
                 .groupBy { TickerSectorMap.sectorFor(it.underlyingSymbol) }
                 .forEach { (sector, groups) ->
                     val sectorWeight = (groups.sumOf { it.totalMarketValue.toDouble() } / netLiq) * 100.0
-                    if (sectorWeight > 40.0) {
+                    if (sectorWeight > PortfolioHealthThresholds.SECTOR_CONCENTRATION_WARNING_PCT) {
                         cards += PortfolioAdviceCard(
                             id = "conc_sector_$sector",
                             severity = AdviceSeverity.WARNING,
                             category = AdviceCategory.PORTFOLIO_HEALTH,
                             underlyingSymbol = groups.firstOrNull()?.underlyingSymbol,
-                            title = "Sector Concentration: $sector (${fmt1(sectorWeight)}% > 40%)",
+                            title = "Sector Concentration: $sector (${fmt1(sectorWeight)}% > ${fmt0(PortfolioHealthThresholds.SECTOR_CONCENTRATION_WARNING_PCT)}%)",
                             rationale = "Combined $sector positions (${groups.joinToString { it.underlyingSymbol }}) total ${fmt1(sectorWeight)}% of Net Liq. Diversify new entries into uncorrelated sectors.",
                             recommendedActionLabel = null,
                             orderDraft = null
@@ -404,10 +409,10 @@ class GeneratePortfolioAdviceUseCase @Inject constructor() {
                     val captureText = stressSummary.upsideCapture5?.let { "${fmt0(it * 100.0)}%" } ?: "N/A"
                     appendLine("- **Payoff Skew (-15%/+15%):** $skewText | **Upside Capture (+5%):** $captureText")
                     if (stressSummary.isNegativeSkew) {
-                        appendLine("- **⚠️ NEGATIVE_SKEW:** Downside -15% loss exceeds 2.0x +15% upside.")
+                        appendLine("- **⚠️ NEGATIVE_SKEW:** Downside -15% loss exceeds ${fmt1(PortfolioHealthThresholds.PAYOFF_SKEW_MAX_RATIO)}x +15% upside.")
                     }
                     if (stressSummary.isUpsideCapped) {
-                        appendLine("- **⚠️ UPSIDE_CAPPED:** +5% rally captures < 50% of linear β-delta upside.")
+                        appendLine("- **⚠️ UPSIDE_CAPPED:** +5% rally captures < ${fmt0(PortfolioHealthThresholds.UPSIDE_CAPTURE_MIN_RATIO * 100.0)}% of linear β-delta upside.")
                     }
                 }
                 appendLine("| SPY Shock | IV Shift | Projected P&L | Portfolio % |")

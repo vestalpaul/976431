@@ -39,7 +39,8 @@ class EvaluatePreTradeRisksUseCase(
     private val evaluateExDivRadarUseCase: EvaluateExDivRadarUseCase = EvaluateExDivRadarUseCase(),
     private val occSymbolFormatter: OccSymbolFormatter = OccSymbolFormatter(),
     private val validatePmccStructureUseCase: ValidatePmccStructureUseCase = ValidatePmccStructureUseCase(),
-    private val zoneId: ZoneId = NY_ZONE
+    private val zoneId: ZoneId = NY_ZONE,
+    private val analyticsEngine: PortfolioAnalyticsEngine = PortfolioAnalyticsEngine(validatePmccStructureUseCase)
 ) {
 
     @Inject
@@ -47,13 +48,15 @@ class EvaluatePreTradeRisksUseCase(
         washSaleDao: WashSaleDao,
         evaluateExDivRadarUseCase: EvaluateExDivRadarUseCase,
         occSymbolFormatter: OccSymbolFormatter,
-        validatePmccStructureUseCase: ValidatePmccStructureUseCase
+        validatePmccStructureUseCase: ValidatePmccStructureUseCase,
+        analyticsEngine: PortfolioAnalyticsEngine
     ) : this(
         washSaleDao = washSaleDao,
         evaluateExDivRadarUseCase = evaluateExDivRadarUseCase,
         occSymbolFormatter = occSymbolFormatter,
         validatePmccStructureUseCase = validatePmccStructureUseCase,
-        zoneId = NY_ZONE
+        zoneId = NY_ZONE,
+        analyticsEngine = analyticsEngine
     )
 
     suspend operator fun invoke(
@@ -88,7 +91,7 @@ class EvaluatePreTradeRisksUseCase(
             warnings += RiskWarning(
                 code = RiskRuleCode.PORTFOLIO_TELEMETRY_UNAVAILABLE,
                 severity = RiskSeverity.WARNING,
-                plainEnglishImpact = "Live Schwab account balances and open positions could not be loaded. Reg-T margin borrow, ticker/sector concentration, settled cash reserve (< 12%), and ex-dividend assignment checks could not be verified.",
+                plainEnglishImpact = "Live Schwab account balances and open positions could not be loaded. Reg-T margin borrow, ticker/sector concentration, settled cash reserve (< ${fmt0(PortfolioHealthThresholds.CASH_BUFFER_WARNING_PCT)}%), and ex-dividend assignment checks could not be verified.",
                 metricDetail = "Live Portfolio Snapshot Unavailable"
             )
         }
@@ -268,38 +271,20 @@ class EvaluatePreTradeRisksUseCase(
 
         val primaryShort = uncoveredDraftShorts.first()
         val cleanUnderlying = primaryShort.underlying
-        val spotByUnderlying = buildMap<String, Double> {
-            snapshot.groups.forEach { g ->
-                if (g.underlyingSpot.isFinite() && g.underlyingSpot > 0.0) {
-                    put(SchwabSymbolNormalizer.toDisplaySymbol(g.underlyingSymbol), g.underlyingSpot)
-                }
-            }
-            snapshot.positions.forEach { pos ->
-                val key = SchwabSymbolNormalizer.toDisplaySymbol(pos.underlyingSymbol)
-                if (!containsKey(key)) {
-                    val spot = pos.underlyingSpot?.takeIf { it.isFinite() && it > 0.0 }
-                        ?: if (pos.category == AssetCategory.EQUITY) {
-                            pos.markPrice.toDouble().takeIf { it.isFinite() && it > 0.0 }
-                        } else {
-                            null
-                        }
-                    if (spot != null) put(key, spot)
-                }
-            }
-        }
-        val dividendYieldByUnderlying = buildMap<String, Double> {
-            snapshot.positions.forEach { pos ->
-                val div = pos.divYield?.takeIf { it.isFinite() && it >= 0.0 } ?: return@forEach
-                val key = SchwabSymbolNormalizer.toDisplaySymbol(pos.underlyingSymbol)
-                if (!containsKey(key)) put(key, div)
-            }
-        }
-        val rollCredits = snapshot.closedRollCreditsByLongSymbol.takeIf { it.isNotEmpty() }
-        val snapshotReport = snapshot.pmccReport ?: validatePmccStructureUseCase.validatePortfolio(
+        val spotByUnderlying = analyticsEngine.extractSpotByUnderlying(
             positions = snapshot.positions,
+            groups = snapshot.groups
+        )
+        val dividendYieldByUnderlying = analyticsEngine.extractDividendYieldByUnderlying(
+            positions = snapshot.positions
+        )
+        val rollCredits = snapshot.closedRollCreditsByLongSymbol.takeIf { it.isNotEmpty() }
+        val snapshotReport = snapshot.pmccReport ?: analyticsEngine.validatePortfolioPmcc(
+            positions = snapshot.positions,
+            groups = snapshot.groups,
             rollCreditsByLongSymbol = rollCredits,
-            spotByUnderlying = spotByUnderlying,
-            dividendYieldByUnderlying = dividendYieldByUnderlying
+            explicitSpots = spotByUnderlying,
+            explicitDivYields = dividendYieldByUnderlying
         )
         val matchingPairs = snapshotReport.pairs.filter { it.underlying == cleanUnderlying }
         val matchingUnhedgedLeaps = snapshotReport.unhedgedLeaps.filter { it.underlying == cleanUnderlying }
@@ -423,7 +408,7 @@ class EvaluatePreTradeRisksUseCase(
                 OrderType.NET_DEBIT -> -(draft.limitPrice?.toDouble() ?: draft.estimatedMid ?: 0.0)
                 else -> candidateShort.avgCost - (btcOrderLeg.estimatedUnitPrice?.toDouble() ?: 0.0)
             }
-            validatePmccStructureUseCase.validateCandidateRoll(
+            analyticsEngine.validateCandidateRoll(
                 existingPair = targetPair,
                 newShortLeg = candidateShort,
                 netRollCredit = netRollCredit,
@@ -437,7 +422,7 @@ class EvaluatePreTradeRisksUseCase(
             } else {
                 matchingUnhedgedLeaps
             }
-            validatePmccStructureUseCase.validatePmccBook(
+            analyticsEngine.validatePmccBook(
                 optionLegs = baselineLegs + draftLongCalls + candidateShorts,
                 rollCreditsByLongSymbol = rollCredits,
                 spotByUnderlying = spotByUnderlying,
@@ -445,7 +430,7 @@ class EvaluatePreTradeRisksUseCase(
             )
         } else if (matchingUnhedgedLeaps.isNotEmpty()) {
             val targetLeaps = matchingUnhedgedLeaps.first()
-            validatePmccStructureUseCase.validatePmccBook(
+            analyticsEngine.validatePmccBook(
                 optionLegs = listOf(targetLeaps) + candidateShorts,
                 rollCreditsByLongSymbol = rollCredits,
                 spotByUnderlying = spotByUnderlying,
@@ -453,7 +438,7 @@ class EvaluatePreTradeRisksUseCase(
             )
         } else {
             val existingLegs = matchingPairs.flatMap { listOf(it.longLeg, it.shortLeg) }
-            validatePmccStructureUseCase.validatePmccBook(
+            analyticsEngine.validatePmccBook(
                 optionLegs = existingLegs + candidateShorts,
                 rollCreditsByLongSymbol = rollCredits,
                 spotByUnderlying = spotByUnderlying,
@@ -515,9 +500,8 @@ class EvaluatePreTradeRisksUseCase(
 
         // Rule 5: CONCENTRATION_BREACH (ticker > 25% OR sector > 40%)
         if (addedExposure > 0.0) {
-            val concentrationEligibleGroups = snapshot.groups.filterNot { group ->
-                group.legs.isNotEmpty() &&
-                    group.legs.all { it.category == AssetCategory.CASH || it.category == AssetCategory.INDEX }
+            val concentrationEligibleGroups = snapshot.groups.filter {
+                analyticsEngine.isConcentrationEligible(it)
             }
             val cleanUnderlying = SchwabSymbolNormalizer.toDisplaySymbol(draft.underlyingSymbol)
             val existingTickerVal = concentrationEligibleGroups
@@ -533,14 +517,26 @@ class EvaluatePreTradeRisksUseCase(
             val postSectorVal = existingSectorVal + addedExposure
             val postSectorPct = (postSectorVal / netLiq) * 100.0
 
-            if (postTickerPct > 25.0 || postSectorPct > 40.0) {
+            if (postTickerPct > PortfolioHealthThresholds.TICKER_CONCENTRATION_WARNING_PCT ||
+                postSectorPct > PortfolioHealthThresholds.SECTOR_CONCENTRATION_WARNING_PCT
+            ) {
                 val reasons = buildList {
-                    if (postTickerPct > 25.0) add("$cleanUnderlying = ${fmt1(postTickerPct)}% (> 25%)")
-                    if (postSectorPct > 40.0) add("$sector sector = ${fmt1(postSectorPct)}% (> 40%)")
+                    if (postTickerPct > PortfolioHealthThresholds.TICKER_CONCENTRATION_WARNING_PCT) {
+                        add("$cleanUnderlying = ${fmt1(postTickerPct)}% (> ${fmt0(PortfolioHealthThresholds.TICKER_CONCENTRATION_WARNING_PCT)}%)")
+                    }
+                    if (postSectorPct > PortfolioHealthThresholds.SECTOR_CONCENTRATION_WARNING_PCT) {
+                        add("$sector sector = ${fmt1(postSectorPct)}% (> ${fmt0(PortfolioHealthThresholds.SECTOR_CONCENTRATION_WARNING_PCT)}%)")
+                    }
                 }
                 warnings += RiskWarning(
                     code = RiskRuleCode.CONCENTRATION_BREACH,
-                    severity = if (postTickerPct > 35.0 || postSectorPct > 50.0) RiskSeverity.CRITICAL else RiskSeverity.WARNING,
+                    severity = if (postTickerPct > PortfolioHealthThresholds.TICKER_CONCENTRATION_CRITICAL_PCT ||
+                        postSectorPct > PortfolioHealthThresholds.SECTOR_CONCENTRATION_CRITICAL_PCT
+                    ) {
+                        RiskSeverity.CRITICAL
+                    } else {
+                        RiskSeverity.WARNING
+                    },
                     plainEnglishImpact = "Post-trade portfolio exposure breaches concentration caps: ${reasons.joinToString("; ")}.",
                     metricDetail = reasons.joinToString(" | ")
                 )
@@ -551,12 +547,16 @@ class EvaluatePreTradeRisksUseCase(
         if (cashOutlay > 0.0) {
             val postCash = settledCash - cashOutlay
             val postCashPct = (postCash / netLiq) * 100.0
-            if (postCashPct < 12.0) {
+            if (postCashPct < PortfolioHealthThresholds.CASH_BUFFER_WARNING_PCT) {
                 warnings += RiskWarning(
                     code = RiskRuleCode.LOW_CASH_RESERVE,
-                    severity = if (postCashPct < 5.0) RiskSeverity.CRITICAL else RiskSeverity.WARNING,
-                    plainEnglishImpact = "Remaining settled cash ($${fmt0(postCash)}) drops to ${fmt1(postCashPct)}% of Net Liq, below the 12% cash cushion floor.",
-                    metricDetail = "Post-Trade Cash ${fmt1(postCashPct)}% (< 12.0%)"
+                    severity = if (postCashPct < PortfolioHealthThresholds.CASH_BUFFER_CRITICAL_PCT) {
+                        RiskSeverity.CRITICAL
+                    } else {
+                        RiskSeverity.WARNING
+                    },
+                    plainEnglishImpact = "Remaining settled cash ($${fmt0(postCash)}) drops to ${fmt1(postCashPct)}% of Net Liq, below the ${fmt0(PortfolioHealthThresholds.CASH_BUFFER_WARNING_PCT)}% cash cushion floor.",
+                    metricDetail = "Post-Trade Cash ${fmt1(postCashPct)}% (< ${fmt1(PortfolioHealthThresholds.CASH_BUFFER_WARNING_PCT)}%)"
                 )
             }
         }

@@ -4,10 +4,11 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.schwabquant.app.core.handoff.GeminiHandoffManager
 import com.schwabquant.app.core.handoff.OptimizerDeepAnalysisFormatter
+import com.schwabquant.app.core.handoff.PmccShortCallHandoffFormatter
 import com.schwabquant.app.core.quant.ChartCandle
-import com.schwabquant.app.core.quant.ChartIndicatorCalculator
 import com.schwabquant.app.core.quant.ChartTimeframe
 import com.schwabquant.app.core.quant.ChartTimezoneCatalog
+import com.schwabquant.app.core.quant.IntradayCandleSanitizer
 import com.schwabquant.app.core.quant.OptionChainParser
 import com.schwabquant.app.core.quant.OptionsChainBoardBuilder
 import com.schwabquant.app.core.quant.SpreadDraftAssembler
@@ -39,11 +40,14 @@ import com.schwabquant.app.core.quant.thinkscript.ThinkScriptEvaluator
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptTemplates
 import com.schwabquant.app.domain.model.AccountSummary
 import com.schwabquant.app.domain.model.AssetCategory
+import com.schwabquant.app.domain.model.ChartCandlesResult
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.FundamentalSummary
+import com.schwabquant.app.domain.model.MarketDataOrigin
 import com.schwabquant.app.domain.model.MarketNewsFeedResult
 import com.schwabquant.app.domain.model.MarketNewsItem
 import com.schwabquant.app.domain.model.NewsSourceCategory
+import com.schwabquant.app.domain.model.OptionChainResult
 import com.schwabquant.app.domain.model.OrderSide
 import com.schwabquant.app.domain.model.OptimizerRiskProfile
 import com.schwabquant.app.domain.model.Position
@@ -62,15 +66,17 @@ import com.schwabquant.app.domain.repository.PortfolioRepository
 import com.schwabquant.app.domain.repository.PmccLedgerRepository
 import com.schwabquant.app.domain.repository.SentinelRepository
 import com.schwabquant.app.domain.usecase.AnalyzeSingleTickerStrategiesUseCase
+import com.schwabquant.app.domain.usecase.EvaluateOptimalShortCallsUseCase
 import com.schwabquant.app.domain.usecase.LoadStockAnalyzerSignalsUseCase
 import com.schwabquant.app.domain.usecase.MarketSessionResolver
-import com.schwabquant.app.presentation.market.chart.ChartBridgePayloadBuilder
+import com.schwabquant.app.domain.usecase.PortfolioAnalyticsEngine
+import com.schwabquant.app.presentation.components.PmccShortCallFinder
 import com.schwabquant.app.presentation.market.chart.ChartDataPayload
+import com.schwabquant.app.presentation.market.chart.ChartRenderPipeline
 import com.schwabquant.app.presentation.market.chart.ChartStudiesBridgePayload
 import com.schwabquant.app.presentation.market.chart.CrosshairTelemetry
 import com.schwabquant.app.presentation.market.chart.JsPriceLine
-import com.schwabquant.app.presentation.market.chart.buildChandelierStopPriceLine
-import com.schwabquant.app.presentation.market.chart.resolveEffectiveBasePriceLines
+import com.schwabquant.app.presentation.market.chart.StudyWorkspaceAction
 import com.schwabquant.app.presentation.market.chart.sanitizeJsonForJsLiteral
 import com.schwabquant.app.presentation.navigation.NavRoutes
 import kotlinx.serialization.json.Json
@@ -530,6 +536,66 @@ class MarketDetailViewModelTest {
     }
 
     @Test
+    fun `SHADOW to LIVE purges open demo shortCallFinderState and blocks demo chain reuse on reopen and filter update`() = runTest {
+        val leapsPos = nvdaOptionPos(
+            symbol = "NVDA  280121C00085000",
+            qty = "1",
+            strike = 85.0,
+            dte = 422,
+            avgCost = "71.91",
+            mark = "73.00",
+            delta = 0.88,
+            exp = "2028-01-21"
+        )
+        val harness = createHarness(
+            symbol = "NVDA",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            positions = listOf(leapsPos),
+            chainResult = Result.failure(RuntimeException("503 live chain unavailable")),
+            initialExecutionMode = ExecutionMode.SHADOW
+        )
+        awaitInitialLoad(harness.viewModel)
+
+        harness.viewModel.openHeldLeapsShortCallFinder()
+        testScheduler.advanceUntilIdle()
+        val shadowSheet = harness.viewModel.uiState.value.shortCallFinderState
+        assertNotNull(shadowSheet)
+        assertTrue(shadowSheet!!.isDemoChain)
+        val demoCandidate = shadowSheet.result?.candidates?.firstOrNull()
+        assertNotNull(demoCandidate)
+
+        harness.executionModeFlow.value = ExecutionMode.LIVE
+        testScheduler.advanceUntilIdle()
+        awaitInitialLoad(harness.viewModel)
+
+        val liveState = harness.viewModel.uiState.value
+        assertEquals(ExecutionMode.LIVE, liveState.executionMode)
+        assertNull(liveState.shortCallFinderState)
+        assertFalse(liveState.isShowingDemoData)
+
+        harness.viewModel.stageOptimalShortCall(demoCandidate!!)
+        testScheduler.runCurrent()
+        assertNull(harness.stagedOrderHolder.activeOrderDraft.value)
+
+        harness.viewModel.openHeldLeapsShortCallFinder()
+        testScheduler.advanceUntilIdle()
+        val liveSheet = harness.viewModel.uiState.value.shortCallFinderState
+        assertNotNull(liveSheet)
+        assertFalse(liveSheet!!.isDemoChain)
+        assertNull(liveSheet.result)
+        assertNotNull(liveSheet.errorMessage)
+        assertNotNull(liveSheet.stagingBlockedReason)
+
+        harness.viewModel.updateShortCallFilter(ShortCallFilterConfig())
+        testScheduler.advanceUntilIdle()
+        val filteredSheet = harness.viewModel.uiState.value.shortCallFinderState
+        assertNotNull(filteredSheet)
+        assertFalse(filteredSheet!!.isDemoChain)
+        assertNull(filteredSheet.result)
+        assertNull(harness.stagedOrderHolder.activeOrderDraft.value)
+    }
+
+    @Test
     fun `V2-2-1 MEDIUM-1 switchTicker clears prior chain state and prevents cross-ticker chain reuse`() = runTest {
         val leapsPos = nvdaOptionPos(
             symbol = "NVDA  280121C00085000",
@@ -556,7 +622,7 @@ class MarketDetailViewModelTest {
         assertEquals("NVDA", harness.viewModel.uiState.value.optimizationReport?.symbol)
 
         coEvery {
-            harness.marketDataRepository.getSingleTickerOptionChain("AAPL", any())
+            harness.marketDataRepository.getSingleTickerOptionChain("AAPL", any(), any(), any(), any())
         } returns Result.failure(RuntimeException("AAPL fetch failed"))
 
         harness.viewModel.switchTicker("AAPL")
@@ -667,8 +733,14 @@ class MarketDetailViewModelTest {
             assertFalse(nvdaSettled.isComputingOptimizer)
 
             coEvery {
-                harness.marketDataRepository.getSingleTickerOptionChain("AAPL", any())
-            } returns Result.success(aaplChainDto)
+                harness.marketDataRepository.getSingleTickerOptionChain("AAPL", any(), any(), any(), any())
+            } returns Result.success(
+                OptionChainResult(
+                    symbol = "AAPL",
+                    chain = OptionChainParser().parse(aaplChainDto),
+                    origin = MarketDataOrigin.LIVE
+                )
+            )
 
             harness.viewModel.switchTicker("AAPL")
             awaitInitialLoad(harness.viewModel)
@@ -709,7 +781,7 @@ class MarketDetailViewModelTest {
         awaitInitialLoad(harness.viewModel)
 
         val demoState = harness.viewModel.uiState.value
-        assertEquals(MarketDataOrigin.DEMO, demoState.chainDataOrigin)
+        assertEquals(MarketDataOrigin.DEMO_FALLBACK, demoState.chainDataOrigin)
         assertTrue(demoState.isShowingDemoData)
         val staleDemoContract = demoState.chainBoard!!.sections.first().rows.firstNotNullOf { it.call }
 
@@ -743,8 +815,14 @@ class MarketDetailViewModelTest {
             )
         )
         coEvery {
-            harness.marketDataRepository.getSingleTickerOptionChain("NVDA", any())
-        } returns Result.success(liveChainMatchingSymbol)
+            harness.marketDataRepository.getSingleTickerOptionChain("NVDA", any(), any(), any(), any())
+        } returns Result.success(
+            OptionChainResult(
+                symbol = "NVDA",
+                chain = OptionChainParser().parse(liveChainMatchingSymbol),
+                origin = MarketDataOrigin.LIVE
+            )
+        )
 
         harness.viewModel.openHeldLeapsShortCallFinder()
         testScheduler.advanceUntilIdle()
@@ -1512,7 +1590,7 @@ class MarketDetailViewModelTest {
                 title = "SL"
             )
             assertTrue(
-                resolveEffectiveBasePriceLines(baseWithTrigger, initialState.analyzerChartOverlays)
+                ChartRenderPipeline.resolveEffectiveBasePriceLines(baseWithTrigger, initialState.analyzerChartOverlays)
                     .any { it.title == "AVG" }
             )
 
@@ -1528,7 +1606,7 @@ class MarketDetailViewModelTest {
                     it.style == AnalyzerChartOverlayBuilder.STYLE_POSITION_COST && it.label == "AVG COST"
                 }
             )
-            val filteredWithTrigger = resolveEffectiveBasePriceLines(
+            val filteredWithTrigger = ChartRenderPipeline.resolveEffectiveBasePriceLines(
                 baseLines = stateLevelsOn.baseOverlayPriceLines + JsPriceLine(
                     price = 95.0,
                     color = "#FF5252",
@@ -1547,7 +1625,7 @@ class MarketDetailViewModelTest {
 
             val stateLevelsOff = harness.viewModel.uiState.value
             assertTrue(
-                resolveEffectiveBasePriceLines(
+                ChartRenderPipeline.resolveEffectiveBasePriceLines(
                     baseLines = stateLevelsOff.baseOverlayPriceLines,
                     analyzerOverlays = stateLevelsOff.analyzerChartOverlays
                 ).any { it.title == "AVG" }
@@ -1678,7 +1756,7 @@ class MarketDetailViewModelTest {
 
             val shadowState = harness.viewModel.uiState.value
             assertTrue(shadowState.candles.isNotEmpty())
-            assertEquals(MarketDataOrigin.DEMO, shadowState.chartDataOrigin)
+            assertEquals(MarketDataOrigin.DEMO_FALLBACK, shadowState.chartDataOrigin)
             assertTrue(shadowState.isShowingDemoData)
             assertNotNull(shadowState.analyzerChartOverlays)
 
@@ -1803,8 +1881,11 @@ class MarketDetailViewModelTest {
             // Hover an earlier settled bar and verify legend switches to hovered bar values & AVWAP
             val targetIdx = dailyBars.size - 10
             val targetBar = dailyBars[targetIdx]
-            val targetRsi = harness.viewModel.uiState.value.indicators.rsi14
-                .first { it.epochSeconds == targetBar.epochSeconds }.value
+            val targetRsi = harness.viewModel.uiState.value.computedStudies
+                .first { it.type == StudyType.RSI && !it.intradayOnlySkipped }
+                .series.first { it.plotKey == "rsi" }
+                .points.first { it.time == targetBar.epochSeconds }
+                .value
             harness.viewModel.updateCrosshair(
                 CrosshairTelemetry(
                     epochSeconds = targetBar.epochSeconds,
@@ -1829,7 +1910,7 @@ class MarketDetailViewModelTest {
     }
 
     @Test
-    fun `V2-4-1 intraday sanitizer clamps SPY Form-T wick before session VWAP computation`() = runTest {
+    fun `V2-4-1 intraday sanitizer clamps SPY Form-T wick before repository ChartCandlesResult reaches ViewModel without duplicate sanitization`() = runTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(testDispatcher)
         try {
@@ -1845,11 +1926,12 @@ class MarketDetailViewModelTest {
                     volume = if (idx == 5) 5_000_000L else 100_000L
                 )
             }
+            val repoSanitizedBars = IntradayCandleSanitizer.sanitizeChartCandles(badWickBars).candles
 
             val harness = createHarness(
                 symbol = "SPY",
                 authStatus = OAuthStatus.AUTHENTICATED,
-                liveCandles = badWickBars,
+                liveCandles = repoSanitizedBars,
                 initialExecutionMode = ExecutionMode.SHADOW,
                 defaultDispatcher = testDispatcher
             )
@@ -1859,16 +1941,34 @@ class MarketDetailViewModelTest {
             testScheduler.advanceUntilIdle()
 
             val state = harness.viewModel.uiState.value
+            assertEquals(repoSanitizedBars, state.candles)
             val sanitizedBar5 = state.candles[5]
             assertTrue(
                 sanitizedBar5.low in 734.0..736.0,
                 "Expected Form-T low wick 685.0 to be clamped near 735-736, got ${sanitizedBar5.low}"
             )
-            val latestVwap = state.indicators.sessionVwap.last().value
+            val latestVwap = state.computedStudies
+                .first { it.type == StudyType.VWAP_BANDS && !it.intradayOnlySkipped }
+                .series.first { it.plotKey == "vwap" }
+                .points.last()
+                .value
             assertTrue(
                 latestVwap in 735.0..737.0,
                 "Expected intraday VWAP unaffected by 685.0 wick, got $latestVwap"
             )
+
+            // Verify MarketDetailViewModel consumes ChartCandlesResult directly without re-running IntradayCandleSanitizer
+            val passThroughHarness = createHarness(
+                symbol = "SPY",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                liveCandles = badWickBars,
+                initialExecutionMode = ExecutionMode.SHADOW,
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(passThroughHarness.viewModel)
+            passThroughHarness.viewModel.selectTimeframe(ChartTimeframe.M5)
+            testScheduler.advanceUntilIdle()
+            assertEquals(685.0, passThroughHarness.viewModel.uiState.value.candles[5].low, 1e-6)
         } finally {
             Dispatchers.setMain(mainDispatcher)
         }
@@ -2256,8 +2356,8 @@ class MarketDetailViewModelTest {
             requireNotNull(chartJson)
             requireNotNull(studiesJson)
 
-            assertTrue(chartJson.length < ChartBridgePayloadBuilder.MAX_BRIDGE_PAYLOAD_CHARS)
-            assertTrue(studiesJson.length < ChartBridgePayloadBuilder.MAX_BRIDGE_PAYLOAD_CHARS)
+            assertTrue(chartJson.length < 3_000_000)
+            assertTrue(studiesJson.length < 3_000_000)
             assertFalse(chartJson.contains("NaN"))
             assertFalse(chartJson.contains("Infinity"))
             assertFalse(studiesJson.contains("NaN"))
@@ -2570,7 +2670,7 @@ class MarketDetailViewModelTest {
         val initialStop = harness.viewModel.uiState.value.chandelierTelemetry?.activeStop
         assertNotNull(initialStop)
         assertNull(
-            buildChandelierStopPriceLine(
+            ChartRenderPipeline.buildChandelierStopPriceLine(
                 activeStop = initialStop,
                 enabled = harness.viewModel.uiState.value.overlayToggles.showChandelierStop
             )
@@ -2581,15 +2681,16 @@ class MarketDetailViewModelTest {
 
         val snap = harness.viewModel.uiState.value
         assertTrue(snap.overlayToggles.showChandelierStop)
-        val chandelierLine = buildChandelierStopPriceLine(
+        val chandelierLine = ChartRenderPipeline.buildChandelierStopPriceLine(
             activeStop = snap.chandelierTelemetry?.activeStop,
             enabled = snap.overlayToggles.showChandelierStop
         )
         assertNotNull(chandelierLine)
         assertEquals("CHANDELIER STOP", chandelierLine!!.title)
         assertTrue(chandelierLine.price.isFinite() && chandelierLine.price > 0.0)
+        assertTrue(snap.combinedPriceLines.any { it.title == "CHANDELIER STOP" && it.price == chandelierLine.price })
 
-        val combined = resolveEffectiveBasePriceLines(
+        val combined = ChartRenderPipeline.resolveEffectiveBasePriceLines(
             baseLines = snap.baseOverlayPriceLines,
             analyzerOverlays = snap.analyzerChartOverlays,
             chandelierStopLine = chandelierLine
@@ -2599,12 +2700,13 @@ class MarketDetailViewModelTest {
         harness.viewModel.toggleChandelierStop()
         testScheduler.runCurrent()
         assertFalse(harness.viewModel.uiState.value.overlayToggles.showChandelierStop)
-        val offLine = buildChandelierStopPriceLine(
+        assertFalse(harness.viewModel.uiState.value.combinedPriceLines.any { it.title == "CHANDELIER STOP" })
+        val offLine = ChartRenderPipeline.buildChandelierStopPriceLine(
             activeStop = harness.viewModel.uiState.value.chandelierTelemetry?.activeStop,
             enabled = harness.viewModel.uiState.value.overlayToggles.showChandelierStop
         )
         assertNull(offLine)
-        val combinedOff = resolveEffectiveBasePriceLines(
+        val combinedOff = ChartRenderPipeline.resolveEffectiveBasePriceLines(
             baseLines = harness.viewModel.uiState.value.baseOverlayPriceLines,
             analyzerOverlays = harness.viewModel.uiState.value.analyzerChartOverlays,
             chandelierStopLine = offLine
@@ -2894,6 +2996,246 @@ class MarketDetailViewModelTest {
         assertEquals(candlesBeforeCount + 1, harness.viewModel.uiState.value.candles.size)
     }
 
+    @Test
+    fun `retryShortCallFinder recovers after transient failure and refreshes chainBoard`() = runTest {
+        val leapsPos = nvdaOptionPos(
+            symbol = "NVDA  280121C00085000",
+            qty = "1",
+            strike = 85.0,
+            dte = 422,
+            avgCost = "71.91",
+            mark = "73.00",
+            delta = 0.88,
+            exp = "2028-01-21"
+        )
+        val harness = createHarness(
+            symbol = "NVDA",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            positions = listOf(leapsPos),
+            chainResult = Result.failure(RuntimeException("transient 503")),
+            initialExecutionMode = ExecutionMode.LIVE
+        )
+        awaitInitialLoad(harness.viewModel)
+
+        harness.viewModel.openHeldLeapsShortCallFinder()
+        testScheduler.runCurrent()
+        val failedSheet = harness.viewModel.uiState.value.shortCallFinderState
+        assertNotNull(failedSheet)
+        assertNull(failedSheet!!.result)
+        assertNotNull(failedSheet.errorMessage)
+        assertNotNull(failedSheet.stagingBlockedReason)
+
+        coEvery {
+            harness.marketDataRepository.getSingleTickerOptionChain("NVDA", any(), any(), any(), any())
+        } returns Result.success(
+            OptionChainResult(
+                symbol = "NVDA",
+                chain = OptionChainParser().parse(nvdaChainDto()),
+                origin = MarketDataOrigin.LIVE
+            )
+        )
+
+        harness.viewModel.retryShortCallFinder()
+        testScheduler.advanceUntilIdle()
+
+        val recovered = harness.viewModel.uiState.value
+        assertNotNull(recovered.shortCallFinderState?.result)
+        assertNull(recovered.shortCallFinderState?.errorMessage)
+        assertNull(recovered.shortCallFinderState?.stagingBlockedReason)
+        assertEquals(MarketDataOrigin.LIVE, recovered.chainDataOrigin)
+        assertNotNull(recovered.chainBoard)
+        assertNotNull(recovered.optimizationReport)
+    }
+
+    @Test
+    fun `loadChainAndOptimizer uses demo volRank and sma50 directly on DEMO_FALLBACK and computes from D1 on LIVE`() = runTest {
+        val demoHarness = createHarness(
+            symbol = "NVDA",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            chainResult = Result.failure(RuntimeException("offline")),
+            initialExecutionMode = ExecutionMode.SHADOW
+        )
+        awaitInitialLoad(demoHarness.viewModel)
+
+        val expectedDemo = DemoOptionChainProvider().buildDemoData("NVDA", nowEpochMs = 1_795_120_000_000L)
+        val demoState = demoHarness.viewModel.uiState.value
+        assertEquals(MarketDataOrigin.DEMO_FALLBACK, demoState.chainDataOrigin)
+        assertTrue(demoState.isShowingDemoData)
+        assertEquals(expectedDemo.volRank.volRank, demoState.volRank52w!!, 1e-6)
+        assertEquals(expectedDemo.sma50, demoState.sma50!!, 1e-6)
+
+        val closes60 = (1..60).map { 100.0 + it * 2.0 }
+        val dailyCandles = buildDailyTestCandles(closes60)
+        // Last 50 closes are 11..60 -> 100 + 2*k for k=11..60 -> average = 100 + 2 * 35.5 = 171.0
+        val expectedSma50 = 171.0
+        val liveHarness = createHarness(
+            symbol = "NVDA",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            liveCandles = dailyCandles,
+            chainResult = Result.success(nvdaChainDto()),
+            initialExecutionMode = ExecutionMode.LIVE
+        )
+        awaitInitialLoad(liveHarness.viewModel)
+
+        val liveState = liveHarness.viewModel.uiState.value
+        assertEquals(MarketDataOrigin.LIVE, liveState.chainDataOrigin)
+        assertFalse(liveState.isShowingDemoData)
+        assertEquals(expectedSma50, liveState.sma50!!, 1e-6)
+        assertNotNull(liveState.volRank52w)
+    }
+
+    @Test
+    fun `observeRuntimeOverlays delegates equity spot fallback and PMCC detection to PortfolioAnalyticsEngine`() = runTest {
+        val leapsPos = nvdaOptionPos(
+            symbol = "NVDA  280121C00085000",
+            qty = "1",
+            strike = 85.0,
+            dte = 422,
+            avgCost = "71.91",
+            mark = "73.00",
+            delta = 0.88,
+            exp = "2028-01-21"
+        ).copy(underlyingSpot = null)
+        val equityPos = Position(
+            symbol = "NVDA",
+            underlyingSymbol = "NVDA",
+            category = AssetCategory.EQUITY,
+            quantity = java.math.BigDecimal("100"),
+            averageCost = java.math.BigDecimal("140.00"),
+            markPrice = java.math.BigDecimal("152.50"),
+            marketValue = java.math.BigDecimal("15250.00"),
+            unrealizedPnl = java.math.BigDecimal("1250.00"),
+            unrealizedPnlPercent = 8.93,
+            isShadowPosition = true
+        )
+        val harness = createHarness(
+            symbol = "NVDA",
+            authStatus = OAuthStatus.NOT_CONFIGURED,
+            positions = listOf(equityPos, leapsPos),
+            initialExecutionMode = ExecutionMode.SHADOW
+        )
+        awaitInitialLoad(harness.viewModel)
+
+        val state = harness.viewModel.uiState.value
+        assertEquals(1, state.heldLeapsForSymbol.size)
+        assertTrue(state.hasUnhedgedLeapsForSymbol)
+        assertEquals(100, state.suggestedStopQty)
+    }
+
+    @Test
+    fun `crosshair fast-path updates chartLegend from computedStudies without mutating chartDataJson or studiesPayloadJson`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val endDate = java.time.LocalDate.of(2026, 11, 19)
+            val dailyBars = buildSpyMultiTouchTwoYearCandles(endDate)
+            val harness = createHarness(
+                symbol = "SPY",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                liveCandles = dailyBars,
+                initialExecutionMode = ExecutionMode.SHADOW,
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+
+            harness.viewModel.toggleSma50()
+            testScheduler.advanceUntilIdle()
+
+            val chartJsonBefore = harness.viewModel.uiState.value.chartDataJson
+            val studiesJsonBefore = harness.viewModel.uiState.value.studiesPayloadJson
+            assertNotNull(chartJsonBefore)
+            assertNotNull(studiesJsonBefore)
+
+            val targetIdx = dailyBars.size - 15
+            val targetBar = dailyBars[targetIdx]
+            val expectedSma50 = dailyBars.subList(targetIdx - 49, targetIdx + 1).sumOf { it.close } / 50.0
+
+            harness.viewModel.updateCrosshair(
+                CrosshairTelemetry(
+                    epochSeconds = targetBar.epochSeconds,
+                    open = targetBar.open,
+                    high = targetBar.high,
+                    low = targetBar.low,
+                    close = targetBar.close,
+                    volume = targetBar.volume,
+                    active = true
+                )
+            )
+            testScheduler.runCurrent()
+
+            val hoveredState = harness.viewModel.uiState.value
+            assertEquals(chartJsonBefore, hoveredState.chartDataJson)
+            assertEquals(studiesJsonBefore, hoveredState.studiesPayloadJson)
+            assertTrue(hoveredState.chartLegend.isHovering)
+            assertEquals(targetBar.close, hoveredState.chartLegend.close)
+            val hoveredSma50 = hoveredState.chartLegend.items.first { it.key == "sma50" }
+            assertEquals(String.format(java.util.Locale.US, "%.2f", expectedSma50), hoveredSma50.formattedValue)
+
+            harness.viewModel.updateCrosshair(CrosshairTelemetry(active = false))
+            testScheduler.runCurrent()
+            assertFalse(harness.viewModel.uiState.value.chartLegend.isHovering)
+            assertEquals(chartJsonBefore, harness.viewModel.uiState.value.chartDataJson)
+            assertEquals(studiesJsonBefore, harness.viewModel.uiState.value.studiesPayloadJson)
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
+    @Test
+    fun `quick-toggles route through ToSStudyEngine into computedStudies and preserve chartDataJson zoom`() = runTest {
+        val testDispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(testDispatcher)
+        try {
+            val endDate = java.time.LocalDate.of(2026, 11, 19)
+            val dailyBars = buildSpyMultiTouchTwoYearCandles(endDate)
+            val harness = createHarness(
+                symbol = "SPY",
+                authStatus = OAuthStatus.AUTHENTICATED,
+                liveCandles = dailyBars,
+                initialExecutionMode = ExecutionMode.SHADOW,
+                defaultDispatcher = testDispatcher
+            )
+            awaitInitialLoad(harness.viewModel)
+
+            harness.viewModel.selectStudySet(ToSStudyCatalog.TREND_STRUCTURE_SET_ID)
+            testScheduler.advanceUntilIdle()
+
+            val chartJsonBefore = harness.viewModel.uiState.value.chartDataJson
+            assertNotNull(chartJsonBefore)
+
+            harness.viewModel.toggleSma50()
+            harness.viewModel.toggleSma200()
+            harness.viewModel.toggleRma()
+            testScheduler.advanceUntilIdle()
+
+            val state = harness.viewModel.uiState.value
+            assertEquals(chartJsonBefore, state.chartDataJson)
+            assertEquals(2, state.computedStudies.count { it.type == StudyType.EMA })
+            assertEquals(2, state.computedStudies.count { it.type == StudyType.SMA })
+            assertEquals(2, state.computedStudies.count { it.type == StudyType.RMA })
+            assertEquals(1, state.computedStudies.count { it.type == StudyType.RSI })
+
+            val expectedSma50 = dailyBars.takeLast(50).sumOf { it.close } / 50.0
+            val expectedSma200 = dailyBars.takeLast(200).sumOf { it.close } / 200.0
+            val sma50Computed = state.computedStudies
+                .first { it.type == StudyType.SMA && it.title.contains("50") }
+                .series.first().points.last().value
+            val sma200Computed = state.computedStudies
+                .first { it.type == StudyType.SMA && it.title.contains("200") }
+                .series.first().points.last().value
+            assertEquals(expectedSma50, sma50Computed, 1e-6)
+            assertEquals(expectedSma200, sma200Computed, 1e-6)
+
+            harness.viewModel.onStudyWorkspaceAction(StudyWorkspaceAction.AddStudy(StudyType.ATR))
+            testScheduler.advanceUntilIdle()
+            val wsModel = harness.viewModel.uiState.value.toStudyWorkspaceUiModel()
+            assertTrue(wsModel.activeStudies.any { it.type == StudyType.ATR })
+            assertEquals(3, wsModel.activeLowerPaneCount)
+        } finally {
+            Dispatchers.setMain(mainDispatcher)
+        }
+    }
+
     private fun TestScope.awaitInitialLoad(viewModel: MarketDetailViewModel) {
         testScheduler.advanceUntilIdle()
         val state = viewModel.uiState.value
@@ -2934,13 +3276,52 @@ class MarketDetailViewModelTest {
         val equityQuotesFlow = MutableSharedFlow<LiveEquityQuote>(extraBufferCapacity = 16)
         val executionModeFlow = MutableStateFlow(initialExecutionMode)
         val chartTimezoneFlow = MutableStateFlow(ChartTimezoneCatalog.SYSTEM_DEFAULT_TIMEZONE_ID)
+        val demoChartCandleProvider = DemoChartCandleProvider()
+        val demoOptionChainProvider = DemoOptionChainProvider()
+        val optionChainParser = OptionChainParser()
         val marketDataRepository = mockk<MarketDataRepository>(relaxed = true) {
-            if (candlesFetcher != null) {
-                coEvery { getChartCandles(any(), any(), any()) } coAnswers {
-                    candlesFetcher.invoke(firstArg(), secondArg(), thirdArg())
+            coEvery {
+                getChartCandles(any(), any(), any(), any(), any(), any(), any())
+            } coAnswers {
+                val sym = arg<String>(0)
+                val tf = arg<ChartTimeframe>(1)
+                val mode = arg<ExecutionMode>(2)
+                val force = arg<Boolean>(3)
+                val allowLive = arg<Boolean>(4)
+                val liveRes = if (allowLive) {
+                    if (candlesFetcher != null) {
+                        candlesFetcher.invoke(sym, tf, force)
+                    } else if (liveCandles.isNotEmpty()) {
+                        Result.success(liveCandles)
+                    } else {
+                        Result.failure(RuntimeException("no live candles"))
+                    }
+                } else {
+                    Result.failure(RuntimeException("live network disabled"))
                 }
-            } else {
-                coEvery { getChartCandles(any(), any(), any()) } returns Result.success(liveCandles)
+                val liveList = liveRes.getOrNull()
+                if (!liveList.isNullOrEmpty()) {
+                    Result.success(
+                        ChartCandlesResult(
+                            symbol = sym,
+                            timeframe = tf,
+                            candles = liveList,
+                            origin = MarketDataOrigin.LIVE
+                        )
+                    )
+                } else if (mode == ExecutionMode.LIVE) {
+                    Result.failure(liveRes.exceptionOrNull() ?: RuntimeException("live candles unavailable"))
+                } else {
+                    val demoOrigin = if (allowLive) MarketDataOrigin.DEMO_FALLBACK else MarketDataOrigin.DEMO
+                    Result.success(
+                        ChartCandlesResult(
+                            symbol = sym,
+                            timeframe = tf,
+                            candles = demoChartCandleProvider.buildDemoCandles(sym, tf),
+                            origin = demoOrigin
+                        )
+                    )
+                }
             }
             coEvery { getQuotes(any(), any()) } returns Result.success(liveQuotes)
             coEvery { getFundamentalSummary(any(), any()) } returns fundamentalsResult
@@ -2952,12 +3333,49 @@ class MarketDetailViewModelTest {
                 coEvery { getTwoYearDailyBars(any(), any(), any(), any()) } returns
                     Result.failure(RuntimeException("no 2y bars"))
             }
-            if (chainFetcher != null) {
-                coEvery { getSingleTickerOptionChain(any(), any()) } coAnswers {
-                    chainFetcher.invoke(firstArg(), secondArg())
+            coEvery {
+                getSingleTickerOptionChain(any(), any(), any(), any(), any())
+            } coAnswers {
+                val sym = arg<String>(0)
+                val mode = arg<ExecutionMode>(1)
+                val force = arg<Boolean>(2)
+                val allowLive = arg<Boolean>(3)
+                val divYield = arg<Double>(4)
+                val dtoRes = if (allowLive) {
+                    if (chainFetcher != null) {
+                        chainFetcher.invoke(sym, force)
+                    } else {
+                        chainResult
+                    }
+                } else {
+                    Result.failure(RuntimeException("live network disabled"))
                 }
-            } else {
-                coEvery { getSingleTickerOptionChain(any(), any()) } returns chainResult
+                val parsedLive = dtoRes.getOrNull()?.let { dto ->
+                    optionChainParser.parse(dto, divYield = divYield, fetchedAtEpochMs = nowEpochMs)
+                }?.takeIf { it.underlyingPrice > 0.0 && it.contracts.isNotEmpty() }
+                if (parsedLive != null) {
+                    Result.success(
+                        OptionChainResult(
+                            symbol = sym,
+                            chain = parsedLive,
+                            origin = MarketDataOrigin.LIVE
+                        )
+                    )
+                } else if (mode == ExecutionMode.LIVE) {
+                    Result.failure(dtoRes.exceptionOrNull() ?: RuntimeException("live chain unavailable"))
+                } else {
+                    val demoData = demoOptionChainProvider.buildDemoData(sym, nowEpochMs = nowEpochMs)
+                    val demoOrigin = if (allowLive) MarketDataOrigin.DEMO_FALLBACK else MarketDataOrigin.DEMO
+                    Result.success(
+                        OptionChainResult(
+                            symbol = sym,
+                            chain = demoData.chain,
+                            origin = demoOrigin,
+                            volRank = demoData.volRank,
+                            sma50 = demoData.sma50
+                        )
+                    )
+                }
             }
         }
         val streamerClient = mockk<SchwabStreamerClient>(relaxed = true) {
@@ -2986,6 +3404,16 @@ class MarketDetailViewModelTest {
             }
         }
         val stagedOrderHolder = StagedOrderHolder()
+        val geminiHandoffManager = mockk<GeminiHandoffManager>(relaxed = true)
+        val pmccShortCallFinder = PmccShortCallFinder(
+            marketDataRepository = marketDataRepository,
+            evaluateOptimalShortCallsUseCase = EvaluateOptimalShortCallsUseCase(),
+            pmccShortCallHandoffFormatter = PmccShortCallHandoffFormatter(),
+            geminiHandoffManager = geminiHandoffManager,
+            stagedOrderHolder = stagedOrderHolder,
+            defaultDispatcher = defaultDispatcher
+        )
+        val portfolioAnalyticsEngine = PortfolioAnalyticsEngine()
         val stockAnalyzerEngine = StockAnalyzerEngine(
             zoneDetector = SupportResistanceZoneDetector(),
             ladderStateMachine = LadderStateMachine()
@@ -3012,16 +3440,12 @@ class MarketDetailViewModelTest {
         val viewModel = MarketDetailViewModel(
             savedStateHandle = SavedStateHandle(mapOf(NavRoutes.MARKET_DETAIL_ARG_SYMBOL to symbol)),
             marketDataRepository = marketDataRepository,
-            optionChainParser = OptionChainParser(),
             volRankCalculator = VolRankCalculator(),
-            indicatorCalculator = ChartIndicatorCalculator(),
-            demoChartCandleProvider = DemoChartCandleProvider(),
-            demoOptionChainProvider = DemoOptionChainProvider(),
             chainBoardBuilder = OptionsChainBoardBuilder(),
             spreadDraftAssembler = SpreadDraftAssembler(),
             analyzeStrategiesUseCase = AnalyzeSingleTickerStrategiesUseCase(),
             deepAnalysisFormatter = OptimizerDeepAnalysisFormatter(),
-            geminiHandoffManager = mockk<GeminiHandoffManager>(relaxed = true),
+            geminiHandoffManager = geminiHandoffManager,
             streamerClient = streamerClient,
             portfolioRepository = portfolioRepository,
             orderRepository = orderRepository,
@@ -3030,6 +3454,8 @@ class MarketDetailViewModelTest {
             regimeStateHolder = RegimeStateHolder(),
             stagedOrderHolder = stagedOrderHolder,
             preferences = preferences,
+            portfolioAnalyticsEngine = portfolioAnalyticsEngine,
+            pmccShortCallFinder = pmccShortCallFinder,
             pmccLedgerRepository = pmccLedgerRepository,
             loadStockAnalyzerSignalsUseCase = loadSignalsUseCase,
             stockAnalyzerEngine = stockAnalyzerEngine,

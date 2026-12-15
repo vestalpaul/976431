@@ -1,15 +1,15 @@
 package com.schwabquant.app.presentation.market.chart
 
 import com.schwabquant.app.core.quant.ChartCandle
-import com.schwabquant.app.core.quant.ChartIndicatorBundle
 import com.schwabquant.app.core.quant.ChartTimeframe
 import com.schwabquant.app.core.quant.studies.ComputedStudyOutput
+import com.schwabquant.app.core.quant.studies.StudyLineStyle
 import com.schwabquant.app.core.quant.studies.StudyPane
 import com.schwabquant.app.core.quant.studies.StudyPoint
 import com.schwabquant.app.core.quant.studies.StudySeriesOutput
-import com.schwabquant.app.core.quant.studies.StudyLineStyle
 import com.schwabquant.app.core.quant.studies.StudyType
 import com.schwabquant.app.core.quant.thinkscript.BarSeriesData
+import com.schwabquant.app.core.quant.thinkscript.ComputedCustomThinkScriptOutput
 import com.schwabquant.app.core.quant.thinkscript.MultiTimeframeBarContext
 import com.schwabquant.app.core.quant.thinkscript.SecondarySeriesKey
 import com.schwabquant.app.core.quant.thinkscript.ThinkScriptBar
@@ -36,6 +36,8 @@ import org.junit.jupiter.api.Test
 
 class ChartBridgePayloadBuilderTest {
 
+    private val pipeline = ChartRenderPipeline()
+
     @Test
     fun `explicitNulls false omits null fields from serialized bridge JSON`() {
         val study = ComputedStudyOutput(
@@ -57,14 +59,10 @@ class ChartBridgePayloadBuilderTest {
             )
         )
 
-        val res = ChartBridgePayloadBuilder.buildSerializedStudiesWithMeta(
+        val res = pipeline.buildSerializedStudiesWithMeta(
             computedStudies = listOf(study),
             customStudies = emptyList(),
             barTimestamps = listOf(1_700_000_000L),
-            indicators = ChartIndicatorBundle(),
-            rsiMode = RsiPaneMode.OFF,
-            accentColor = "#58A6FF",
-            timeframe = ChartTimeframe.D1,
             minEpochSeconds = null
         )
 
@@ -184,7 +182,7 @@ class ChartBridgePayloadBuilderTest {
                         values = listOf(10.0, 20.0, 30.0),
                         colorHex = "#F59E0B",
                         lineWidth = 2,
-                        style = StudyLineStyle.SOLID.let { ThinkScriptPlotStyle.LINE }
+                        style = ThinkScriptPlotStyle.LINE
                     )
                 ),
                 clouds = emptyList(),
@@ -195,14 +193,10 @@ class ChartBridgePayloadBuilderTest {
             )
         )
 
-        val res = ChartBridgePayloadBuilder.buildSerializedStudiesWithMeta(
+        val res = pipeline.buildSerializedStudiesWithMeta(
             computedStudies = builtInLower,
             customStudies = listOf(customUpper, customLowerFits, customLowerOverflow),
             barTimestamps = barTimes,
-            indicators = ChartIndicatorBundle(),
-            rsiMode = RsiPaneMode.RSI_14,
-            accentColor = "#58A6FF",
-            timeframe = ChartTimeframe.D1,
             minEpochSeconds = null
         )
 
@@ -233,17 +227,13 @@ class ChartBridgePayloadBuilderTest {
         val timestamps = List(largeCount) { 1_700_000_000L + it * 60L }
         val customStudies = buildOversizedCustomStudies(largeCount)
 
-        val res = ChartBridgePayloadBuilder.buildSerializedStudiesWithMeta(
+        val res = pipeline.buildSerializedStudiesWithMeta(
             computedStudies = emptyList(),
             customStudies = customStudies,
             barTimestamps = timestamps,
-            indicators = ChartIndicatorBundle(),
-            rsiMode = RsiPaneMode.OFF,
-            accentColor = "#58A6FF",
-            timeframe = ChartTimeframe.M1,
             minEpochSeconds = null
         )
-        assertTrue(res.json.length <= ChartBridgePayloadBuilder.MAX_BRIDGE_PAYLOAD_CHARS)
+        assertTrue(res.json.length <= ChartRenderPipeline.MAX_BRIDGE_PAYLOAD_CHARS)
         val decoded = ChartBridgeJson.decodeFromString(ChartStudiesBridgePayload.serializer(), res.json)
         val firstSeriesPoints = decoded.upperSeries.first().points
         assertTrue(firstSeriesPoints.size < largeCount, "Expected intraday studies trim to reduce point count")
@@ -256,17 +246,13 @@ class ChartBridgePayloadBuilderTest {
         val timestamps = List(largeCount) { 1_700_000_000L + it * 86_400L }
         val customStudies = buildOversizedCustomStudies(largeCount)
 
-        val res = ChartBridgePayloadBuilder.buildSerializedStudiesWithMeta(
+        val res = pipeline.buildSerializedStudiesWithMeta(
             computedStudies = emptyList(),
             customStudies = customStudies,
             barTimestamps = timestamps,
-            indicators = ChartIndicatorBundle(),
-            rsiMode = RsiPaneMode.OFF,
-            accentColor = "#58A6FF",
-            timeframe = ChartTimeframe.D1,
             minEpochSeconds = null
         )
-        assertTrue(res.json.length <= ChartBridgePayloadBuilder.MAX_BRIDGE_PAYLOAD_CHARS)
+        assertTrue(res.json.length <= ChartRenderPipeline.MAX_BRIDGE_PAYLOAD_CHARS)
         val decoded = ChartBridgeJson.decodeFromString(ChartStudiesBridgePayload.serializer(), res.json)
         val firstSeriesPoints = decoded.upperSeries.first().points
         assertTrue(firstSeriesPoints.size < largeCount, "Expected D1 studies trim to reduce point count")
@@ -286,22 +272,14 @@ class ChartBridgePayloadBuilderTest {
                 volume = 1_234_567L + idx
             )
         }
-        val res = ChartBridgePayloadBuilder.buildSerializedChartData(
+        val res = pipeline.buildSerializedChartData(
             candles = candles,
-            indicators = ChartIndicatorBundle(),
-            toggles = ChartOverlayToggles(
-                ema9 = false,
-                ema21 = false,
-                vwap = false,
-                rsiMode = RsiPaneMode.OFF
-            ),
-            computedStudies = emptyList(),
             timeframe = ChartTimeframe.D1,
             theme = testTheme(),
             fitContent = true,
             initialVisibleBars = null
         )
-        assertTrue(res.json.length <= ChartBridgePayloadBuilder.MAX_BRIDGE_PAYLOAD_CHARS)
+        assertTrue(res.json.length <= ChartRenderPipeline.MAX_BRIDGE_PAYLOAD_CHARS)
         assertTrue(res.minEpochSeconds!! > candles.first().epochSeconds)
         val decoded = ChartBridgeJson.decodeFromString(ChartDataPayload.serializer(), res.json)
         assertTrue(decoded.candles.size < candleCount, "Expected D1 chart payload trim to reduce candle count")
@@ -321,16 +299,8 @@ class ChartBridgePayloadBuilderTest {
                 volume = 10_000L
             )
         }
-        val chartRes = ChartBridgePayloadBuilder.buildSerializedChartData(
+        val chartRes = pipeline.buildSerializedChartData(
             candles = candles,
-            indicators = ChartIndicatorBundle(),
-            toggles = ChartOverlayToggles(
-                ema9 = false,
-                ema21 = false,
-                vwap = false,
-                rsiMode = RsiPaneMode.OFF
-            ),
-            computedStudies = emptyList(),
             timeframe = ChartTimeframe.D1,
             theme = testTheme(),
             fitContent = true,
@@ -364,14 +334,10 @@ class ChartBridgePayloadBuilderTest {
                 truncatedByBudget = false
             )
         )
-        val studiesRes = ChartBridgePayloadBuilder.buildSerializedStudiesWithMeta(
+        val studiesRes = pipeline.buildSerializedStudiesWithMeta(
             computedStudies = emptyList(),
             customStudies = listOf(customStudy),
             barTimestamps = timestamps,
-            indicators = ChartIndicatorBundle(),
-            rsiMode = RsiPaneMode.OFF,
-            accentColor = "#58A6FF",
-            timeframe = ChartTimeframe.D1,
             minEpochSeconds = null
         )
         val decodedStudies = ChartBridgeJson.decodeFromString(ChartStudiesBridgePayload.serializer(), studiesRes.json)
@@ -404,18 +370,14 @@ class ChartBridgePayloadBuilderTest {
         )
         assertFalse(evalRes.hasErrors)
 
-        val bridgeRes = ChartBridgePayloadBuilder.buildSerializedStudiesWithMeta(
+        val bridgeRes = pipeline.buildSerializedStudiesWithMeta(
             computedStudies = emptyList(),
             customStudies = listOf(ComputedCustomThinkScriptOutput("sqz", "Squeeze MTF", evalRes)),
             barTimestamps = tsBars.map { it.epochSeconds },
-            indicators = ChartIndicatorBundle(),
-            rsiMode = RsiPaneMode.OFF,
-            accentColor = "#58A6FF",
-            timeframe = ChartTimeframe.M1,
             minEpochSeconds = null
         )
 
-        assertTrue(bridgeRes.json.length <= ChartBridgePayloadBuilder.MAX_BRIDGE_PAYLOAD_CHARS)
+        assertTrue(bridgeRes.json.length <= ChartRenderPipeline.MAX_BRIDGE_PAYLOAD_CHARS)
         assertFalse(bridgeRes.json.contains("NaN"))
         val decoded = ChartBridgeJson.decodeFromString(ChartStudiesBridgePayload.serializer(), bridgeRes.json)
         assertEquals(1, decoded.lowerPanes.size)
@@ -461,14 +423,10 @@ class ChartBridgePayloadBuilderTest {
             )
         )
 
-        val res = ChartBridgePayloadBuilder.buildSerializedStudiesWithMeta(
+        val res = pipeline.buildSerializedStudiesWithMeta(
             computedStudies = emptyList(),
             customStudies = listOf(ComputedCustomThinkScriptOutput("ord", "Orders", evalRes)),
             barTimestamps = barTimes,
-            indicators = ChartIndicatorBundle(),
-            rsiMode = RsiPaneMode.OFF,
-            accentColor = "#58A6FF",
-            timeframe = ChartTimeframe.D1,
             minEpochSeconds = null
         )
 
@@ -503,14 +461,10 @@ class ChartBridgePayloadBuilderTest {
         )
         assertFalse(evalRes.hasErrors)
 
-        val bridgeRes = ChartBridgePayloadBuilder.buildSerializedStudiesWithMeta(
+        val bridgeRes = pipeline.buildSerializedStudiesWithMeta(
             computedStudies = emptyList(),
             customStudies = listOf(ComputedCustomThinkScriptOutput("sqz_pro", "SqueezePro", evalRes)),
             barTimestamps = tsBars.map { it.epochSeconds },
-            indicators = ChartIndicatorBundle(),
-            rsiMode = RsiPaneMode.OFF,
-            accentColor = "#58A6FF",
-            timeframe = ChartTimeframe.M1,
             minEpochSeconds = null
         )
 
@@ -570,14 +524,10 @@ class ChartBridgePayloadBuilderTest {
             )
         )
 
-        val res = ChartBridgePayloadBuilder.buildSerializedStudiesWithMeta(
+        val res = pipeline.buildSerializedStudiesWithMeta(
             computedStudies = emptyList(),
             customStudies = listOf(customLower),
             barTimestamps = barTimes,
-            indicators = ChartIndicatorBundle(),
-            rsiMode = RsiPaneMode.OFF,
-            accentColor = "#58A6FF",
-            timeframe = ChartTimeframe.D1,
             minEpochSeconds = null
         )
 

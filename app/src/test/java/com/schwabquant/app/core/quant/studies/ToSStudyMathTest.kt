@@ -58,4 +58,18 @@ class ToSStudyMathTest {
         assertTrue(adx.plusDi[2].isNaN())
         assertTrue(adx.plusDi[5].isFinite())
     }
+
+    @Test
+    fun `rsiFromAverages clamps finite results to 0_100 and returns NaN for non-finite inputs`() {
+        assertEquals(50.0, ToSStudyMath.rsiFromAverages(0.0, 0.0), 1e-9)
+        assertEquals(100.0, ToSStudyMath.rsiFromAverages(12.5, 0.0), 1e-9)
+        assertEquals(0.0, ToSStudyMath.rsiFromAverages(0.0, 12.5), 1e-9)
+        assertEquals(100.0, ToSStudyMath.rsiFromAverages(1e300, 1e-300), 1e-9)
+        assertEquals(0.0, ToSStudyMath.rsiFromAverages(1e-300, 1e300), 1e-9)
+        assertEquals(50.0, ToSStudyMath.rsiFromAverages(-1.0, -2.0), 1e-9)
+        assertEquals(100.0, ToSStudyMath.rsiFromAverages(2.0, -1.0), 1e-9)
+        assertEquals(0.0, ToSStudyMath.rsiFromAverages(-1.0, 2.0), 1e-9)
+        assertTrue(ToSStudyMath.rsiFromAverages(Double.NaN, 1.0).isNaN())
+        assertTrue(ToSStudyMath.rsiFromAverages(1.0, Double.POSITIVE_INFINITY).isNaN())
+    }
 }

@@ -338,6 +338,12 @@ data class ThinkScriptEvalResult(
     }
 }
 
+data class ComputedCustomThinkScriptOutput(
+    val studyId: String,
+    val studyName: String,
+    val result: ThinkScriptEvalResult
+)
+
 object ThinkScriptSanitizer {
     private const val SAFE_FALLBACK_HEX = "#38BDF8"
     private const val SAFE_FALLBACK_ARGB = 0xFF38BDF8.toInt()

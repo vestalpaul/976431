@@ -117,8 +117,10 @@ class SentinelChandelierCoordinator(
                     marketDataRepository.getChartCandles(
                         symbol = displaySym,
                         timeframe = timeframe.chartTimeframe,
-                        forceRefresh = forceRefreshCandles
-                    )
+                        executionMode = activeMode,
+                        forceRefresh = forceRefreshCandles,
+                        allowLiveNetwork = true
+                    ).map { it.candles }
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (t: Throwable) {

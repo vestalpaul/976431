@@ -117,30 +117,9 @@ private val STUDY_COLOR_SWATCHES = listOf(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StudiesManagerSheet(
-    studySets: List<StudySet>,
-    activeStudySetId: String,
-    activeStudies: List<StudyInstance>,
-    isIntradayTimeframe: Boolean,
-    customScripts: List<CustomThinkScriptStudy> = emptyList(),
-    customScriptDiagnosticsById: Map<String, List<ThinkScriptDiagnostic>> = emptyMap(),
-    customLowerPaneCapWarning: String? = null,
-    onSelectStudySet: (String) -> Unit,
-    onSaveCurrentSet: () -> Unit,
-    onSaveStudySetAs: (String) -> Unit,
-    onDeleteStudySet: (String) -> Unit,
-    onResetStudySets: () -> Unit,
-    onAddStudy: (StudyType) -> Unit,
-    onToggleStudyEnabled: (String) -> Unit,
-    onUpdateStudy: (StudyInstance) -> Unit,
-    onRemoveStudy: (String) -> Unit,
-    onValidateCustomScript: (String) -> ThinkScriptValidationResult = {
-        ThinkScriptValidationResult(ThinkScriptPlacement.UPPER, false, emptyList(), emptyList())
-    },
-    onSaveCustomScript: (CustomThinkScriptStudy) -> Unit = {},
-    onToggleCustomScriptEnabled: (String) -> Unit = {},
-    onDeleteCustomScript: (String) -> Unit = {},
-    onImportCustomScript: (String, String) -> ThinkScriptValidationResult = { _, src -> onValidateCustomScript(src) },
-    onCustomScriptMessage: (String) -> Unit = {},
+    uiModel: StudyWorkspaceUiModel,
+    onAction: (StudyWorkspaceAction) -> Unit,
+    onValidateCustomScript: (String) -> ThinkScriptValidationResult,
     onDismiss: () -> Unit
 ) {
     var selectedTab by rememberSaveable { mutableStateOf(0) } // 0 = Active, 1 = ToS (38), 2 = Scripts
@@ -158,17 +137,7 @@ fun StudiesManagerSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val customValidations = remember(customScripts) {
-        customScripts.associate { it.id to onValidateCustomScript(it.sourceCode) }
-    }
-    val activeLowerCount = remember(activeStudies, customScripts, customValidations) {
-        val tosLower = activeStudies.count { it.enabled && it.pane == StudyPane.LOWER }
-        val customLower = customScripts.count { s ->
-            val valRes = customValidations[s.id]
-            s.isEnabled && valRes != null && !valRes.hasErrors && valRes.placement == ThinkScriptPlacement.LOWER
-        }
-        tosLower + customLower
-    }
+    val activeLowerCount = uiModel.activeLowerPaneCount
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -207,20 +176,31 @@ fun StudiesManagerSheet(
             }
             readOutcome
                 .onSuccess { (displayName, source) ->
-                    val validation = onImportCustomScript(displayName, source)
-                    if (validation.hasErrors) {
-                        editingCustomScript = null
-                        importedDraftName = displayName
-                        importedDraftSource = source
-                        showCustomEditor = true
-                        onCustomScriptMessage("Imported draft has syntax errors — review diagnostics in editor.")
-                    } else {
-                        selectedTab = 2
-                    }
+                    onAction(
+                        StudyWorkspaceAction.ImportCustomScript(
+                            name = displayName,
+                            sourceCode = source,
+                            onValidationResult = { validation ->
+                                if (validation.hasErrors) {
+                                    editingCustomScript = null
+                                    importedDraftName = displayName
+                                    importedDraftSource = source
+                                    showCustomEditor = true
+                                    onAction(
+                                        StudyWorkspaceAction.ShowMessage(
+                                            "Imported draft has syntax errors — review diagnostics in editor."
+                                        )
+                                    )
+                                } else {
+                                    selectedTab = 2
+                                }
+                            }
+                        )
+                    )
                 }
                 .onFailure { t ->
                     if (t is CancellationException) throw t
-                    onCustomScriptMessage(t.message ?: "Failed to import .ts script.")
+                    onAction(StudyWorkspaceAction.ShowMessage(t.message ?: "Failed to import .ts script."))
                 }
         }
     }
@@ -242,17 +222,17 @@ fun StudiesManagerSheet(
             }
             writeResult
                 .onSuccess {
-                    onCustomScriptMessage("Exported \"${script.name}.ts\"")
+                    onAction(StudyWorkspaceAction.ShowMessage("Exported \"${script.name}.ts\""))
                 }
                 .onFailure { t ->
                     if (t is CancellationException) throw t
-                    onCustomScriptMessage(t.message ?: "Failed to export .ts script.")
+                    onAction(StudyWorkspaceAction.ShowMessage(t.message ?: "Failed to export .ts script."))
                 }
         }
     }
 
-    val activeSet = remember(studySets, activeStudySetId) {
-        studySets.firstOrNull { it.id == activeStudySetId }
+    val activeSet = remember(uiModel.studySets, uiModel.activeStudySetId) {
+        uiModel.studySets.firstOrNull { it.id == uiModel.activeStudySetId }
     }
     val allCatalog = remember { ToSStudyCatalog.allMetadata() }
     val filteredCatalog = remember(allCatalog, searchQuery, selectedCategory) {
@@ -285,11 +265,11 @@ fun StudiesManagerSheet(
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
-                    val enabledCustomCount = customScripts.count { it.isEnabled }
+                    val enabledCustomCount = uiModel.customScripts.count { it.isEnabled }
                     Text(
-                        text = "${activeStudies.count { it.enabled } + enabledCustomCount} active • Lower Subgraphs: $activeLowerCount/3",
+                        text = "${uiModel.activeStudies.count { it.enabled } + enabledCustomCount} active • Lower Subgraphs: $activeLowerCount/${StudyWorkspaceManager.MAX_LOWER_PANES}",
                         style = SchwabQuantTheme.numericTypography.badgeMono,
-                        color = if (activeLowerCount >= 3) {
+                        color = if (activeLowerCount >= StudyWorkspaceManager.MAX_LOWER_PANES) {
                             SchwabQuantTheme.colors.warning
                         } else {
                             MaterialTheme.colorScheme.onSurfaceVariant
@@ -306,10 +286,10 @@ fun StudiesManagerSheet(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items(studySets, key = { it.id }) { set ->
+                items(uiModel.studySets, key = { it.id }) { set ->
                     FilterChip(
-                        selected = set.id == activeStudySetId,
-                        onClick = { onSelectStudySet(set.id) },
+                        selected = set.id == uiModel.activeStudySetId,
+                        onClick = { onAction(StudyWorkspaceAction.SelectStudySet(set.id)) },
                         label = {
                             Text(
                                 text = set.name,
@@ -328,7 +308,7 @@ fun StudiesManagerSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 OutlinedButton(
-                    onClick = onSaveCurrentSet,
+                    onClick = { onAction(StudyWorkspaceAction.SaveCurrentStudySet) },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                     modifier = Modifier.weight(1f)
                 ) {
@@ -346,7 +326,7 @@ fun StudiesManagerSheet(
                     Text("Save As", maxLines = 1, softWrap = false)
                 }
                 if (activeSet != null && !activeSet.isBuiltIn) {
-                    IconButton(onClick = { onDeleteStudySet(activeSet.id) }) {
+                    IconButton(onClick = { onAction(StudyWorkspaceAction.DeleteStudySet(activeSet.id)) }) {
                         Icon(
                             Icons.Filled.Delete,
                             contentDescription = "Delete Study Set",
@@ -354,7 +334,7 @@ fun StudiesManagerSheet(
                         )
                     }
                 }
-                IconButton(onClick = onResetStudySets) {
+                IconButton(onClick = { onAction(StudyWorkspaceAction.ResetStudySets) }) {
                     Icon(
                         Icons.Filled.RestartAlt,
                         contentDescription = "Reset Study Sets to Defaults"
@@ -372,7 +352,7 @@ fun StudiesManagerSheet(
                     onClick = { selectedTab = 0 },
                     label = {
                         Text(
-                            text = "Active (${activeStudies.size})",
+                            text = "Active (${uiModel.activeStudies.size})",
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -398,7 +378,7 @@ fun StudiesManagerSheet(
                     onClick = { selectedTab = 2 },
                     label = {
                         Text(
-                            text = "Scripts (${customScripts.size})",
+                            text = "Scripts (${uiModel.customScripts.size})",
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis
@@ -419,7 +399,7 @@ fun StudiesManagerSheet(
                         contentPadding = PaddingValues(bottom = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (activeStudies.isEmpty()) {
+                        if (uiModel.activeStudies.isEmpty()) {
                             item(key = "no_active_studies") {
                                 Text(
                                     text = "No studies in this set. Switch to \"ToS (38)\" to add indicators.",
@@ -429,16 +409,16 @@ fun StudiesManagerSheet(
                                 )
                             }
                         } else {
-                            items(activeStudies, key = { it.instanceId }) { study ->
+                            items(uiModel.activeStudies, key = { it.instanceId }) { study ->
                                 val meta = remember(study.type) { ToSStudyCatalog.metadataFor(study.type) }
                                 ActiveStudyCard(
                                     study = study,
                                     meta = meta,
-                                    isIntradayTimeframe = isIntradayTimeframe,
-                                    lowerPaneCapReached = activeLowerCount >= 3,
-                                    onToggle = { onToggleStudyEnabled(study.instanceId) },
+                                    isIntradayTimeframe = uiModel.isIntradayTimeframe,
+                                    lowerPaneCapReached = activeLowerCount >= StudyWorkspaceManager.MAX_LOWER_PANES,
+                                    onToggle = { onAction(StudyWorkspaceAction.ToggleStudyEnabled(study.instanceId)) },
                                     onEdit = { editingStudyId = study.instanceId },
-                                    onDelete = { onRemoveStudy(study.instanceId) }
+                                    onDelete = { onAction(StudyWorkspaceAction.RemoveStudy(study.instanceId)) }
                                 )
                             }
                         }
@@ -490,9 +470,10 @@ fun StudiesManagerSheet(
                         items(filteredCatalog, key = { it.type.name }) { meta ->
                             CatalogStudyRow(
                                 meta = meta,
-                                lowerPaneCapReached = meta.defaultPane == StudyPane.LOWER && activeLowerCount >= 3,
+                                lowerPaneCapReached = meta.defaultPane == StudyPane.LOWER &&
+                                    activeLowerCount >= StudyWorkspaceManager.MAX_LOWER_PANES,
                                 onAdd = {
-                                    onAddStudy(meta.type)
+                                    onAction(StudyWorkspaceAction.AddStudy(meta.type))
                                     selectedTab = 0
                                 }
                             )
@@ -534,7 +515,8 @@ fun StudiesManagerSheet(
                         }
                     }
 
-                    if (!customLowerPaneCapWarning.isNullOrBlank()) {
+                    val lowerPaneCapWarning = uiModel.customLowerPaneCapWarning
+                    if (!lowerPaneCapWarning.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = SchwabQuantTheme.colors.warning.copy(alpha = 0.14f),
@@ -542,7 +524,7 @@ fun StudiesManagerSheet(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = customLowerPaneCapWarning,
+                                text = lowerPaneCapWarning,
                                 style = SchwabQuantTheme.numericTypography.badgeMono,
                                 color = SchwabQuantTheme.colors.warning,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
@@ -557,7 +539,7 @@ fun StudiesManagerSheet(
                         contentPadding = PaddingValues(bottom = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (customScripts.isEmpty()) {
+                        if (uiModel.customScripts.isEmpty()) {
                             item(key = "no_custom_scripts") {
                                 Text(
                                     text = "No custom thinkScript studies yet. Tap \"New Script\" for starter templates or \"Import .ts\" to load a file.",
@@ -567,20 +549,20 @@ fun StudiesManagerSheet(
                                 )
                             }
                         } else {
-                            items(customScripts, key = { it.id }) { script ->
-                                val validation = customValidations[script.id]
-                                val runtimeDiagnostics = customScriptDiagnosticsById[script.id]
+                            items(uiModel.customScripts, key = { it.id }) { script ->
+                                val validation = uiModel.customValidationsById[script.id]
+                                val runtimeDiagnostics = uiModel.customScriptDiagnosticsById[script.id]
                                     ?: validation?.diagnostics.orEmpty()
                                 val placement = validation?.placement ?: ThinkScriptPlacement.UPPER
                                 val canEnable = script.isEnabled ||
                                     placement != ThinkScriptPlacement.LOWER ||
-                                    activeLowerCount < 3
+                                    activeLowerCount < StudyWorkspaceManager.MAX_LOWER_PANES
                                 CustomThinkScriptCard(
                                     script = script,
                                     placement = placement,
                                     diagnostics = runtimeDiagnostics,
                                     canEnable = canEnable,
-                                    onToggle = { onToggleCustomScriptEnabled(script.id) },
+                                    onToggle = { onAction(StudyWorkspaceAction.ToggleCustomScriptEnabled(script.id)) },
                                     onEdit = {
                                         editingCustomScript = script
                                         importedDraftName = null
@@ -592,7 +574,7 @@ fun StudiesManagerSheet(
                                         val fileName = "${ThinkScriptSanitizer.sanitizeFileName(script.name)}.ts"
                                         exportLauncher.launch(fileName)
                                     },
-                                    onDelete = { onDeleteCustomScript(script.id) }
+                                    onDelete = { onAction(StudyWorkspaceAction.DeleteCustomScript(script.id)) }
                                 )
                             }
                         }
@@ -609,7 +591,7 @@ fun StudiesManagerSheet(
             initialTemplateSource = importedDraftSource,
             onValidate = onValidateCustomScript,
             onSave = { saved ->
-                onSaveCustomScript(saved)
+                onAction(StudyWorkspaceAction.SaveCustomScript(saved))
                 showCustomEditor = false
                 editingCustomScript = null
                 importedDraftName = null
@@ -624,13 +606,13 @@ fun StudiesManagerSheet(
         )
     }
 
-    val studyToEdit = editingStudyId?.let { id -> activeStudies.firstOrNull { it.instanceId == id } }
+    val studyToEdit = editingStudyId?.let { id -> uiModel.activeStudies.firstOrNull { it.instanceId == id } }
     if (studyToEdit != null) {
         StudyParameterEditorDialog(
             instance = studyToEdit,
             onDismiss = { editingStudyId = null },
             onSave = { updated ->
-                onUpdateStudy(updated)
+                onAction(StudyWorkspaceAction.UpdateStudy(updated))
                 editingStudyId = null
             }
         )
@@ -654,7 +636,7 @@ fun StudiesManagerSheet(
                 Button(
                     enabled = newName.trim().isNotEmpty(),
                     onClick = {
-                        onSaveStudySetAs(newName.trim())
+                        onAction(StudyWorkspaceAction.SaveStudySetAs(newName.trim()))
                         showSaveAsDialog = false
                     }
                 ) {

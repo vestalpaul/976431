@@ -5,6 +5,7 @@ import com.schwabquant.app.core.quant.ChartCandle
 import com.schwabquant.app.core.quant.ChartTimeframe
 import com.schwabquant.app.core.quant.ChartTimeframeMapper
 import com.schwabquant.app.core.quant.IntradayCandleSanitizer
+import com.schwabquant.app.core.quant.OptionChainParser
 import com.schwabquant.app.data.local.dao.WatchlistDao
 import com.schwabquant.app.data.local.entity.WatchlistEntity
 import com.schwabquant.app.data.remote.api.SchwabMarketDataApi
@@ -13,10 +14,12 @@ import com.schwabquant.app.data.remote.dto.PriceHistoryResponseDto
 import com.schwabquant.app.data.remote.dto.QuoteEntryDto
 import com.schwabquant.app.data.remote.dto.SchwabSymbolNormalizer
 import com.schwabquant.app.domain.model.AssetCategory
+import com.schwabquant.app.domain.model.ChartCandlesResult
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.FundamentalSummary
 import com.schwabquant.app.domain.model.LiquidUniverse
 import com.schwabquant.app.domain.model.MarketDataOrigin
+import com.schwabquant.app.domain.model.OptionChainResult
 import com.schwabquant.app.domain.model.TwoYearBarsResult
 import com.schwabquant.app.domain.model.Watchlist
 import com.schwabquant.app.domain.repository.MarketDataRepository
@@ -37,7 +40,9 @@ class MarketDataRepositoryImpl(
     private val watchlistDao: WatchlistDao,
     private val demoChartCandleProvider: DemoChartCandleProvider = DemoChartCandleProvider(),
     private val rateLimiter: TokenBucketRateLimiter = TokenBucketRateLimiter(),
-    private val nowProvider: () -> Long = System::currentTimeMillis
+    private val nowProvider: () -> Long = System::currentTimeMillis,
+    private val demoOptionChainProvider: DemoOptionChainProvider = DemoOptionChainProvider(),
+    private val optionChainParser: OptionChainParser = OptionChainParser()
 ) : MarketDataRepository {
 
     @Inject
@@ -45,13 +50,17 @@ class MarketDataRepositoryImpl(
         marketDataApi: SchwabMarketDataApi,
         watchlistDao: WatchlistDao,
         demoChartCandleProvider: DemoChartCandleProvider,
-        rateLimiter: TokenBucketRateLimiter
+        rateLimiter: TokenBucketRateLimiter,
+        demoOptionChainProvider: DemoOptionChainProvider,
+        optionChainParser: OptionChainParser
     ) : this(
         marketDataApi = marketDataApi,
         watchlistDao = watchlistDao,
         demoChartCandleProvider = demoChartCandleProvider,
         rateLimiter = rateLimiter,
-        nowProvider = System::currentTimeMillis
+        nowProvider = System::currentTimeMillis,
+        demoOptionChainProvider = demoOptionChainProvider,
+        optionChainParser = optionChainParser
     )
 
     private data class CachedEntry<T>(
@@ -65,8 +74,31 @@ class MarketDataRepositoryImpl(
         val strikeCount: Int
     )
 
+    private data class ChainCacheKey(
+        val executionMode: ExecutionMode,
+        val allowLiveNetwork: Boolean,
+        val apiSymbol: String,
+        val divYield: Double
+    )
+
+    private data class CachedParsedChainEntry(
+        val result: OptionChainResult,
+        val fetchedAtEpochMs: Long,
+        val strikeCount: Int
+    )
+
+    private data class ChartCandlesCacheKey(
+        val executionMode: ExecutionMode,
+        val allowLiveNetwork: Boolean,
+        val apiSymbol: String,
+        val timeframe: ChartTimeframe,
+        val anchorEndEpochSeconds: Long?,
+        val minDemoBars: Int
+    )
+
     private data class TwoYearBarsCacheKey(
         val executionMode: ExecutionMode,
+        val allowLiveNetwork: Boolean,
         val symbol: String,
         val tradingDateIso: String
     )
@@ -74,6 +106,8 @@ class MarketDataRepositoryImpl(
     private val seedMutex = Mutex()
     private val quoteCache = ConcurrentHashMap<String, CachedEntry<QuoteEntryDto>>()
     private val optionChainCache = ConcurrentHashMap<String, CachedChainEntry>()
+    private val parsedOptionChainCache = ConcurrentHashMap<ChainCacheKey, CachedParsedChainEntry>()
+    private val chartCandlesCache = ConcurrentHashMap<ChartCandlesCacheKey, CachedEntry<ChartCandlesResult>>()
     private val priceHistoryCache = ConcurrentHashMap<String, CachedEntry<PriceHistoryResponseDto>>()
     private val dailyClosesByTradingDateCache = ConcurrentHashMap<String, List<ChartCandle>>()
     private val twoYearBarsCache = ConcurrentHashMap<TwoYearBarsCacheKey, TwoYearBarsResult>()
@@ -238,6 +272,7 @@ class MarketDataRepositoryImpl(
             }
 
             toFetchApiSymbols.chunked(MAX_QUOTE_BATCH_SIZE).forEach { batch ->
+                rateLimiter.acquire()
                 val fetched = marketDataApi.getQuotes(batch.joinToString(","))
                 val fetchedAt = nowProvider()
                 fetched.forEach { (key, dto) ->
@@ -259,6 +294,7 @@ class MarketDataRepositoryImpl(
         Result.failure(t)
     }
 
+    @Deprecated("Use mode-isolated getOptionChain(symbol, executionMode, ...)")
     override suspend fun getOptionChain(
         symbol: String,
         forceRefresh: Boolean
@@ -269,6 +305,7 @@ class MarketDataRepositoryImpl(
             forceRefresh = forceRefresh
         )
 
+    @Deprecated("Use mode-isolated getSingleTickerOptionChain(symbol, executionMode, ...)")
     override suspend fun getSingleTickerOptionChain(
         symbol: String,
         forceRefresh: Boolean
@@ -279,11 +316,43 @@ class MarketDataRepositoryImpl(
             forceRefresh = forceRefresh
         )
 
+    override suspend fun getOptionChain(
+        symbol: String,
+        executionMode: ExecutionMode,
+        forceRefresh: Boolean,
+        allowLiveNetwork: Boolean,
+        divYield: Double
+    ): Result<OptionChainResult> =
+        fetchModeIsolatedOptionChain(
+            symbol = symbol,
+            minStrikeCount = SchwabSymbolNormalizer.strikeCountForSymbol(symbol),
+            executionMode = executionMode,
+            forceRefresh = forceRefresh,
+            allowLiveNetwork = allowLiveNetwork,
+            divYield = divYield
+        )
+
+    override suspend fun getSingleTickerOptionChain(
+        symbol: String,
+        executionMode: ExecutionMode,
+        forceRefresh: Boolean,
+        allowLiveNetwork: Boolean,
+        divYield: Double
+    ): Result<OptionChainResult> =
+        fetchModeIsolatedOptionChain(
+            symbol = symbol,
+            minStrikeCount = SINGLE_TICKER_STRIKE_COUNT,
+            executionMode = executionMode,
+            forceRefresh = forceRefresh,
+            allowLiveNetwork = allowLiveNetwork,
+            divYield = divYield
+        )
+
     private suspend fun fetchOptionChainInternal(
         symbol: String,
         minStrikeCount: Int,
         forceRefresh: Boolean
-    ): Result<OptionChainResponseDto> = runCatching {
+    ): Result<OptionChainResponseDto> = try {
         val apiSym = SchwabSymbolNormalizer.toSchwabMarketDataSymbol(symbol)
         val now = nowProvider()
         val cached = if (!forceRefresh) optionChainCache[apiSym] else null
@@ -291,94 +360,317 @@ class MarketDataRepositoryImpl(
             cached.strikeCount >= minStrikeCount &&
             (now - cached.fetchedAtEpochMs) < CHAIN_CACHE_TTL_MS
         ) {
-            return@runCatching cached.data
+            Result.success(cached.data)
+        } else {
+            val requestedStrikes = maxOf(minStrikeCount, SchwabSymbolNormalizer.strikeCountForSymbol(apiSym))
+            rateLimiter.acquire()
+            val fresh = marketDataApi.getOptionChain(
+                symbol = apiSym,
+                strikeCount = requestedStrikes
+            )
+            optionChainCache[apiSym] = CachedChainEntry(fresh, nowProvider(), requestedStrikes)
+            Result.success(fresh)
         }
-        val requestedStrikes = maxOf(minStrikeCount, SchwabSymbolNormalizer.strikeCountForSymbol(apiSym))
-        val fresh = marketDataApi.getOptionChain(
-            symbol = apiSym,
-            strikeCount = requestedStrikes
-        )
-        optionChainCache[apiSym] = CachedChainEntry(fresh, nowProvider(), requestedStrikes)
-        fresh
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 
-    override suspend fun getChartCandles(
+    private suspend fun fetchModeIsolatedOptionChain(
         symbol: String,
-        timeframe: ChartTimeframe,
-        forceRefresh: Boolean
-    ): Result<List<ChartCandle>> = try {
+        minStrikeCount: Int,
+        executionMode: ExecutionMode,
+        forceRefresh: Boolean,
+        allowLiveNetwork: Boolean,
+        divYield: Double
+    ): Result<OptionChainResult> {
+        val displaySym = SchwabSymbolNormalizer.toDisplaySymbol(symbol)
+        val apiSym = SchwabSymbolNormalizer.toSchwabMarketDataSymbol(symbol)
         val now = nowProvider()
-        val query = ChartTimeframeMapper.toSchwabQuery(
-            symbol = symbol,
-            timeframe = timeframe,
-            nowEpochMs = now
+        val requestedStrikes = maxOf(minStrikeCount, SchwabSymbolNormalizer.strikeCountForSymbol(apiSym))
+
+        if (executionMode == ExecutionMode.LIVE && !allowLiveNetwork) {
+            return Result.failure(
+                IllegalStateException("Live network disabled in LIVE mode for option chain $displaySym.")
+            )
+        }
+
+        val cacheKey = ChainCacheKey(
+            executionMode = executionMode,
+            allowLiveNetwork = allowLiveNetwork,
+            apiSymbol = apiSym,
+            divYield = divYield
         )
-        val cacheKey = "${query.apiSymbol}|${timeframe.name}|${query.periodType}|" +
-            "${query.frequencyType}|${query.frequency}|ext=${query.needExtendedHoursData}"
-        val ttlMs = if (timeframe.isIntraday) INTRADAY_CHART_CACHE_TTL_MS else DAILY_CHART_CACHE_TTL_MS
-        val cached = if (!forceRefresh) priceHistoryCache[cacheKey] else null
-        val dto = if (cached != null && (now - cached.fetchedAtEpochMs) < ttlMs) {
-            cached.data
-        } else {
-            rateLimiter.acquire()
-            val primaryAttempt = try {
-                Result.success(
-                    marketDataApi.getPriceHistory(
-                        symbol = query.apiSymbol,
-                        periodType = query.periodType,
-                        period = query.period,
-                        frequencyType = query.frequencyType,
-                        frequency = query.frequency,
-                        startDate = query.startDateEpochMs,
-                        endDate = query.endDateEpochMs ?: now,
-                        needExtendedHoursData = query.needExtendedHoursData
-                    )
+
+        if (!forceRefresh) {
+            val cached = parsedOptionChainCache[cacheKey]
+            if (cached != null &&
+                cached.strikeCount >= requestedStrikes &&
+                (now - cached.fetchedAtEpochMs) < CHAIN_CACHE_TTL_MS &&
+                (executionMode != ExecutionMode.LIVE || cached.result.origin == MarketDataOrigin.LIVE)
+            ) {
+                return Result.success(cached.result)
+            }
+        }
+
+        var liveFailure: Throwable? = null
+        if (allowLiveNetwork) {
+            val liveAttempt = try {
+                rateLimiter.acquire()
+                val dto = marketDataApi.getOptionChain(
+                    symbol = apiSym,
+                    strikeCount = requestedStrikes
                 )
+                val parsed = optionChainParser.parse(
+                    dto = dto,
+                    divYield = divYield,
+                    fetchedAtEpochMs = nowProvider()
+                )
+                val normalizedChain = if (parsed.symbol.isBlank()) {
+                    parsed.copy(symbol = displaySym)
+                } else {
+                    parsed
+                }
+                if (normalizedChain.underlyingPrice <= 0.0 || normalizedChain.contracts.isEmpty()) {
+                    Result.failure(
+                        IllegalStateException("Live option chain empty or invalid for $displaySym.")
+                    )
+                } else {
+                    Result.success(
+                        OptionChainResult(
+                            symbol = displaySym,
+                            chain = normalizedChain,
+                            origin = MarketDataOrigin.LIVE
+                        )
+                    )
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 Result.failure(t)
             }
 
-            val primaryDto = primaryAttempt.getOrNull()
-            val fresh = if (primaryDto != null && primaryDto.candles.isNotEmpty()) {
-                primaryDto
-            } else if (query.fallbackPeriod != null) {
-                rateLimiter.acquire()
-                marketDataApi.getPriceHistory(
-                    symbol = query.apiSymbol,
-                    periodType = query.periodType,
-                    period = query.fallbackPeriod,
-                    frequencyType = query.frequencyType,
-                    frequency = query.frequency,
-                    startDate = null,
-                    endDate = now,
-                    needExtendedHoursData = query.needExtendedHoursData
+            val liveResult = liveAttempt.getOrNull()
+            if (liveResult != null) {
+                parsedOptionChainCache[cacheKey] = CachedParsedChainEntry(
+                    result = liveResult,
+                    fetchedAtEpochMs = nowProvider(),
+                    strikeCount = requestedStrikes
                 )
-            } else {
-                primaryAttempt.getOrThrow()
+                return Result.success(liveResult)
             }
-            if (fresh.candles.isNotEmpty()) {
-                priceHistoryCache[cacheKey] = CachedEntry(fresh, nowProvider())
+            liveFailure = liveAttempt.exceptionOrNull()
+        }
+
+        if (executionMode == ExecutionMode.LIVE) {
+            return Result.failure(
+                liveFailure ?: IllegalStateException("Live option chain unavailable for $displaySym.")
+            )
+        }
+
+        val demoData = demoOptionChainProvider.buildDemoData(displaySym, nowEpochMs = now)
+        val demoOrigin = if (allowLiveNetwork) MarketDataOrigin.DEMO_FALLBACK else MarketDataOrigin.DEMO
+        val demoResult = OptionChainResult(
+            symbol = displaySym,
+            chain = demoData.chain,
+            origin = demoOrigin,
+            volRank = demoData.volRank,
+            sma50 = demoData.sma50
+        )
+        parsedOptionChainCache[cacheKey] = CachedParsedChainEntry(
+            result = demoResult,
+            fetchedAtEpochMs = nowProvider(),
+            strikeCount = requestedStrikes
+        )
+        return Result.success(demoResult)
+    }
+
+    @Deprecated("Use mode-isolated getChartCandles(symbol, timeframe, executionMode, ...)")
+    override suspend fun getChartCandles(
+        symbol: String,
+        timeframe: ChartTimeframe,
+        forceRefresh: Boolean
+    ): Result<List<ChartCandle>> =
+        getChartCandles(
+            symbol = symbol,
+            timeframe = timeframe,
+            executionMode = ExecutionMode.LIVE,
+            forceRefresh = forceRefresh,
+            allowLiveNetwork = true
+        ).map { it.candles }
+
+    override suspend fun getChartCandles(
+        symbol: String,
+        timeframe: ChartTimeframe,
+        executionMode: ExecutionMode,
+        forceRefresh: Boolean,
+        allowLiveNetwork: Boolean,
+        anchorEndEpochSeconds: Long?,
+        minDemoBars: Int
+    ): Result<ChartCandlesResult> {
+        val displaySym = SchwabSymbolNormalizer.toDisplaySymbol(symbol)
+        val now = nowProvider()
+        val query = ChartTimeframeMapper.toSchwabQuery(
+            symbol = symbol,
+            timeframe = timeframe,
+            nowEpochMs = now
+        )
+        val ttlMs = if (timeframe.isIntraday) INTRADAY_CHART_CACHE_TTL_MS else DAILY_CHART_CACHE_TTL_MS
+
+        if (executionMode == ExecutionMode.LIVE && !allowLiveNetwork) {
+            return Result.failure(
+                IllegalStateException("Live network disabled in LIVE mode for $displaySym ${timeframe.label}.")
+            )
+        }
+
+        val cacheKey = if (executionMode == ExecutionMode.LIVE) {
+            ChartCandlesCacheKey(
+                executionMode = ExecutionMode.LIVE,
+                allowLiveNetwork = true,
+                apiSymbol = query.apiSymbol,
+                timeframe = timeframe,
+                anchorEndEpochSeconds = null,
+                minDemoBars = 0
+            )
+        } else {
+            ChartCandlesCacheKey(
+                executionMode = ExecutionMode.SHADOW,
+                allowLiveNetwork = allowLiveNetwork,
+                apiSymbol = query.apiSymbol,
+                timeframe = timeframe,
+                anchorEndEpochSeconds = anchorEndEpochSeconds,
+                minDemoBars = minDemoBars
+            )
+        }
+
+        if (!forceRefresh) {
+            val cached = chartCandlesCache[cacheKey]
+            if (cached != null &&
+                (now - cached.fetchedAtEpochMs) < ttlMs &&
+                (executionMode != ExecutionMode.LIVE ||
+                    (cached.data.origin == MarketDataOrigin.LIVE && cached.data.candles.isNotEmpty()))
+            ) {
+                return Result.success(cached.data)
             }
-            fresh
         }
-        val normalized = ChartTimeframeMapper.normalizeCandles(dto.candles)
-        val sanitized = if (timeframe.isIntraday) {
-            IntradayCandleSanitizer.sanitizeChartCandles(normalized).candles
+
+        var liveFailure: Throwable? = null
+        if (allowLiveNetwork) {
+            val liveAttempt = try {
+                rateLimiter.acquire()
+                val primaryAttempt = try {
+                    Result.success(
+                        marketDataApi.getPriceHistory(
+                            symbol = query.apiSymbol,
+                            periodType = query.periodType,
+                            period = query.period,
+                            frequencyType = query.frequencyType,
+                            frequency = query.frequency,
+                            startDate = query.startDateEpochMs,
+                            endDate = query.endDateEpochMs ?: now,
+                            needExtendedHoursData = query.needExtendedHoursData
+                        )
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    Result.failure(t)
+                }
+
+                val primaryDto = primaryAttempt.getOrNull()
+                val fresh = if (primaryDto != null && primaryDto.candles.isNotEmpty()) {
+                    primaryDto
+                } else if (query.fallbackPeriod != null) {
+                    rateLimiter.acquire()
+                    marketDataApi.getPriceHistory(
+                        symbol = query.apiSymbol,
+                        periodType = query.periodType,
+                        period = query.fallbackPeriod,
+                        frequencyType = query.frequencyType,
+                        frequency = query.frequency,
+                        startDate = null,
+                        endDate = now,
+                        needExtendedHoursData = query.needExtendedHoursData
+                    )
+                } else {
+                    primaryAttempt.getOrThrow()
+                }
+
+                val normalized = ChartTimeframeMapper.normalizeCandles(fresh.candles)
+                val sanitized = if (timeframe.isIntraday) {
+                    IntradayCandleSanitizer.sanitizeChartCandles(normalized).candles
+                } else {
+                    normalized
+                }
+                val resultCandles = if (timeframe == ChartTimeframe.H1) {
+                    ChartTimeframeMapper.aggregateToHourlyCandles(sanitized)
+                } else {
+                    sanitized
+                }
+                if (resultCandles.isEmpty()) {
+                    Result.failure(
+                        IllegalStateException("Live ${timeframe.label} chart candles empty for $displaySym.")
+                    )
+                } else {
+                    Result.success(
+                        ChartCandlesResult(
+                            symbol = displaySym,
+                            timeframe = timeframe,
+                            candles = resultCandles,
+                            origin = MarketDataOrigin.LIVE
+                        )
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+
+            val liveResult = liveAttempt.getOrNull()
+            if (liveResult != null) {
+                chartCandlesCache[cacheKey] = CachedEntry(liveResult, nowProvider())
+                return Result.success(liveResult)
+            }
+            liveFailure = liveAttempt.exceptionOrNull()
+        }
+
+        if (executionMode == ExecutionMode.LIVE) {
+            return Result.failure(
+                liveFailure ?: IllegalStateException("Live ${timeframe.label} chart candles unavailable for $displaySym.")
+            )
+        }
+
+        val rawDemo = if (anchorEndEpochSeconds != null || minDemoBars > 0) {
+            demoChartCandleProvider.buildAlignedDemoCandles(
+                symbol = displaySym,
+                timeframe = timeframe,
+                anchorEndEpochSeconds = anchorEndEpochSeconds,
+                minBars = minDemoBars,
+                nowEpochMs = now
+            )
         } else {
-            normalized
+            demoChartCandleProvider.buildDemoCandles(
+                symbol = displaySym,
+                timeframe = timeframe,
+                nowEpochMs = now
+            )
         }
-        val resultCandles = if (timeframe == ChartTimeframe.H1) {
-            ChartTimeframeMapper.aggregateToHourlyCandles(sanitized)
+        val sanitizedDemo = if (timeframe.isIntraday) {
+            IntradayCandleSanitizer.sanitizeChartCandles(rawDemo).candles
         } else {
-            sanitized
+            rawDemo
         }
-        Result.success(resultCandles)
-    } catch (ce: CancellationException) {
-        throw ce
-    } catch (t: Throwable) {
-        Result.failure(t)
+        val demoOrigin = if (allowLiveNetwork) MarketDataOrigin.DEMO_FALLBACK else MarketDataOrigin.DEMO
+        val demoResult = ChartCandlesResult(
+            symbol = displaySym,
+            timeframe = timeframe,
+            candles = sanitizedDemo,
+            origin = demoOrigin
+        )
+        chartCandlesCache[cacheKey] = CachedEntry(demoResult, nowProvider())
+        return Result.success(demoResult)
     }
 
     override suspend fun getPriceHistory(
@@ -388,48 +680,61 @@ class MarketDataRepositoryImpl(
         frequencyType: String,
         frequency: Int,
         forceRefresh: Boolean
-    ): Result<PriceHistoryResponseDto> = runCatching {
+    ): Result<PriceHistoryResponseDto> = try {
         val apiSym = SchwabSymbolNormalizer.toSchwabMarketDataSymbol(symbol)
         val cacheKey = "$apiSym|$periodType|$period|$frequencyType|$frequency"
         val now = nowProvider()
         val cached = if (!forceRefresh) priceHistoryCache[cacheKey] else null
         if (cached != null && (now - cached.fetchedAtEpochMs) < PRICE_HISTORY_CACHE_TTL_MS) {
-            return@runCatching cached.data
+            Result.success(cached.data)
+        } else {
+            rateLimiter.acquire()
+            val fresh = marketDataApi.getPriceHistory(
+                symbol = apiSym,
+                periodType = periodType,
+                period = period,
+                frequencyType = frequencyType,
+                frequency = frequency,
+                endDate = now
+            )
+            priceHistoryCache[cacheKey] = CachedEntry(fresh, nowProvider())
+            Result.success(fresh)
         }
-        val fresh = marketDataApi.getPriceHistory(
-            symbol = apiSym,
-            periodType = periodType,
-            period = period,
-            frequencyType = frequencyType,
-            frequency = frequency,
-            endDate = now
-        )
-        priceHistoryCache[cacheKey] = CachedEntry(fresh, nowProvider())
-        fresh
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 
     override suspend fun getDailyClosesForTradingDate(
         symbol: String,
         tradingDate: LocalDate,
         forceRefresh: Boolean
-    ): Result<List<ChartCandle>> = runCatching {
+    ): Result<List<ChartCandle>> = try {
         val displaySym = SchwabSymbolNormalizer.toDisplaySymbol(symbol)
         val dateKey = "$displaySym|$tradingDate"
-        if (!forceRefresh) {
-            dailyClosesByTradingDateCache[dateKey]?.let { return@runCatching it }
+        val cached = if (!forceRefresh) dailyClosesByTradingDateCache[dateKey] else null
+        if (cached != null) {
+            Result.success(cached)
+        } else {
+            val candles = getChartCandles(
+                symbol = displaySym,
+                timeframe = ChartTimeframe.D1,
+                executionMode = ExecutionMode.LIVE,
+                forceRefresh = forceRefresh
+            ).getOrThrow().candles
+            if (candles.isNotEmpty()) {
+                dailyClosesByTradingDateCache.keys
+                    .filter { it.startsWith("$displaySym|") && it != dateKey }
+                    .forEach { dailyClosesByTradingDateCache.remove(it) }
+                dailyClosesByTradingDateCache[dateKey] = candles
+            }
+            Result.success(candles)
         }
-        val candles = getChartCandles(
-            symbol = displaySym,
-            timeframe = ChartTimeframe.D1,
-            forceRefresh = forceRefresh
-        ).getOrThrow()
-        if (candles.isNotEmpty()) {
-            dailyClosesByTradingDateCache.keys
-                .filter { it.startsWith("$displaySym|") && it != dateKey }
-                .forEach { dailyClosesByTradingDateCache.remove(it) }
-            dailyClosesByTradingDateCache[dateKey] = candles
-        }
-        candles
+    } catch (ce: CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 
     override suspend fun getTwoYearDailyBars(
@@ -440,6 +745,12 @@ class MarketDataRepositoryImpl(
     ): Result<TwoYearBarsResult> {
         val displaySym = SchwabSymbolNormalizer.toDisplaySymbol(symbol)
         val apiSym = SchwabSymbolNormalizer.toSchwabMarketDataSymbol(symbol)
+        if (executionMode == ExecutionMode.LIVE && !allowLiveNetwork) {
+            return Result.failure(
+                IllegalStateException("Live network disabled in LIVE mode for 2-year daily price history $displaySym.")
+            )
+        }
+
         val now = nowProvider()
         val tradingDateIso = Instant.ofEpochMilli(now)
             .atZone(ChartTimeframeMapper.NEW_YORK_ZONE)
@@ -447,13 +758,16 @@ class MarketDataRepositoryImpl(
             .toString()
         val cacheKey = TwoYearBarsCacheKey(
             executionMode = executionMode,
+            allowLiveNetwork = allowLiveNetwork,
             symbol = displaySym,
             tradingDateIso = tradingDateIso
         )
 
         if (!forceRefresh) {
             twoYearBarsCache[cacheKey]?.let { cached ->
-                if (executionMode == ExecutionMode.SHADOW || cached.origin == MarketDataOrigin.LIVE) {
+                if (executionMode != ExecutionMode.LIVE ||
+                    (cached.origin == MarketDataOrigin.LIVE && cached.bars.isNotEmpty())
+                ) {
                     return Result.success(cached)
                 }
             }
@@ -487,7 +801,12 @@ class MarketDataRepositoryImpl(
                     tradingDateIso = tradingDateIso
                 )
                 twoYearBarsCache.keys
-                    .filter { it.executionMode == executionMode && it.symbol == displaySym && it.tradingDateIso != tradingDateIso }
+                    .filter {
+                        it.executionMode == executionMode &&
+                            it.allowLiveNetwork == allowLiveNetwork &&
+                            it.symbol == displaySym &&
+                            it.tradingDateIso != tradingDateIso
+                    }
                     .forEach { twoYearBarsCache.remove(it) }
                 twoYearBarsCache[cacheKey] = entry
                 return Result.success(entry)
@@ -502,14 +821,20 @@ class MarketDataRepositoryImpl(
         }
 
         val demoBars = demoChartCandleProvider.buildTwoYearDailyDemoBars(displaySym, nowEpochMs = now)
+        val demoOrigin = if (allowLiveNetwork) MarketDataOrigin.DEMO_FALLBACK else MarketDataOrigin.DEMO
         val demoEntry = TwoYearBarsResult(
             symbol = displaySym,
             bars = demoBars,
-            origin = MarketDataOrigin.DEMO,
+            origin = demoOrigin,
             tradingDateIso = tradingDateIso
         )
         twoYearBarsCache.keys
-            .filter { it.executionMode == ExecutionMode.SHADOW && it.symbol == displaySym && it.tradingDateIso != tradingDateIso }
+            .filter {
+                it.executionMode == ExecutionMode.SHADOW &&
+                    it.allowLiveNetwork == allowLiveNetwork &&
+                    it.symbol == displaySym &&
+                    it.tradingDateIso != tradingDateIso
+            }
             .forEach { twoYearBarsCache.remove(it) }
         twoYearBarsCache[cacheKey] = demoEntry
         return Result.success(demoEntry)

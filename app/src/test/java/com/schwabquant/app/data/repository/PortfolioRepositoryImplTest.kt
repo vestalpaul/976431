@@ -12,6 +12,7 @@ import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
 import com.schwabquant.app.data.remote.api.SchwabMarketDataApi
 import com.schwabquant.app.data.remote.api.SchwabTraderApi
 import com.schwabquant.app.domain.model.AssetCategory
+import com.schwabquant.app.domain.model.PortfolioAnomalyType
 import io.mockk.mockk
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,6 +27,7 @@ import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -509,6 +511,115 @@ class PortfolioRepositoryImplTest {
         )
         // Verify Schwab getAccount was called strictly once (no redundant HTTP round-trip)
         io.mockk.coVerify(exactly = 1) { traderApi.getAccount("hash-ledger", fields = "positions") }
+    }
+
+    @Test
+    fun `emits LEAPS_LOW_DELTA at 120 DTE boundary and excludes 119 DTE long call`() = runTest {
+        val fixedNowMs = 1_795_000_000_000L
+        val today = java.time.Instant.ofEpochMilli(fixedNowMs)
+            .atZone(java.time.ZoneId.of("America/New_York"))
+            .toLocalDate()
+        val occ = OccSymbolFormatter()
+        val sym119 = occ.format("NVDA", today.plusDays(119), true, BigDecimal("160"))
+        val sym120 = occ.format("AAPL", today.plusDays(120), true, BigDecimal("210"))
+
+        val traderApi = mockk<SchwabTraderApi>()
+        val marketDataRepo = mockk<com.schwabquant.app.domain.repository.MarketDataRepository>()
+        val bs = BlackScholesEngine()
+        val repo = PortfolioRepositoryImpl(
+            traderApi = traderApi,
+            marketDataRepository = marketDataRepo,
+            shadowLedgerDao = mockk(relaxed = true),
+            washSaleDao = mockk(relaxed = true),
+            credentialVault = FakeVault("hash-dte"),
+            preferences = mockk(relaxed = true),
+            blackScholesEngine = bs,
+            betaWeightingCalculator = BetaWeightingCalculator(bs),
+            occSymbolFormatter = occ,
+            nowProvider = { fixedNowMs }
+        )
+
+        io.mockk.coEvery { traderApi.getAccount("hash-dte", fields = "positions") } returns com.schwabquant.app.data.remote.dto.AccountWrapperDto(
+            securitiesAccount = com.schwabquant.app.data.remote.dto.SecuritiesAccountDto(
+                accountNumber = "12345678",
+                type = "MARGIN",
+                currentBalances = com.schwabquant.app.data.remote.dto.BalancesDto(
+                    liquidationValue = 100_000.0,
+                    cashBalance = 50_000.0,
+                    settledFunds = 50_000.0,
+                    buyingPower = 80_000.0
+                ),
+                positions = listOf(
+                    com.schwabquant.app.data.remote.dto.PositionDto(
+                        longQuantity = 1.0,
+                        averagePrice = 18.0,
+                        marketValue = 1_800.0,
+                        instrument = com.schwabquant.app.data.remote.dto.InstrumentDto(
+                            symbol = sym119,
+                            underlyingSymbol = "NVDA",
+                            assetType = "OPTION",
+                            putCall = "CALL"
+                        )
+                    ),
+                    com.schwabquant.app.data.remote.dto.PositionDto(
+                        longQuantity = 1.0,
+                        averagePrice = 22.0,
+                        marketValue = 2_200.0,
+                        instrument = com.schwabquant.app.data.remote.dto.InstrumentDto(
+                            symbol = sym120,
+                            underlyingSymbol = "AAPL",
+                            assetType = "OPTION",
+                            putCall = "CALL"
+                        )
+                    )
+                )
+            )
+        )
+        io.mockk.coEvery { marketDataRepo.getQuotes(any(), any()) } returns Result.success(
+            mapOf(
+                "SPY" to com.schwabquant.app.data.remote.dto.QuoteEntryDto(
+                    symbol = "SPY",
+                    quote = com.schwabquant.app.data.remote.dto.QuoteDetailDto(mark = 585.0, lastPrice = 585.0),
+                    fundamental = com.schwabquant.app.data.remote.dto.FundamentalDto(beta = 1.0)
+                ),
+                "NVDA" to com.schwabquant.app.data.remote.dto.QuoteEntryDto(
+                    symbol = "NVDA",
+                    quote = com.schwabquant.app.data.remote.dto.QuoteDetailDto(mark = 145.0, lastPrice = 145.0),
+                    fundamental = com.schwabquant.app.data.remote.dto.FundamentalDto(beta = 1.6)
+                ),
+                "AAPL" to com.schwabquant.app.data.remote.dto.QuoteEntryDto(
+                    symbol = "AAPL",
+                    quote = com.schwabquant.app.data.remote.dto.QuoteDetailDto(mark = 200.0, lastPrice = 200.0),
+                    fundamental = com.schwabquant.app.data.remote.dto.FundamentalDto(beta = 1.1)
+                ),
+                sym119 to com.schwabquant.app.data.remote.dto.QuoteEntryDto(
+                    symbol = sym119,
+                    quote = com.schwabquant.app.data.remote.dto.QuoteDetailDto(
+                        mark = 18.0,
+                        delta = 0.52,
+                        gamma = 0.01,
+                        theta = -0.05,
+                        vega = 0.30
+                    )
+                ),
+                sym120 to com.schwabquant.app.data.remote.dto.QuoteEntryDto(
+                    symbol = sym120,
+                    quote = com.schwabquant.app.data.remote.dto.QuoteDetailDto(
+                        mark = 22.0,
+                        delta = 0.52,
+                        gamma = 0.01,
+                        theta = -0.05,
+                        vega = 0.35
+                    )
+                )
+            )
+        )
+
+        val snapshot = repo.refreshLivePortfolio("hash-dte").getOrThrow()
+        val leapsAnomalies = snapshot.portfolioAnomalies.filter { it.type == PortfolioAnomalyType.LEAPS_LOW_DELTA }
+        assertEquals(1, leapsAnomalies.size)
+        assertEquals(sym120, leapsAnomalies.single().symbol)
+        assertFalse(leapsAnomalies.any { it.symbol == sym119 })
     }
 
     private class FakeVault(private val hash: String) : CredentialVault {
