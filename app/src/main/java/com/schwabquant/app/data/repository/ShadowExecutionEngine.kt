@@ -21,6 +21,7 @@ import com.schwabquant.app.domain.model.OrderSubmissionResult
 import com.schwabquant.app.domain.model.OrderTicket
 import com.schwabquant.app.domain.model.OrderType
 import com.schwabquant.app.domain.repository.MarketDataRepository
+import com.schwabquant.app.domain.usecase.ExecutionDomainFirewall
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -93,7 +94,7 @@ class ShadowExecutionEngine(
         overriddenRiskCodes: List<String> = emptyList()
     ): OrderSubmissionResult {
         val now = nowProvider()
-        val orderId = "SHADOW-${UUID.randomUUID().toString().take(8).uppercase()}"
+        val orderId = "${ExecutionDomainFirewall.SHADOW_ORDER_PREFIX}${UUID.randomUUID().toString().take(8).uppercase()}"
         val activeLegs = resolveExecutableLegs(ticket)
         val primaryLeg = activeLegs.firstOrNull()
         val primarySymbol = if (activeLegs.size > 1) {

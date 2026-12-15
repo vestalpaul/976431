@@ -21,6 +21,8 @@ import com.schwabquant.app.domain.model.ReplaceOrderOutcome
 import com.schwabquant.app.domain.model.SchwabOrderStatuses
 import com.schwabquant.app.domain.model.WorkingOrder
 import com.schwabquant.app.domain.repository.OrderRepository
+import com.schwabquant.app.domain.usecase.ExecutionDomainFirewall
+import com.schwabquant.app.domain.usecase.WorkingOrderConflictDetector
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -182,7 +184,7 @@ class OrderRepositoryImpl(
     override suspend fun getOrderStatus(accountHash: String, orderId: String): Result<OrderStatusSnapshot> =
         safeResult {
             val cleanOrderId = orderId.trim()
-            if (cleanOrderId.startsWith(SHADOW_ORDER_PREFIX, ignoreCase = true)) {
+            if (ExecutionDomainFirewall.isShadowOrderId(cleanOrderId)) {
                 return@safeResult shadowExecutionEngine.getShadowOrderStatusSnapshot(cleanOrderId)
                     ?: error("Shadow order '$cleanOrderId' not found.")
             }
@@ -293,7 +295,7 @@ class OrderRepositoryImpl(
 
         if (!isLiveMode) {
             val shadowTicket = ticket.copy(
-                accountHash = SHADOW_ACCOUNT_HASH,
+                accountHash = ExecutionDomainFirewall.SHADOW_ACCOUNT_HASH,
                 executionMode = ExecutionMode.SHADOW
             )
             return safeResult {
@@ -500,7 +502,7 @@ class OrderRepositoryImpl(
         require(cleanId.isNotBlank()) { "Cannot cancel blank orderId." }
 
         val isShadowDomain = mode == ExecutionMode.SHADOW ||
-            cleanId.startsWith(SHADOW_ORDER_PREFIX, ignoreCase = true)
+            ExecutionDomainFirewall.isShadowOrderId(cleanId)
 
         if (isShadowDomain) {
             shadowExecutionEngine.cancelShadowOrder(cleanId).getOrThrow()
@@ -588,7 +590,7 @@ class OrderRepositoryImpl(
 
         // HIGH-1 Safeguard: Strict order-ID domain alignment (never promote SHADOW-* to LIVE or demote LIVE IDs to SHADOW)
         val cleanOldId = oldOrderId.trim()
-        val isOldShadowId = cleanOldId.startsWith("SHADOW-", ignoreCase = true)
+        val isOldShadowId = ExecutionDomainFirewall.isShadowOrderId(cleanOldId)
         if ((modeAtStart == ExecutionMode.LIVE && isOldShadowId) ||
             (modeAtStart == ExecutionMode.SHADOW && !isOldShadowId)
         ) {
@@ -606,7 +608,11 @@ class OrderRepositoryImpl(
             error(domainMsg)
         }
 
-        val hash = if (isLiveAtStart) resolveLiveAccountHash(accountHash) else SHADOW_ACCOUNT_HASH
+        val hash = if (isLiveAtStart) {
+            resolveLiveAccountHash(accountHash)
+        } else {
+            ExecutionDomainFirewall.SHADOW_ACCOUNT_HASH
+        }
 
         // C-2 Safeguard: Re-verify execution mode immediately before cancel
         verifyModeUnchangedOrAbort(isLiveAtStart, primarySym, "before cancel")
@@ -787,20 +793,11 @@ class OrderRepositoryImpl(
                         )
                         error(checkFailMsg)
                     }
-                    val conflicting = workingOrders.filter { wo ->
-                        if (wo.orderId.trim() == cleanOldId) return@filter false
-                        val isEquityOrder = !wo.hasOptionLegs &&
-                            wo.hasEquityLegs &&
-                            (wo.assetType.equals(AssetCategory.EQUITY.name, ignoreCase = true) ||
-                                wo.assetType.equals("OCO", ignoreCase = true)) &&
-                            wo.strategyType.uppercase() !in MULTI_LEG_OPTION_STRATEGIES &&
-                            !isOccOptionSymbol(wo.symbol)
-                        val orderSymbols = wo.legSymbols.ifEmpty { setOf(wo.symbol) }
-                        val symMatch = orderSymbols.any { sym ->
-                            SchwabSymbolNormalizer.toDisplaySymbol(sym) in targetEquitySymbols
-                        }
-                        isEquityOrder && symMatch && wo.status.uppercase() in SchwabOrderStatuses.ACTIVE_WORKING_STATUSES
-                    }
+                    val conflicting = WorkingOrderConflictDetector.findConflictingEquityOrders(
+                        workingOrders = workingOrders,
+                        targetEquitySymbols = targetEquitySymbols,
+                        excludedOrderId = cleanOldId
+                    )
                     if (conflicting.isNotEmpty()) {
                         val conflictIds = conflicting.joinToString(", ") { it.orderId }
                         val conflictMsg = "Escalated live re-price aborted (double-sell prevented): active working equity order(s) $conflictIds still open on ${targetEquitySymbols.joinToString(", ")}. Cancel them first."
@@ -970,16 +967,11 @@ class OrderRepositoryImpl(
         }
     }.getOrNull()
 
-    private fun resolveLiveAccountHash(explicitHash: String?): String {
-        val cleaned = explicitHash?.trim().orEmpty()
-        // C-1 Safeguard: NEVER rewrite SHADOW_PAPER into a live brokerage account hash
-        if (cleaned.equals(SHADOW_ACCOUNT_HASH, ignoreCase = true)) {
-            error("Refusing to resolve SHADOW_PAPER account hash for a live Schwab brokerage operation.")
-        }
-        if (cleaned.isNotEmpty()) return cleaned
-        return credentialVault.getPrimaryAccountHash()
-            ?: error("No connected Schwab primary account hash in encrypted vault.")
-    }
+    private fun resolveLiveAccountHash(explicitHash: String?): String =
+        ExecutionDomainFirewall.resolveLiveAccountHashOrThrow(
+            explicitHash = explicitHash,
+            fallbackVaultHash = credentialVault.getPrimaryAccountHash()
+        )
 
     private fun ShadowOrderEntity.toWorkingOrder(): WorkingOrder {
         val extracted = extractShadowLegMetadata(legsJson, symbol, strategyType)
@@ -1015,7 +1007,7 @@ class OrderRepositoryImpl(
         val parsedArray = runCatching { lenientJson.parseToJsonElement(legsJson) as? JsonArray }.getOrNull()
         if (parsedArray != null && parsedArray.isNotEmpty()) {
             val symbols = linkedSetOf<String>()
-            var hasOpt = strategyType.uppercase() in MULTI_LEG_OPTION_STRATEGIES
+            var hasOpt = strategyType.uppercase() in WorkingOrderConflictDetector.MULTI_LEG_OPTION_STRATEGIES
             var hasEq = false
             parsedArray.forEach { elem ->
                 val obj = elem as? JsonObject ?: return@forEach
@@ -1024,7 +1016,7 @@ class OrderRepositoryImpl(
                 if (rawSym.isNotBlank()) {
                     symbols += SchwabSymbolNormalizer.toDisplaySymbol(rawSym)
                 }
-                val isOcc = isOccOptionSymbol(rawSym)
+                val isOcc = WorkingOrderConflictDetector.isOccOptionSymbol(rawSym)
                 if (rawType == AssetCategory.OPTION.name || isOcc) {
                     hasOpt = true
                 } else if (rawType == AssetCategory.EQUITY.name || rawSym.isNotBlank()) {
@@ -1040,7 +1032,8 @@ class OrderRepositoryImpl(
             )
         }
 
-        val isOpt = isOccOptionSymbol(fallbackSymbol) || strategyType.uppercase() in MULTI_LEG_OPTION_STRATEGIES
+        val isOpt = WorkingOrderConflictDetector.isOccOptionSymbol(fallbackSymbol) ||
+            strategyType.uppercase() in WorkingOrderConflictDetector.MULTI_LEG_OPTION_STRATEGIES
         val clean = SchwabSymbolNormalizer.toDisplaySymbol(fallbackSymbol)
         return ShadowLegMeta(
             assetType = if (isOpt) AssetCategory.OPTION.name else AssetCategory.EQUITY.name,
@@ -1114,7 +1107,7 @@ class OrderRepositoryImpl(
         val displaySymbols = allLegs
             .mapNotNull { leg ->
                 leg.instrument?.symbol?.takeIf { it.isNotBlank() }?.let { raw ->
-                    if (isOccOptionSymbol(raw)) raw else SchwabSymbolNormalizer.toDisplaySymbol(raw)
+                    if (WorkingOrderConflictDetector.isOccOptionSymbol(raw)) raw else SchwabSymbolNormalizer.toDisplaySymbol(raw)
                 }
             }
             .toSet()
@@ -1122,12 +1115,12 @@ class OrderRepositoryImpl(
         val hasOptionLegs = hasComplexStrategyRecursively() || allLegs.any { leg ->
             val rawSym = leg.instrument?.symbol.orEmpty()
             leg.instrument?.assetType.equals(AssetCategory.OPTION.name, ignoreCase = true) ||
-                isOccOptionSymbol(rawSym)
+                WorkingOrderConflictDetector.isOccOptionSymbol(rawSym)
         }
         val hasEquityLegs = allLegs.any { leg ->
             val rawSym = leg.instrument?.symbol.orEmpty()
             val isOpt = leg.instrument?.assetType.equals(AssetCategory.OPTION.name, ignoreCase = true) ||
-                isOccOptionSymbol(rawSym)
+                WorkingOrderConflictDetector.isOccOptionSymbol(rawSym)
             !isOpt && rawSym.isNotBlank()
         }
 
@@ -1135,7 +1128,7 @@ class OrderRepositoryImpl(
             displaySymbols.size == 1 -> displaySymbols.single()
             firstLeg?.instrument?.symbol != null -> {
                 val raw = firstLeg.instrument.symbol
-                if (isOccOptionSymbol(raw)) raw else SchwabSymbolNormalizer.toDisplaySymbol(raw)
+                if (WorkingOrderConflictDetector.isOccOptionSymbol(raw)) raw else SchwabSymbolNormalizer.toDisplaySymbol(raw)
             }
             else -> "MULTI-LEG"
         }
@@ -1197,9 +1190,6 @@ class OrderRepositoryImpl(
             ?: runCatching { OffsetDateTime.parse(text, SCHWAB_OFFSET_FORMATTER).toInstant().toEpochMilli() }.getOrNull()
     }
 
-    private fun isOccOptionSymbol(symbol: String): Boolean =
-        symbol.length == 21 && (symbol[12] == 'C' || symbol[12] == 'P')
-
     private inline fun <T> safeResult(block: () -> T): Result<T> = try {
         Result.success(block())
     } catch (ce: CancellationException) {
@@ -1209,8 +1199,6 @@ class OrderRepositoryImpl(
     }
 
     companion object {
-        private const val SHADOW_ACCOUNT_HASH = "SHADOW_PAPER"
-        private const val SHADOW_ORDER_PREFIX = "SHADOW-"
         private const val GTC_CHUNK_DAYS = 59L
         private const val GTC_CHUNK_COUNT = 3
         private const val SECONDS_PER_DAY = 86_400L
@@ -1238,12 +1226,6 @@ class OrderRepositoryImpl(
             "CANCELLED",
             "REJECTED",
             "EXPIRED"
-        )
-        private val MULTI_LEG_OPTION_STRATEGIES = setOf(
-            "DIAGONAL",
-            "VERTICAL",
-            "CALENDAR",
-            "IRON_CONDOR"
         )
     }
 }

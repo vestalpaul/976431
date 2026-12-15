@@ -36,6 +36,7 @@ import com.schwabquant.app.domain.model.UnderlyingPositionGroup
 import com.schwabquant.app.domain.repository.MarketDataRepository
 import com.schwabquant.app.domain.repository.PmccLedgerRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
+import com.schwabquant.app.domain.usecase.ExecutionDomainFirewall
 import com.schwabquant.app.domain.usecase.PortfolioAnalyticsEngine
 import com.schwabquant.app.domain.usecase.PortfolioHealthThresholds
 import com.schwabquant.app.domain.usecase.ValidatePmccStructureUseCase
@@ -117,13 +118,10 @@ class PortfolioRepositoryImpl(
     override fun observePortfolioSnapshot(source: PortfolioDataSource): Flow<PortfolioSnapshot?> =
         when (source) {
             PortfolioDataSource.LIVE_SCHWAB_READ_ONLY -> liveSnapshotState.flatMapLatest { baseSnapshot ->
-                val acctHash = baseSnapshot?.accountSummary?.accountHash?.trim().orEmpty()
-                if (baseSnapshot == null ||
-                    pmccLedgerRepository == null ||
-                    acctHash.isEmpty() ||
-                    acctHash.equals("SHADOW_PAPER", ignoreCase = true) ||
-                    acctHash.equals("SHADOW", ignoreCase = true)
-                ) {
+                val acctHash = ExecutionDomainFirewall.normalizeLiveAccountHashOrNull(
+                    baseSnapshot?.accountSummary?.accountHash
+                )
+                if (baseSnapshot == null || pmccLedgerRepository == null || acctHash == null) {
                     flowOf(baseSnapshot)
                 } else {
                     pmccLedgerRepository.observeLedgerSummary(acctHash).map { ledgerSummary ->
@@ -171,10 +169,7 @@ class PortfolioRepositoryImpl(
 
     override suspend fun refreshLivePortfolio(accountHash: String?): Result<PortfolioSnapshot> =
         runCatching {
-            val resolvedHash = accountHash
-                ?: credentialVault.getPrimaryAccountHash()
-                ?: fetchAccountHashes().getOrThrow().firstOrNull()
-                ?: error("No Schwab brokerage account hash available.")
+            val resolvedHash = resolveLiveAccountHashForRefresh(accountHash)
 
             val wrapper = traderApi.getAccount(resolvedHash, fields = "positions")
             val account = wrapper.securitiesAccount
@@ -197,10 +192,7 @@ class PortfolioRepositoryImpl(
 
     override suspend fun refreshLivePositionsOnly(accountHash: String?): Result<PortfolioSnapshot> =
         runCatching {
-            val resolvedHash = accountHash
-                ?: credentialVault.getPrimaryAccountHash()
-                ?: fetchAccountHashes().getOrThrow().firstOrNull()
-                ?: error("No Schwab brokerage account hash available.")
+            val resolvedHash = resolveLiveAccountHashForRefresh(accountHash)
 
             val wrapper = traderApi.getAccount(resolvedHash, fields = "positions")
             val account = wrapper.securitiesAccount
@@ -208,6 +200,19 @@ class PortfolioRepositoryImpl(
 
             buildLiveSnapshot(resolvedHash, account, quotes = emptyMap(), olsBetas = emptyMap())
         }
+
+    private suspend fun resolveLiveAccountHashForRefresh(explicitAccountHash: String?): String {
+        val explicitTrimmed = explicitAccountHash?.trim().orEmpty()
+        if (explicitTrimmed.isNotEmpty()) {
+            return ExecutionDomainFirewall.resolveLiveAccountHashOrThrow(explicitHash = explicitTrimmed)
+        }
+        val vaultHash = credentialVault.getPrimaryAccountHash()?.trim().orEmpty()
+        if (vaultHash.isNotEmpty()) {
+            return ExecutionDomainFirewall.resolveLiveAccountHashOrThrow(explicitHash = vaultHash)
+        }
+        val fetchedHash = fetchAccountHashes().getOrThrow().firstOrNull()
+        return ExecutionDomainFirewall.resolveLiveAccountHashOrThrow(explicitHash = fetchedHash)
+    }
 
     override suspend fun refreshShadowPortfolio(): Result<PortfolioSnapshot> = runCatching {
         val entities = shadowLedgerDao.getPositionsSnapshot()
@@ -253,18 +258,15 @@ class PortfolioRepositoryImpl(
 
     override suspend fun refreshPmccLedgerOverlay(accountHash: String?) {
         val current = liveSnapshotState.value ?: return
-        val resolvedHash = accountHash?.trim()?.takeIf { it.isNotEmpty() }
+        val candidateHash = accountHash?.trim()?.takeIf { it.isNotEmpty() }
             ?: current.accountSummary.accountHash.trim()
-        if (resolvedHash.isEmpty() ||
-            resolvedHash.equals("SHADOW_PAPER", ignoreCase = true) ||
-            resolvedHash.equals("SHADOW", ignoreCase = true)
-        ) {
+        if (candidateHash.isEmpty() || ExecutionDomainFirewall.isShadowAccountHash(candidateHash)) {
             return
         }
         val ledgerSummary = runCatching {
-            pmccLedgerRepository?.getLedgerSummarySnapshot(resolvedHash)
+            pmccLedgerRepository?.getLedgerSummarySnapshot(candidateHash)
         }.getOrNull() ?: return
-        if (current.accountSummary.accountHash == resolvedHash) {
+        if (current.accountSummary.accountHash == candidateHash) {
             liveSnapshotState.value = applyLedgerOverlay(current, ledgerSummary)
         }
     }
@@ -771,7 +773,7 @@ class PortfolioRepositoryImpl(
 
         return assembleSnapshot(
             dataSource = PortfolioDataSource.SHADOW_PAPER_LEDGER,
-            accountHash = "SHADOW_PAPER",
+            accountHash = ExecutionDomainFirewall.SHADOW_ACCOUNT_HASH,
             maskedAccount = "PAPER-SIM",
             executionMode = ExecutionMode.SHADOW,
             netLiq = netLiq,

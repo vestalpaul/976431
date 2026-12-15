@@ -22,6 +22,7 @@ import com.schwabquant.app.domain.model.PmccShortCycle
 import com.schwabquant.app.domain.model.Position
 import com.schwabquant.app.domain.model.ShortCycleStatus
 import com.schwabquant.app.domain.repository.PmccLedgerRepository
+import com.schwabquant.app.domain.usecase.ExecutionDomainFirewall
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -78,13 +79,13 @@ class PmccLedgerRepositoryImpl(
 
     override suspend fun getClosedRollCreditsByLongSymbol(accountHash: String): Map<String, Double> {
         val cleanHash = accountHash.trim()
-        if (cleanHash.isEmpty() || isShadowHash(cleanHash)) return emptyMap()
+        if (cleanHash.isEmpty() || ExecutionDomainFirewall.isShadowAccountHash(cleanHash)) return emptyMap()
         return getLedgerSummarySnapshot(cleanHash).closedRollCreditsByLongSymbol
     }
 
     override suspend fun getLedgerSummarySnapshot(accountHash: String): PmccLedgerSummary {
         val cleanHash = accountHash.trim()
-        if (cleanHash.isEmpty() || isShadowHash(cleanHash)) {
+        if (cleanHash.isEmpty() || ExecutionDomainFirewall.isShadowAccountHash(cleanHash)) {
             return emptySummary(cleanHash)
         }
         return assembleSummary(
@@ -103,7 +104,7 @@ class PmccLedgerRepositoryImpl(
     ): Result<PmccLedgerSummary> = runCatching {
         val resolvedHash = accountHash.trim()
         val isLive = preferences.isLiveMode.first()
-        if (!isLive || resolvedHash.isEmpty() || isShadowHash(resolvedHash)) {
+        if (!isLive || resolvedHash.isEmpty() || ExecutionDomainFirewall.isShadowAccountHash(resolvedHash)) {
             return@runCatching emptySummary(resolvedHash)
         }
         if (credentialVault.getAccessToken().isNullOrBlank()) {
@@ -193,7 +194,7 @@ class PmccLedgerRepositoryImpl(
         livePositions: List<Position>
     ): Result<PmccLedgerSummary> = runCatching {
         val resolvedHash = accountHash.trim()
-        if (resolvedHash.isEmpty() || isShadowHash(resolvedHash)) {
+        if (resolvedHash.isEmpty() || ExecutionDomainFirewall.isShadowAccountHash(resolvedHash)) {
             return@runCatching emptySummary(resolvedHash)
         }
         replayAndPersist(
@@ -211,7 +212,7 @@ class PmccLedgerRepositoryImpl(
         livePositions: List<Position>
     ): Result<PmccLedgerSummary> = runCatching {
         val resolvedHash = accountHash.trim()
-        if (resolvedHash.isEmpty() || isShadowHash(resolvedHash)) {
+        if (resolvedHash.isEmpty() || ExecutionDomainFirewall.isShadowAccountHash(resolvedHash)) {
             return@runCatching emptySummary(resolvedHash)
         }
         val now = nowProvider()
@@ -374,10 +375,6 @@ class PmccLedgerRepositoryImpl(
         closedRollCreditsByLongSymbol = emptyMap(),
         seededPreHistorySymbols = emptySet()
     )
-
-    private fun isShadowHash(accountHash: String): Boolean =
-        accountHash.equals("SHADOW_PAPER", ignoreCase = true) ||
-            accountHash.equals("SHADOW", ignoreCase = true)
 
     private fun NormalizedBrokerExecution.toEntity(): PmccBrokerExecutionEntity =
         PmccBrokerExecutionEntity(

@@ -394,12 +394,10 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
     fun resolveSafeAccountHash(
         executionMode: ExecutionMode,
         accountHash: String?
-    ): String {
-        return when (executionMode) {
-            ExecutionMode.SHADOW -> SHADOW_ACCOUNT_HASH
-            ExecutionMode.LIVE -> accountHash?.trim().orEmpty()
-        }
-    }
+    ): String = ExecutionDomainFirewall.resolveSafeTicketAccountHash(
+        mode = executionMode,
+        rawAccountHash = accountHash
+    )
 
     fun buildOrderDraft(
         candidate: OptimalShortCallCandidate,
@@ -409,14 +407,11 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
         accountHash: String? = null,
         availableUncoveredLots: Int = 1
     ): OrderDraft {
-        if (executionMode == ExecutionMode.LIVE) {
-            val trimmedHash = accountHash?.trim().orEmpty()
-            require(
-                !trimmedHash.equals(SHADOW_ACCOUNT_HASH, ignoreCase = true) &&
-                    !trimmedHash.equals("SHADOW", ignoreCase = true)
-            ) {
-                "Cannot build a LIVE order draft using a Shadow Paper accountHash."
-            }
+        if (executionMode == ExecutionMode.LIVE && !accountHash.isNullOrBlank()) {
+            ExecutionDomainFirewall.requireAccountAllowedForMode(
+                mode = executionMode,
+                accountHash = accountHash
+            )
         }
         val cleanUnderlying = SchwabSymbolNormalizer.toDisplaySymbol(
             candidate.underlying.ifBlank { leapsLeg.underlying }
@@ -676,7 +671,6 @@ class EvaluateOptimalShortCallsUseCase @Inject constructor(
         private const val STANDARD_TARGET_DELTA = 0.27
         private const val RECOVERY_TARGET_DELTA = 0.15
         private const val MAX_RESULTS = 12
-        private const val SHADOW_ACCOUNT_HASH = "SHADOW_PAPER"
         private val MIN_OPTION_PRICE = BigDecimal("0.01")
     }
 }

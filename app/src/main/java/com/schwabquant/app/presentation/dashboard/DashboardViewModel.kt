@@ -28,6 +28,7 @@ import com.schwabquant.app.domain.repository.PmccLedgerRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
 import com.schwabquant.app.domain.usecase.EvaluateExDivRadarUseCase
 import com.schwabquant.app.domain.usecase.ExDivRadarAlert
+import com.schwabquant.app.domain.usecase.ExecutionDomainFirewall
 import com.schwabquant.app.domain.usecase.GeneratePortfolioAdviceUseCase
 import com.schwabquant.app.domain.usecase.PortfolioAdviceCard
 import com.schwabquant.app.domain.usecase.PortfolioAnalyticsEngine
@@ -134,15 +135,10 @@ class DashboardViewModel @Inject constructor(
         preferences.selectedPortfolioSource.distinctUntilChanged(),
         snapshotFlow
     ) { selectedSource, snapshot ->
-        val hash = snapshot?.accountSummary?.accountHash?.trim().orEmpty()
-        if (selectedSource != PortfolioDataSource.LIVE_SCHWAB_READ_ONLY ||
-            hash.isEmpty() ||
-            hash.equals("SHADOW_PAPER", ignoreCase = true) ||
-            hash.equals("SHADOW", ignoreCase = true)
-        ) {
-            ""
+        if (selectedSource == PortfolioDataSource.LIVE_SCHWAB_READ_ONLY) {
+            ExecutionDomainFirewall.normalizeLiveAccountHashOrNull(snapshot?.accountSummary?.accountHash).orEmpty()
         } else {
-            hash
+            ""
         }
     }
         .distinctUntilChanged()
@@ -472,13 +468,10 @@ class DashboardViewModel @Inject constructor(
         viewModelScope.launch {
             val targetOrder = uiState.value.workingOrders.firstOrNull { it.orderId == orderId }
             val mode = targetOrder?.executionMode ?: uiState.value.executionMode
-            val hash = if (mode == ExecutionMode.LIVE) {
-                uiState.value.snapshot?.accountSummary?.accountHash
-                    ?.takeUnless { it.equals("SHADOW_PAPER", ignoreCase = true) || it.equals("SHADOW", ignoreCase = true) }
-                    .orEmpty()
-            } else {
-                "SHADOW_PAPER"
-            }
+            val hash = ExecutionDomainFirewall.resolveSafeTicketAccountHash(
+                mode = mode,
+                rawAccountHash = uiState.value.snapshot?.accountSummary?.accountHash
+            )
             orderRepository.cancelOrder(hash, orderId, mode)
                 .onSuccess { snackbarState.value = "Canceled order $orderId." }
                 .onFailure { err -> errorState.value = err.message ?: "Cancel failed." }
@@ -573,12 +566,10 @@ class DashboardViewModel @Inject constructor(
                     .observePortfolioSnapshot(PortfolioDataSource.LIVE_SCHWAB_READ_ONLY)
                     .first()
                     ?: uiState.value.snapshot
-                val hash = liveSnapshot?.accountSummary?.accountHash?.trim().orEmpty()
-                if (activeMode != ExecutionMode.LIVE ||
-                    hash.isEmpty() ||
-                    hash.equals("SHADOW_PAPER", ignoreCase = true) ||
-                    hash.equals("SHADOW", ignoreCase = true)
-                ) {
+                val hash = ExecutionDomainFirewall.normalizeLiveAccountHashOrNull(
+                    liveSnapshot?.accountSummary?.accountHash
+                )
+                if (activeMode != ExecutionMode.LIVE || hash == null) {
                     snackbarState.value = "Switch to LIVE Mode with a connected Schwab account to sync PMCC rolls."
                     return@launch
                 }
@@ -610,11 +601,10 @@ class DashboardViewModel @Inject constructor(
     fun assignManualRollLink(shortCycleId: String, leapsLotId: String) {
         viewModelScope.launch {
             val state = uiState.value
-            val hash = state.snapshot?.accountSummary?.accountHash?.trim().orEmpty()
-            if (hash.isEmpty() ||
-                hash.equals("SHADOW_PAPER", ignoreCase = true) ||
-                hash.equals("SHADOW", ignoreCase = true)
-            ) {
+            val hash = ExecutionDomainFirewall.normalizeLiveAccountHashOrNull(
+                state.snapshot?.accountSummary?.accountHash
+            )
+            if (hash == null) {
                 snackbarState.value = "Manual roll attribution requires an active LIVE account ledger."
                 return@launch
             }
@@ -708,12 +698,12 @@ class DashboardViewModel @Inject constructor(
         val activeMode = preferences.executionMode.first()
         val activeSource = preferences.selectedPortfolioSource.first()
         val activeSnapshot = resolveAuthoritativeSnapshot(activeSource)
-        val acctHash = activeSnapshot?.accountSummary?.accountHash?.trim().orEmpty()
-        val isLiveLedgerEligible = activeSource == PortfolioDataSource.LIVE_SCHWAB_READ_ONLY &&
-            acctHash.isNotEmpty() &&
-            !acctHash.equals("SHADOW_PAPER", ignoreCase = true) &&
-            !acctHash.equals("SHADOW", ignoreCase = true)
-        val ledgerSummary = if (isLiveLedgerEligible) {
+        val acctHash = if (activeSource == PortfolioDataSource.LIVE_SCHWAB_READ_ONLY) {
+            ExecutionDomainFirewall.normalizeLiveAccountHashOrNull(activeSnapshot?.accountSummary?.accountHash)
+        } else {
+            null
+        }
+        val ledgerSummary = if (acctHash != null) {
             uiState.value.pmccLedgerSummary?.takeIf { it.accountHash == acctHash }
                 ?: pmccLedgerRepository.observeLedgerSummary(acctHash).first()
         } else {

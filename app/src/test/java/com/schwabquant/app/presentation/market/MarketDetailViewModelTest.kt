@@ -3236,6 +3236,46 @@ class MarketDetailViewModelTest {
         }
     }
 
+    @Test
+    fun `observeRuntimeOverlays never queries PmccLedgerRepository for legacy SHADOW hash in LIVE mode`() = runTest {
+        val leapsPos = nvdaOptionPos(
+            symbol = "NVDA  280121C00085000",
+            qty = "1",
+            strike = 85.0,
+            dte = 422,
+            avgCost = "71.91",
+            mark = "73.00",
+            delta = 0.88,
+            exp = "2028-01-21"
+        )
+        val ledgerRepo = mockk<PmccLedgerRepository>(relaxed = true)
+        val legacyShadowAccount = AccountSummary(
+            accountHash = "SHADOW",
+            maskedAccountNumber = "PAPER-SIM",
+            executionMode = ExecutionMode.LIVE,
+            netLiquidationValue = java.math.BigDecimal("50000"),
+            cashBalance = java.math.BigDecimal("20000"),
+            buyingPower = java.math.BigDecimal("20000"),
+            optionBuyingPower = java.math.BigDecimal("20000"),
+            dayPnl = java.math.BigDecimal.ZERO,
+            dayPnlPercent = 0.0,
+            portfolioSpyBetaWeightedDelta = 0.0,
+            updatedAtEpochMs = 1L
+        )
+        val harness = createHarness(
+            symbol = "NVDA",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            positions = listOf(leapsPos),
+            accountSummary = legacyShadowAccount,
+            chainResult = Result.success(nvdaChainDto()),
+            initialExecutionMode = ExecutionMode.LIVE,
+            pmccLedgerRepository = ledgerRepo
+        )
+        awaitInitialLoad(harness.viewModel)
+
+        io.mockk.coVerify(exactly = 0) { ledgerRepo.getClosedRollCreditsByLongSymbol(any()) }
+    }
+
     private fun TestScope.awaitInitialLoad(viewModel: MarketDetailViewModel) {
         testScheduler.advanceUntilIdle()
         val state = viewModel.uiState.value

@@ -532,7 +532,9 @@ class EvaluateOptimalShortCallsUseCaseTest {
         val payloadDto = com.schwabquant.app.core.quant.SchwabOrderPayloadBuilder().build(evenTicket)
         assertEquals("0.01", payloadDto.price)
 
-        // 4. Fail closed when LIVE mode receives SHADOW_PAPER hash
+        // 4. Fail closed when LIVE mode receives SHADOW_PAPER or legacy SHADOW hash
+        assertEquals("", useCase.resolveSafeAccountHash(ExecutionMode.LIVE, "SHADOW_PAPER"))
+        assertEquals("", useCase.resolveSafeAccountHash(ExecutionMode.LIVE, "SHADOW"))
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException::class.java) {
             useCase.buildOrderDraft(
                 candidate = calCand,
@@ -540,6 +542,15 @@ class EvaluateOptimalShortCallsUseCaseTest {
                 currentShortLeg = currentShort,
                 executionMode = ExecutionMode.LIVE,
                 accountHash = "SHADOW_PAPER"
+            )
+        }
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException::class.java) {
+            useCase.buildOrderDraft(
+                candidate = calCand,
+                leapsLeg = leaps,
+                currentShortLeg = currentShort,
+                executionMode = ExecutionMode.LIVE,
+                accountHash = "  shadow "
             )
         }
     }

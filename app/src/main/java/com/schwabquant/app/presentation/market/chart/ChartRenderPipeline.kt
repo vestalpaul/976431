@@ -40,6 +40,7 @@ import com.schwabquant.app.domain.model.AssetCategory
 import com.schwabquant.app.domain.model.ChartStrategyOverlayLine
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.Position
+import com.schwabquant.app.domain.usecase.ExecutionDomainFirewall
 import com.schwabquant.app.presentation.theme.AppThemeType
 import kotlinx.serialization.builtins.ListSerializer
 import java.math.BigDecimal
@@ -929,9 +930,7 @@ class ChartRenderPipeline @Inject constructor(
         }
 
         // Shadow-Mode Firewall: never leak SHADOW_PAPER or shadow positions into LIVE mode.
-        val normalizedHash = accountHash?.trim().orEmpty()
-        val isShadowAccount = normalizedHash.equals("SHADOW_PAPER", ignoreCase = true) ||
-            normalizedHash.equals("SHADOW", ignoreCase = true)
+        val isShadowAccount = ExecutionDomainFirewall.isShadowAccountHash(accountHash)
         val allowPosition = executionMode == ExecutionMode.SHADOW || !isShadowAccount
         val heldEquity = if (allowPosition) {
             positions.firstOrNull { pos ->

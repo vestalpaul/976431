@@ -1336,6 +1336,127 @@ class SentinelExecutionStateMachineTest {
         assertTrue((rejectedOutcome as SentinelExecutionOutcome.UnfilledEscalated).message.contains("REJECTED by broker"))
     }
 
+    @Test
+    fun `ExecutionDomainFirewall fails closed in LIVE mode when accountHashProvider returns shadow or blank hash`() = runTest {
+        val badHashes = listOf("SHADOW_PAPER", "shadow_paper", "SHADOW", "shadow", "", "   ", null)
+        badHashes.forEachIndexed { idx, badHash ->
+            val sentinelRepo = FakeSentinelRepository()
+            val orderRepo = FakeOrderRepository()
+            val ruleId = 600L + idx
+            val liveRule = SentinelRule(
+                id = ruleId,
+                symbol = "GOOG",
+                ruleType = SentinelRuleType.LONG_STOP_LOSS,
+                triggerPrice = BigDecimal("270.00"),
+                quantity = 10,
+                executionMode = ExecutionMode.LIVE
+            )
+            sentinelRepo.upsertRule(liveRule)
+
+            val machine = SentinelExecutionStateMachine(
+                sentinelRepository = sentinelRepo,
+                orderRepository = orderRepo,
+                portfolioRepository = FakePortfolioRepository(symbol = "GOOG", openEquityQty = 10.0),
+                alertBuilder = OvernightAlertBuilder(),
+                isLiveModeProvider = { true },
+                accountHashProvider = { badHash },
+                accountEventsFlow = emptyFlow(),
+                settlementDelayMs = 0L
+            )
+
+            val outcome = machine.executeTriggeredRule(
+                rule = liveRule,
+                quote = LiveEquityQuote("GOOG", bidPrice = 269.00, askPrice = 269.20, securityStatus = "Normal"),
+                session = MarketSessionWindow.REGULAR
+            )
+
+            assertTrue(outcome is SentinelExecutionOutcome.Failed, "Expected Failed for live hash=$badHash")
+            assertTrue(orderRepo.submittedTickets.isEmpty(), "Must NEVER submit order for live hash=$badHash")
+            assertEquals(SentinelRuleStatus.UNFILLED_ESCALATED, sentinelRepo.getRuleById(ruleId)?.status)
+            assertTrue("SENTINEL_EXIT_ERROR" in sentinelRepo.auditEvents)
+        }
+    }
+
+    @Test
+    fun `WorkingOrderConflictDetector preserves STRANGLE and CUSTOM option strategies while canceling BRK share-class equity conflicts`() = runTest {
+        val sentinelRepo = FakeSentinelRepository()
+        val strangleOption = WorkingOrder(
+            orderId = "OPT-STRANGLE-1",
+            executionMode = ExecutionMode.LIVE,
+            symbol = "BRK/B",
+            underlyingSymbol = "BRK.B",
+            strategyType = "STRANGLE",
+            orderType = "NET_CREDIT",
+            session = "NORMAL",
+            duration = "DAY",
+            status = "WORKING",
+            limitPrice = "3.20",
+            stopPrice = null,
+            fillPrice = null,
+            quantity = 1,
+            legsSummary = "STRANGLE BRK.B",
+            submittedAtEpochMs = 1_000L,
+            filledAtEpochMs = null,
+            assetType = "EQUITY", // Even if misclassified, strategyType guards it
+            hasOptionLegs = false,
+            hasEquityLegs = true
+        )
+        val brkEquityConflict = WorkingOrder(
+            orderId = "EQ-BRK-2",
+            executionMode = ExecutionMode.LIVE,
+            symbol = "BRK/B",
+            underlyingSymbol = "BRK.B",
+            strategyType = "SINGLE",
+            orderType = "LIMIT",
+            session = "NORMAL",
+            duration = "GOOD_TILL_CANCEL",
+            status = "WORKING",
+            limitPrice = "440.00",
+            stopPrice = null,
+            fillPrice = null,
+            quantity = 10,
+            legsSummary = "SELL 10x BRK/B",
+            submittedAtEpochMs = 1_000L,
+            filledAtEpochMs = null,
+            assetType = "EQUITY"
+        )
+        val orderRepo = FakeOrderRepository().apply {
+            workingOrders = listOf(strangleOption, brkEquityConflict)
+            submitStatus = "FILLED"
+            polledOrderStatus = "FILLED"
+        }
+        val rule = SentinelRule(
+            id = 620L,
+            symbol = "BRK.B",
+            ruleType = SentinelRuleType.LONG_STOP_LOSS,
+            triggerPrice = BigDecimal("420.00"),
+            quantity = 10,
+            executionMode = ExecutionMode.LIVE
+        )
+        sentinelRepo.upsertRule(rule)
+
+        val machine = SentinelExecutionStateMachine(
+            sentinelRepository = sentinelRepo,
+            orderRepository = orderRepo,
+            portfolioRepository = FakePortfolioRepository(symbol = "BRK/B", openEquityQty = 10.0),
+            alertBuilder = OvernightAlertBuilder(),
+            isLiveModeProvider = { true },
+            accountHashProvider = { "HASH_LIVE_1" },
+            accountEventsFlow = emptyFlow(),
+            settlementDelayMs = 0L
+        )
+
+        val outcome = machine.executeTriggeredRule(
+            rule = rule,
+            quote = LiveEquityQuote("BRK.B", bidPrice = 419.00, askPrice = 419.20, securityStatus = "Normal"),
+            session = MarketSessionWindow.REGULAR
+        )
+
+        assertTrue(outcome is SentinelExecutionOutcome.Filled)
+        assertEquals(listOf("EQ-BRK-2"), orderRepo.canceledOrderIds)
+        assertEquals("BRK/B", orderRepo.submittedTickets.single().legs.single().symbol)
+    }
+
     // --- Pure-JVM Fakes ---
 
     private class FakeSentinelRepository : SentinelRepository {

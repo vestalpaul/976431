@@ -12,6 +12,7 @@ import com.schwabquant.app.domain.model.OrderType
 import com.schwabquant.app.domain.model.SentinelRule
 import com.schwabquant.app.domain.model.SentinelRuleStatus
 import com.schwabquant.app.domain.model.TradingSession
+import com.schwabquant.app.domain.usecase.ExecutionDomainFirewall
 import com.schwabquant.app.domain.usecase.OvernightAlertBuilder
 import com.schwabquant.app.presentation.navigation.NavRoutes
 import java.math.BigDecimal
@@ -179,7 +180,7 @@ object DeepLinkIntentSanitizer {
 
         val sanitizedReplaceId = OvernightAlertBuilder.sanitizeTrackableOrderId(raw.replacePriorOrderId)
         if (sanitizedReplaceId != null) {
-            val isShadowPrior = sanitizedReplaceId.startsWith("SHADOW-", ignoreCase = true)
+            val isShadowPrior = ExecutionDomainFirewall.isShadowOrderId(sanitizedReplaceId)
             if ((stagedMode == ExecutionMode.LIVE && isShadowPrior) ||
                 (stagedMode == ExecutionMode.SHADOW && !isShadowPrior)
             ) {
@@ -252,7 +253,7 @@ object DeepLinkIntentSanitizer {
         }
         val latestOrderId = OvernightAlertBuilder.sanitizeTrackableOrderId(latestRule.lastSubmittedOrderId)
         if (latestOrderId != null) {
-            val isShadowPrior = latestOrderId.startsWith("SHADOW-", ignoreCase = true)
+            val isShadowPrior = ExecutionDomainFirewall.isShadowOrderId(latestOrderId)
             if ((activeMode == ExecutionMode.LIVE && isShadowPrior) ||
                 (activeMode == ExecutionMode.SHADOW && !isShadowPrior)
             ) {

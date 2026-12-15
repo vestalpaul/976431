@@ -33,6 +33,7 @@ import com.schwabquant.app.domain.repository.PortfolioRepository
 import com.schwabquant.app.domain.repository.SentinelRepository
 import com.schwabquant.app.domain.usecase.EvaluatePreTradeRisksUseCase
 import com.schwabquant.app.domain.usecase.MidPriceWalkUpController
+import com.schwabquant.app.domain.usecase.OrderSubmissionCoordinator
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -150,17 +151,43 @@ class OrderTicketViewModelTest {
     }
 
     @Test
-    fun `C-1 Guard 1 Live submission never attaches SHADOW_PAPER accountHash even when vault primary hash is unset or stale`() = runTest(mainDispatcher) {
-        val harness = createHarness(isLive = true, vaultAccountHash = "SHADOW_PAPER")
-        val collectJob = backgroundScope.launch { harness.viewModel.uiState.collect {} }
+    fun `C-1 Guard 1 Live review fails closed when vault returns SHADOW_PAPER, SHADOW, or null and seals LiveBrokerage when valid`() = runTest(mainDispatcher) {
+        val activity = mockk<FragmentActivity>(relaxed = true)
 
-        harness.livePortfolioFlow.value = healthyLiveSnapshot()
-        every { harness.biometricGate.canAuthenticate() } returns true
-        coEvery { harness.biometricGate.authenticate(any(), any(), any()) } returns BiometricAuthResult.Succeeded
+        for (badHash in listOf("SHADOW_PAPER", "SHADOW", "  shadow  ", null)) {
+            val harness = createHarness(isLive = true, vaultAccountHash = badHash)
+            val collectJob = backgroundScope.launch { harness.viewModel.uiState.collect {} }
+
+            harness.livePortfolioFlow.value = healthyLiveSnapshot()
+            every { harness.biometricGate.canAuthenticate() } returns true
+            coEvery { harness.biometricGate.authenticate(any(), any(), any()) } returns BiometricAuthResult.Succeeded
+
+            harness.stagedOrderHolder.stageBlankOrder(symbol = "SPY", spotPrice = 550.0)
+            advanceUntilIdle()
+
+            harness.viewModel.reviewAndSubmit()
+            advanceUntilIdle()
+            assertFalse(harness.viewModel.uiState.value.readyForBiometricSwipe)
+            assertEquals(null, harness.viewModel.uiState.value.pendingRiskAssessment)
+            assertTrue(harness.viewModel.uiState.value.globalMessage.orEmpty().contains("Live Mode blocked", ignoreCase = true))
+
+            harness.viewModel.onBiometricSwipeCompleted(activity)
+            advanceUntilIdle()
+            coVerify(exactly = 0) { harness.biometricGate.authenticate(any(), any(), any()) }
+            coVerify(exactly = 0) { harness.orderRepository.submitOrder(any(), any(), any(), any()) }
+            collectJob.cancel()
+        }
+
+        // Valid live brokerage hash seals LiveBrokerage and submits cleanly
+        val liveHarness = createHarness(isLive = true, vaultAccountHash = "LIVE_HASH_VALID")
+        val collectJob = backgroundScope.launch { liveHarness.viewModel.uiState.collect {} }
+        liveHarness.livePortfolioFlow.value = healthyLiveSnapshot()
+        every { liveHarness.biometricGate.canAuthenticate() } returns true
+        coEvery { liveHarness.biometricGate.authenticate(any(), any(), any()) } returns BiometricAuthResult.Succeeded
 
         val ticketSlot = slot<OrderTicket>()
         coEvery {
-            harness.orderRepository.submitOrder(
+            liveHarness.orderRepository.submitOrder(
                 ticket = capture(ticketSlot),
                 risksAcknowledged = true,
                 overriddenRiskCodes = any(),
@@ -176,20 +203,18 @@ class OrderTicketViewModelTest {
             )
         )
 
-        harness.stagedOrderHolder.stageBlankOrder(symbol = "SPY", spotPrice = 550.0)
+        liveHarness.stagedOrderHolder.stageBlankOrder(symbol = "SPY", spotPrice = 550.0)
         advanceUntilIdle()
-
-        val activity = mockk<FragmentActivity>(relaxed = true)
-        harness.viewModel.reviewAndSubmit()
+        liveHarness.viewModel.reviewAndSubmit()
         advanceUntilIdle()
-        if (harness.viewModel.uiState.value.pendingRiskAssessment != null) {
-            harness.viewModel.acknowledgeRisksAndContinue()
+        if (liveHarness.viewModel.uiState.value.pendingRiskAssessment != null) {
+            liveHarness.viewModel.acknowledgeRisksAndContinue()
         }
-        harness.viewModel.onBiometricSwipeCompleted(activity)
+        liveHarness.viewModel.onBiometricSwipeCompleted(activity)
         advanceUntilIdle()
 
         assertEquals(ExecutionMode.LIVE, ticketSlot.captured.executionMode)
-        assertEquals("", ticketSlot.captured.accountHash)
+        assertEquals("LIVE_HASH_VALID", ticketSlot.captured.accountHash)
         collectJob.cancel()
     }
 
@@ -828,18 +853,23 @@ class OrderTicketViewModelTest {
         val evaluatePreTradeRisksUseCase = EvaluatePreTradeRisksUseCase()
         val walkUpController = walkUpControllerOverride ?: MidPriceWalkUpController(orderRepository)
         val sentinelRepository = mockk<SentinelRepository>(relaxed = true)
+        val orderSubmissionCoordinator = OrderSubmissionCoordinator(
+            orderRepository = orderRepository,
+            portfolioRepository = portfolioRepository,
+            sentinelRepository = sentinelRepository,
+            evaluatePreTradeRisksUseCase = evaluatePreTradeRisksUseCase,
+            walkUpController = walkUpController
+        )
 
         val viewModel = OrderTicketViewModel(
             stagedOrderHolder = stagedOrderHolder,
             preferences = preferences,
             portfolioRepository = portfolioRepository,
             marketDataRepository = marketDataRepository,
-            evaluatePreTradeRisksUseCase = evaluatePreTradeRisksUseCase,
-            orderRepository = orderRepository,
             biometricGate = biometricGate,
             credentialVault = credentialVault,
             walkUpController = walkUpController,
-            sentinelRepository = sentinelRepository
+            orderSubmissionCoordinator = orderSubmissionCoordinator
         )
         return Harness(
             viewModel = viewModel,
@@ -1338,6 +1368,138 @@ class OrderTicketViewModelTest {
 
         assertFalse(harness.viewModel.uiState.value.readyForBiometricSwipe)
         assertTrue(harness.viewModel.uiState.value.globalMessage.orEmpty().contains("<="))
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `Phase 3 sealed review aborts submission on mode flip mid-biometric and double-swipe invokes submitOrder once`() = runTest(mainDispatcher) {
+        val harness = createHarness(isLive = true)
+        val collectJob = backgroundScope.launch { harness.viewModel.uiState.collect {} }
+        harness.livePortfolioFlow.value = healthyLiveSnapshot()
+
+        val bioGate1 = CompletableDeferred<BiometricAuthResult>()
+        every { harness.biometricGate.canAuthenticate() } returns true
+        coEvery { harness.biometricGate.authenticate(any(), any(), any()) } coAnswers { bioGate1.await() }
+
+        harness.stagedOrderHolder.stageBlankOrder(symbol = "SPY", spotPrice = 550.0)
+        advanceUntilIdle()
+        harness.viewModel.reviewAndSubmit()
+        advanceUntilIdle()
+        if (harness.viewModel.uiState.value.pendingRiskAssessment != null) {
+            harness.viewModel.acknowledgeRisksAndContinue()
+        }
+        assertTrue(harness.viewModel.uiState.value.readyForBiometricSwipe)
+
+        val activity = mockk<FragmentActivity>(relaxed = true)
+        harness.viewModel.onBiometricSwipeCompleted(activity)
+        // Double-swipe while first is suspended in biometric prompt must be ignored
+        assertTrue(harness.viewModel.uiState.value.isSubmitting)
+        harness.viewModel.onBiometricSwipeCompleted(activity)
+
+        // Flip mode LIVE -> SHADOW while biometric prompt is open
+        harness.isLiveFlow.value = false
+        harness.modeFlow.value = ExecutionMode.SHADOW
+        bioGate1.complete(BiometricAuthResult.Succeeded)
+        advanceUntilIdle()
+
+        assertFalse(harness.viewModel.uiState.value.isSubmitting)
+        assertFalse(harness.viewModel.uiState.value.readyForBiometricSwipe)
+        coVerify(exactly = 1) { harness.biometricGate.authenticate(any(), any(), any()) }
+        coVerify(exactly = 0) { harness.orderRepository.submitOrder(any(), any(), any(), any()) }
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `Phase 3 edit during suspended beginReview discards stale review and leaves swipe locked`() = runTest(mainDispatcher) {
+        val harness = createHarness(isLive = true)
+        val collectJob = backgroundScope.launch { harness.viewModel.uiState.collect {} }
+        harness.livePortfolioFlow.value = null
+
+        val refreshGate = CompletableDeferred<Result<PortfolioSnapshot>>()
+        coEvery { harness.portfolioRepository.refreshLivePortfolio(null) } coAnswers { refreshGate.await() }
+
+        harness.stagedOrderHolder.stageBlankOrder(symbol = "SPY", spotPrice = 550.0)
+        advanceUntilIdle()
+        harness.viewModel.reviewAndSubmit()
+        // Edit limit price while M-4 portfolio refresh is suspended
+        harness.viewModel.updateLimitPrice("549.00")
+        refreshGate.complete(Result.success(healthyLiveSnapshot()))
+        advanceUntilIdle()
+
+        assertFalse(harness.viewModel.uiState.value.readyForBiometricSwipe)
+        assertEquals(null, harness.viewModel.uiState.value.pendingRiskAssessment)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `Phase 3 escalated multi-leg option reprice with null replacePriorOrderId blocks on conflicting working option leg`() = runTest(mainDispatcher) {
+        val harness = createHarness(isLive = true)
+        val collectJob = backgroundScope.launch { harness.viewModel.uiState.collect {} }
+        harness.livePortfolioFlow.value = healthyLiveSnapshot()
+        every { harness.biometricGate.canAuthenticate() } returns true
+        coEvery { harness.biometricGate.authenticate(any(), any(), any()) } returns BiometricAuthResult.Succeeded
+
+        val shortCallOcc = "NVDA  260619C00160000"
+        val longCallOcc = "NVDA  270115C00120000"
+
+        coEvery { harness.orderRepository.getWorkingOrders(forceRefresh = true) } returns Result.success(
+            listOf(
+                WorkingOrder(
+                    orderId = "LIVE-DIAG-77",
+                    executionMode = ExecutionMode.LIVE,
+                    symbol = shortCallOcc,
+                    underlyingSymbol = "NVDA",
+                    strategyType = "DIAGONAL",
+                    orderType = "NET_DEBIT",
+                    session = "NORMAL",
+                    duration = "DAY",
+                    status = "WORKING",
+                    limitPrice = "25.00",
+                    stopPrice = null,
+                    fillPrice = null,
+                    quantity = 1,
+                    legsSummary = "DIAGONAL NVDA",
+                    submittedAtEpochMs = 1_000L,
+                    filledAtEpochMs = null,
+                    assetType = "OPTION",
+                    legSymbols = setOf(shortCallOcc, longCallOcc),
+                    hasOptionLegs = true,
+                    hasEquityLegs = false
+                )
+            )
+        )
+
+        harness.stagedOrderHolder.stageDraft(
+            OrderDraft(
+                strategyCategory = OrderStrategyCategory.DIAGONAL,
+                underlyingSymbol = "NVDA",
+                orderType = OrderType.NET_DEBIT,
+                session = TradingSession.NORMAL,
+                duration = OrderDuration.DAY,
+                limitPrice = BigDecimal("24.80"),
+                legs = listOf(
+                    OrderLeg(longCallOcc, AssetCategory.OPTION, OrderSide.BUY_TO_OPEN, 1, "NVDA"),
+                    OrderLeg(shortCallOcc, AssetCategory.OPTION, OrderSide.SELL_TO_OPEN, 1, "NVDA")
+                ),
+                replacePriorOrderId = null,
+                isEscalatedReprice = true,
+                sentinelRuleId = 99L
+            )
+        )
+        advanceUntilIdle()
+
+        val activity = mockk<FragmentActivity>(relaxed = true)
+        harness.viewModel.reviewAndSubmit()
+        advanceUntilIdle()
+        if (harness.viewModel.uiState.value.pendingRiskAssessment != null) {
+            harness.viewModel.acknowledgeRisksAndContinue()
+        }
+        harness.viewModel.onBiometricSwipeCompleted(activity)
+        advanceUntilIdle()
+
+        coVerify(exactly = 1) { harness.orderRepository.getWorkingOrders(forceRefresh = true) }
+        coVerify(exactly = 0) { harness.orderRepository.submitOrder(any(), any(), any(), any()) }
+        assertTrue(harness.viewModel.uiState.value.globalMessage.orEmpty().contains("LIVE-DIAG-77"))
         collectJob.cancel()
     }
 }

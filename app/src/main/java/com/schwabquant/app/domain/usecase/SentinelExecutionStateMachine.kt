@@ -17,7 +17,6 @@ import com.schwabquant.app.domain.model.OrderTicket
 import com.schwabquant.app.domain.model.OrderType
 import com.schwabquant.app.domain.model.PortfolioDataSource
 import com.schwabquant.app.domain.model.PortfolioSnapshot
-import com.schwabquant.app.domain.model.SchwabOrderStatuses
 import com.schwabquant.app.domain.model.SentinelRule
 import com.schwabquant.app.domain.model.SentinelRuleStatus
 import com.schwabquant.app.domain.model.SentinelRuleType
@@ -283,12 +282,16 @@ class SentinelExecutionStateMachine(
                     return@withLock SentinelExecutionOutcome.Failed(rule.id, reason)
                 }
 
-                val accountHash = if (currentIsLive) {
-                    accountHashProvider()?.takeIf { it.isNotBlank() }
-                        ?: return@withLock failRule(latestRule.id, displaySym, currentMode, "Missing Schwab primary account hash in vault.")
-                } else {
-                    SHADOW_ACCOUNT_HASH
-                }
+                val executionAccount = ExecutionDomainFirewall.resolveAccountForModeOrNull(
+                    mode = currentMode,
+                    rawAccountHash = accountHashProvider()
+                ) ?: return@withLock failRule(
+                    latestRule.id,
+                    displaySym,
+                    currentMode,
+                    "Missing or invalid Schwab live account hash in vault (shadow account hashes are rejected in LIVE mode)."
+                )
+                val accountHash = executionAccount.rawAccountHash
 
                 // Defense-in-depth Max Spread guard for Chandelier bar-close / gap-open triggers
                 if (bypassHoldTimer) {
@@ -359,19 +362,10 @@ class SentinelExecutionStateMachine(
                     )
                 }
 
-                val conflicting = workingOrders.filter { wo ->
-                    val isEquityOrder = !wo.hasOptionLegs &&
-                        wo.hasEquityLegs &&
-                        (wo.assetType.equals(AssetCategory.EQUITY.name, ignoreCase = true) ||
-                            wo.assetType.equals("OCO", ignoreCase = true)) &&
-                        wo.strategyType.uppercase() !in MULTI_LEG_OPTION_STRATEGIES &&
-                        !(wo.symbol.length == 21 && (wo.symbol[12] == 'C' || wo.symbol[12] == 'P'))
-                    val orderSymbols = wo.legSymbols.ifEmpty { setOf(wo.symbol) }
-                    val symMatch = orderSymbols.any { sym ->
-                        SchwabSymbolNormalizer.toDisplaySymbol(sym) == displaySym
-                    }
-                    isEquityOrder && symMatch && wo.status.uppercase() in SchwabOrderStatuses.ACTIVE_WORKING_STATUSES
-                }
+                val conflicting = WorkingOrderConflictDetector.findConflictingEquityOrders(
+                    workingOrders = workingOrders,
+                    targetEquitySymbols = setOf(displaySym)
+                )
 
                 // STEP 3: Re-verify active mode (C-2) before cancelling conflicting equity orders fail-closed
                 if (conflicting.isNotEmpty()) {
@@ -1086,16 +1080,9 @@ class SentinelExecutionStateMachine(
         const val DEFAULT_SETTLEMENT_DELAY_MS = 1_500L
         const val DEFAULT_FILL_MONITOR_TIMEOUT_MS = 15_000L
         const val DEFAULT_FILL_POLL_INTERVAL_MS = 1_000L
-        private const val SHADOW_ACCOUNT_HASH = "SHADOW_PAPER"
         private val REMAINING_QTY_REGEX = Regex(
             """(?:remainingQuantity|orderRemainingQuantity|LeavesQuantity|leavesQuantity)"?\s*[:=]\s*"?([0-9]+(?:\.[0-9]+)?)""",
             RegexOption.IGNORE_CASE
-        )
-        private val MULTI_LEG_OPTION_STRATEGIES = setOf(
-            "DIAGONAL",
-            "VERTICAL",
-            "CALENDAR",
-            "IRON_CONDOR"
         )
         private val TERMINAL_ABORTED_STATUSES = setOf(
             "REJECTED",

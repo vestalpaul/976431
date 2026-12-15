@@ -1057,6 +1057,58 @@ class OrderRepositoryImplTest {
         assertTrue(h.auditDao.entries.any { it.category == "REPLACE_ABORTED_WORKING_ORDERS_CHECK_FAILED" })
     }
 
+    @Test
+    fun `Phase 3 ExecutionDomainFirewall rejects SHADOW and SHADOW_PAPER explicit and vault hashes and enforces case-insensitive SHADOW- order prefix`() = runTest {
+        val h = createHarness(isLive = true)
+
+        // 1. Explicit legacy "SHADOW" (and trimmed lowercase) rejected in LIVE submitOrder with 0 HTTP calls
+        val legacyShadowSubmit = h.repo.submitOrder(
+            ticket = sampleEquityTicket(ExecutionMode.LIVE).copy(accountHash = "  shadow  "),
+            risksAcknowledged = true
+        )
+        assertTrue(legacyShadowSubmit.isFailure)
+        assertTrue(legacyShadowSubmit.exceptionOrNull()?.message.orEmpty().contains("SHADOW", ignoreCase = true))
+
+        // 2. Explicit legacy "SHADOW" rejected in LIVE replaceOrder and cancelOrder with 0 HTTP calls
+        val legacyShadowReplace = h.repo.replaceOrder(
+            accountHash = "SHADOW",
+            oldOrderId = "12345",
+            replacementTicket = sampleEquityTicket(ExecutionMode.LIVE).copy(accountHash = "SHADOW"),
+            risksAcknowledged = true,
+            cancelToReplaceDelayMs = 0L
+        )
+        assertTrue(legacyShadowReplace.isFailure)
+
+        val legacyShadowCancel = h.repo.cancelOrder("SHADOW", "12345", ExecutionMode.LIVE)
+        assertTrue(legacyShadowCancel.isFailure)
+
+        // 3. Poisoned vault fallback returning "SHADOW" or "SHADOW_PAPER" rejected when explicit hash is blank
+        val poisonedVaultShadow = createHarness(isLive = true, vaultPrimaryHash = "SHADOW")
+        val poisonedSubmit = poisonedVaultShadow.repo.submitOrder(
+            ticket = sampleEquityTicket(ExecutionMode.LIVE).copy(accountHash = ""),
+            risksAcknowledged = true
+        )
+        assertTrue(poisonedSubmit.isFailure)
+        assertTrue(poisonedSubmit.exceptionOrNull()?.message.orEmpty().contains("SHADOW", ignoreCase = true))
+
+        val poisonedVaultShadowPaper = createHarness(isLive = true, vaultPrimaryHash = "SHADOW_PAPER")
+        val poisonedStatus = poisonedVaultShadowPaper.repo.getOrderStatus("", "99999")
+        assertTrue(poisonedStatus.isFailure)
+        assertTrue(poisonedStatus.exceptionOrNull()?.message.orEmpty().contains("SHADOW_PAPER", ignoreCase = true))
+
+        // 4. Case-insensitive "shadow-" orderId blocked from LIVE replaceOrder
+        val shadowIdInLiveReplace = h.repo.replaceOrder(
+            accountHash = "hash-123",
+            oldOrderId = "  shadow-42 ",
+            replacementTicket = sampleEquityTicket(ExecutionMode.LIVE),
+            risksAcknowledged = true,
+            cancelToReplaceDelayMs = 0L
+        )
+        assertTrue(shadowIdInLiveReplace.isFailure)
+        assertTrue(h.auditDao.entries.any { it.category == "ORDER_MODE_MISMATCH_BLOCKED" })
+        assertEquals(0, server.requestCount)
+    }
+
     private fun sampleEquityTicket(mode: ExecutionMode) = OrderTicket(
         accountHash = "hash-123",
         executionMode = mode,
@@ -1069,7 +1121,8 @@ class OrderRepositoryImplTest {
 
     private fun createHarness(
         isLive: Boolean,
-        nowProvider: () -> Long = System::currentTimeMillis
+        nowProvider: () -> Long = System::currentTimeMillis,
+        vaultPrimaryHash: String? = "hash-123"
     ): Harness {
         val json = Json { ignoreUnknownKeys = true; isLenient = true; explicitNulls = false }
         val api = Retrofit.Builder()
@@ -1086,7 +1139,7 @@ class OrderRepositoryImplTest {
         coEvery { prefs.setShadowCashBalance(any()) } answers { cashFlow.value = firstArg() }
 
         val vault = mockk<CredentialVault>(relaxed = true)
-        every { vault.getPrimaryAccountHash() } returns "hash-123"
+        every { vault.getPrimaryAccountHash() } returns vaultPrimaryHash
 
         val marketRepo = mockk<MarketDataRepository>(relaxed = true)
         coEvery { marketRepo.getQuotes(any(), any()) } returns Result.success(emptyMap())

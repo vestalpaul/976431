@@ -124,15 +124,13 @@ class LoadStockAnalyzerSignalsUseCase(
             error("No valid OHLCV bars available for $displaySym.")
         }
 
-        val normalizedHash = accountHash?.trim().orEmpty()
-        val isShadowAccount = normalizedHash.equals("SHADOW_PAPER", ignoreCase = true) ||
-            normalizedHash.equals("SHADOW", ignoreCase = true)
-        val safePositions = if (executionMode == ExecutionMode.LIVE && isShadowAccount) {
-            emptyList()
-        } else if (executionMode == ExecutionMode.LIVE) {
-            positions.filter { !it.isShadowPosition }
-        } else {
-            positions
+        val safePositions = when (executionMode) {
+            ExecutionMode.SHADOW -> positions
+            ExecutionMode.LIVE -> if (ExecutionDomainFirewall.normalizeLiveAccountHashOrNull(accountHash) == null) {
+                emptyList()
+            } else {
+                positions.filter { !it.isShadowPosition }
+            }
         }
 
         val oddsTable = ladderOddsProvider.load()

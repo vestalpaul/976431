@@ -58,6 +58,7 @@ import com.schwabquant.app.domain.model.OptimizerCapitalPreset
 import com.schwabquant.app.domain.model.OptimizerRiskProfile
 import com.schwabquant.app.domain.model.OrderSide
 import com.schwabquant.app.domain.model.PmccOptionLeg
+import com.schwabquant.app.domain.model.PortfolioDataSource
 import com.schwabquant.app.domain.model.Position
 import com.schwabquant.app.domain.model.RegimeStateHolder
 import com.schwabquant.app.domain.model.SentinelRule
@@ -80,6 +81,7 @@ import com.schwabquant.app.domain.repository.PmccLedgerRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
 import com.schwabquant.app.domain.repository.SentinelRepository
 import com.schwabquant.app.domain.usecase.AnalyzeSingleTickerStrategiesUseCase
+import com.schwabquant.app.domain.usecase.ExecutionDomainFirewall
 import com.schwabquant.app.domain.usecase.LoadStockAnalyzerSignalsUseCase
 import com.schwabquant.app.domain.usecase.PortfolioAnalyticsEngine
 import com.schwabquant.app.presentation.components.PmccFinderContext
@@ -1373,14 +1375,11 @@ class MarketDetailViewModel(
         if (mode == ExecutionMode.LIVE && !isLiveData) {
             return LIVE_DEMO_STAGING_BLOCKED_MSG
         }
-        val normalizedHash = accountHash?.trim().orEmpty()
-        val isShadowAccount = normalizedHash.equals("SHADOW_PAPER", ignoreCase = true) ||
-            normalizedHash.equals("SHADOW", ignoreCase = true)
-        return if (mode == ExecutionMode.LIVE && isShadowAccount) {
-            "Live staging blocked while viewing Shadow Paper Ledger. Switch to Live Account or Shadow Mode."
-        } else {
-            null
-        }
+        return ExecutionDomainFirewall.computeStagingBlockedReason(
+            executionMode = mode,
+            dataSource = PortfolioDataSource.LIVE_SCHWAB_READ_ONLY,
+            accountHash = accountHash
+        )
     }
 
     fun consumeSnackbar() {
@@ -1757,12 +1756,13 @@ class MarketDetailViewModel(
                     SchwabSymbolNormalizer.toDisplaySymbol(it.underlyingSymbol) == normalizedSymbol
                 }
                 val (heldLeaps, hasUnhedgedLeaps, reportForSymbol) = if (symPositions.isNotEmpty()) {
-                    val acctHash = snap.accountSummary?.accountHash?.trim().orEmpty()
-                    val rollCredits = if (snap.mode == ExecutionMode.LIVE &&
-                        acctHash.isNotEmpty() &&
-                        !acctHash.equals("SHADOW_PAPER", ignoreCase = true)
-                    ) {
-                        pmccLedgerRepository?.getClosedRollCreditsByLongSymbol(acctHash)
+                    val liveAcctHash = if (snap.mode == ExecutionMode.LIVE) {
+                        ExecutionDomainFirewall.normalizeLiveAccountHashOrNull(snap.accountSummary?.accountHash)
+                    } else {
+                        null
+                    }
+                    val rollCredits = if (liveAcctHash != null) {
+                        pmccLedgerRepository?.getClosedRollCreditsByLongSymbol(liveAcctHash)
                             ?.takeIf { it.isNotEmpty() }
                     } else {
                         null
@@ -1871,9 +1871,9 @@ class MarketDetailViewModel(
                         latest.signalsReport != null &&
                             stockAnalyzerEngine != null &&
                             matchesSymbol(latest.signalsReport.symbol, normalizedSymbol) -> {
-                            val acctHash = snap.accountSummary?.accountHash?.trim().orEmpty()
-                            val isShadowAccount = acctHash.equals("SHADOW_PAPER", ignoreCase = true) ||
-                                acctHash.equals("SHADOW", ignoreCase = true)
+                            val isShadowAccount = ExecutionDomainFirewall.isShadowAccountHash(
+                                snap.accountSummary?.accountHash
+                            )
                             val safePositions = if (snap.mode == ExecutionMode.LIVE && isShadowAccount) {
                                 emptyList()
                             } else {
@@ -1987,9 +1987,7 @@ class MarketDetailViewModel(
     ): List<JsPriceLine> {
         val normalizedTarget = SchwabSymbolNormalizer.toDisplaySymbol(symbol)
         val out = mutableListOf<JsPriceLine>()
-        val normalizedHash = accountHash?.trim().orEmpty()
-        val isShadowAccount = normalizedHash.equals("SHADOW_PAPER", ignoreCase = true) ||
-            normalizedHash.equals("SHADOW", ignoreCase = true)
+        val isShadowAccount = ExecutionDomainFirewall.isShadowAccountHash(accountHash)
         if (executionMode == ExecutionMode.SHADOW || !isShadowAccount) {
             positions.firstOrNull {
                 SchwabSymbolNormalizer.toDisplaySymbol(it.underlyingSymbol) == normalizedTarget &&
@@ -2817,9 +2815,7 @@ class MarketDetailViewModel(
         if (mode == ExecutionMode.LIVE && report.origin != MarketDataOrigin.LIVE) {
             return null to MarketDataOrigin.NONE
         }
-        val normalizedHash = accountHash?.trim().orEmpty()
-        val isShadowAccount = normalizedHash.equals("SHADOW_PAPER", ignoreCase = true) ||
-            normalizedHash.equals("SHADOW", ignoreCase = true)
+        val isShadowAccount = ExecutionDomainFirewall.isShadowAccountHash(accountHash)
         val normalizedTarget = SchwabSymbolNormalizer.toDisplaySymbol(state.symbol)
         val hasMatchingEquity = positions.any { pos ->
             SchwabSymbolNormalizer.toDisplaySymbol(pos.underlyingSymbol)

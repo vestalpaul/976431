@@ -17,6 +17,7 @@ import com.schwabquant.app.domain.model.ShortCallFilterConfig
 import com.schwabquant.app.domain.model.StagedOrderHolder
 import com.schwabquant.app.domain.repository.MarketDataRepository
 import com.schwabquant.app.domain.usecase.EvaluateOptimalShortCallsUseCase
+import com.schwabquant.app.domain.usecase.ExecutionDomainFirewall
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -90,13 +91,11 @@ class PmccShortCallFinder(
         if (isDemoChain) {
             return LIVE_DEMO_STAGING_BLOCKED_REASON
         }
-        val normalizedHash = accountHash?.trim().orEmpty()
-        val isShadowAccount = normalizedHash.equals("SHADOW_PAPER", ignoreCase = true) ||
-            normalizedHash.equals("SHADOW", ignoreCase = true)
-        if (selectedSource == PortfolioDataSource.SHADOW_PAPER_LEDGER || isShadowAccount) {
-            return "Live staging blocked while viewing Shadow Paper Ledger. Switch to Live Account or Shadow Mode."
-        }
-        return null
+        return ExecutionDomainFirewall.computeStagingBlockedReason(
+            executionMode = mode,
+            dataSource = selectedSource ?: PortfolioDataSource.LIVE_SCHWAB_READ_ONLY,
+            accountHash = accountHash
+        )
     }
 
     fun createSession(

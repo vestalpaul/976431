@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import com.schwabquant.app.domain.usecase.ExecutionDomainFirewall
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -39,10 +40,7 @@ class GeminiHandoffManager @Inject constructor(
         sensitiveValuesToRedact: Collection<String> = emptyList()
     ): HandoffResult {
         var sanitizedPrompt = prompt
-        sensitiveValuesToRedact
-            .map { it.trim() }
-            .filter { it.length >= 6 && !it.equals("SHADOW_PAPER", ignoreCase = true) }
-            .distinct()
+        ExecutionDomainFirewall.filterSensitiveValuesForRedaction(sensitiveValuesToRedact)
             .forEach { secret ->
                 sanitizedPrompt = sanitizedPrompt.replace(secret, "[REDACTED]")
             }

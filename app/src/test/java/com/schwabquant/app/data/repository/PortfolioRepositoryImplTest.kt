@@ -622,6 +622,36 @@ class PortfolioRepositoryImplTest {
         assertFalse(leapsAnomalies.any { it.symbol == sym119 })
     }
 
+    @Test
+    fun `refreshLivePortfolio and refreshLivePositionsOnly fail closed on SHADOW_PAPER and SHADOW hashes without calling Schwab API`() = runTest {
+        val traderApi = mockk<SchwabTraderApi>(relaxed = true)
+        val marketDataRepo = mockk<com.schwabquant.app.domain.repository.MarketDataRepository>(relaxed = true)
+        val bs = BlackScholesEngine()
+        val repo = PortfolioRepositoryImpl(
+            traderApi = traderApi,
+            marketDataRepository = marketDataRepo,
+            shadowLedgerDao = mockk(relaxed = true),
+            washSaleDao = mockk(relaxed = true),
+            credentialVault = FakeVault("LIVE_VAULT_HASH"),
+            preferences = mockk(relaxed = true),
+            blackScholesEngine = bs,
+            betaWeightingCalculator = BetaWeightingCalculator(bs),
+            occSymbolFormatter = OccSymbolFormatter()
+        )
+
+        val r1 = repo.refreshLivePortfolio("SHADOW_PAPER")
+        val r2 = repo.refreshLivePortfolio("  shadow ")
+        val r3 = repo.refreshLivePositionsOnly("SHADOW_PAPER")
+        val r4 = repo.refreshLivePositionsOnly("SHADOW")
+
+        assertTrue(r1.isFailure && r1.exceptionOrNull() is IllegalStateException)
+        assertTrue(r2.isFailure && r2.exceptionOrNull() is IllegalStateException)
+        assertTrue(r3.isFailure && r3.exceptionOrNull() is IllegalStateException)
+        assertTrue(r4.isFailure && r4.exceptionOrNull() is IllegalStateException)
+        io.mockk.coVerify(exactly = 0) { traderApi.getAccount(any(), any()) }
+        io.mockk.coVerify(exactly = 0) { traderApi.getAccountNumbers() }
+    }
+
     private class FakeVault(private val hash: String) : CredentialVault {
         private val flow = MutableStateFlow(
             StoredAuthSnapshot(
