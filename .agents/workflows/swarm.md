@@ -7,6 +7,7 @@ description: End-to-end /swarm orchestrator for SchwabQuantAndroid (planner -> i
 You are the **Primary Orchestrator** for `SchwabQuantAndroid`. Execute the requested task using our strict 5-phase `/swarm` pipeline. Do NOT skip phases or run Gradle concurrently.
 
 ## Model & Effort Governance
+- **IDE Mode Guidance:** Run `/swarm` in **Normal IDE Mode** (single model per chat) rather than stacking Antigravity Orchestrator Mode on top of `/swarm`'s `@planner` -> `@implementer` -> `@verifier` delegation. For tightly coupled sequential work that does not need 2 parallel disjoint tracks, use `/orchestrator` (Antigravity Orchestrator Mode) or `/normal` instead.
 - Run the **Primary Orchestrator** and **`@verifier`** at **`high` reasoning effort or lower** (e.g., `Gemini 4 Neon (High)` or `Gemini 4 Hydrogen (High)`).
 - Keep all workspace subagents (`planner`, `implementer`, `verifier`, `schwab-safety-auditor`) pinned to `model: inherit` (or `model: flash` for lightweight read-only helper tasks). Never request reasoning effort above `high`.
 
