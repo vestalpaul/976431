@@ -19,10 +19,12 @@ import com.schwabquant.app.domain.model.StagedOrderHolder
 import com.schwabquant.app.domain.repository.OrderRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
 import com.schwabquant.app.domain.repository.SentinelRepository
+import com.schwabquant.app.domain.usecase.AntiStopHuntEvaluator
 import com.schwabquant.app.domain.usecase.MarketSessionResolver
 import com.schwabquant.app.domain.usecase.OvernightAlertBuilder
 import com.schwabquant.app.domain.usecase.SentinelExecutionStateMachine
 import com.schwabquant.app.service.SentinelRuntimeCoordinator
+import com.schwabquant.app.service.ShadowReplaySimulator
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -96,7 +98,8 @@ class SentinelViewModelTest {
             alertBuilder = OvernightAlertBuilder(),
             orderRepository = orderRepo,
             portfolioRepository = portfolioRepo,
-            stagedOrderHolder = StagedOrderHolder()
+            stagedOrderHolder = StagedOrderHolder(),
+            shadowReplaySimulator = mockk(relaxed = true)
         )
         val ctx = mockk<Context>(relaxed = true)
 
@@ -171,7 +174,8 @@ class SentinelViewModelTest {
             alertBuilder = OvernightAlertBuilder(),
             orderRepository = orderRepo,
             portfolioRepository = portfolioRepo,
-            stagedOrderHolder = StagedOrderHolder()
+            stagedOrderHolder = StagedOrderHolder(),
+            shadowReplaySimulator = mockk(relaxed = true)
         )
         val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
         val ctx = mockk<Context>(relaxed = true)
@@ -250,7 +254,8 @@ class SentinelViewModelTest {
             alertBuilder = OvernightAlertBuilder(),
             orderRepository = orderRepo,
             portfolioRepository = portfolioRepo,
-            stagedOrderHolder = StagedOrderHolder()
+            stagedOrderHolder = StagedOrderHolder(),
+            shadowReplaySimulator = mockk(relaxed = true)
         )
         val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
         val ctx = mockk<Context>(relaxed = true)
@@ -366,7 +371,8 @@ class SentinelViewModelTest {
             alertBuilder = OvernightAlertBuilder(),
             orderRepository = orderRepo,
             portfolioRepository = portfolioRepo,
-            stagedOrderHolder = StagedOrderHolder()
+            stagedOrderHolder = StagedOrderHolder(),
+            shadowReplaySimulator = mockk(relaxed = true)
         )
         val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
         val ctx = mockk<Context>(relaxed = true)
@@ -544,11 +550,14 @@ class SentinelViewModelTest {
             every { lastHeartbeatEpochMs } returns MutableStateFlow(0L)
             every { liveQuotesSnapshot } returns MutableStateFlow(emptyMap())
         }
-        val coordinator = mockk<SentinelRuntimeCoordinator>(relaxed = true) {
-            every { serviceStatus } returns MutableStateFlow(com.schwabquant.app.domain.model.SentinelServiceStatus())
-            every { ruleTelemetry } returns MutableStateFlow(emptyMap())
-            every { activeExecutionCount } returns MutableStateFlow(0)
-        }
+        val coordinator = SentinelRuntimeCoordinator(
+            sentinelRepository = sentinelRepo,
+            antiStopHuntEvaluator = AntiStopHuntEvaluator(),
+            marketSessionResolver = MarketSessionResolver(),
+            executionStateMachine = mockk(relaxed = true),
+            alertBuilder = OvernightAlertBuilder(),
+            preferences = prefs
+        )
         val orderRepo = mockk<OrderRepository>(relaxed = true) {
             every { observeWorkingOrders() } returns MutableStateFlow(emptyList())
             every { observeRecentAuditLogs(any()) } returns MutableStateFlow(emptyList())
@@ -566,7 +575,8 @@ class SentinelViewModelTest {
             alertBuilder = OvernightAlertBuilder(),
             orderRepository = orderRepo,
             portfolioRepository = portfolioRepo,
-            stagedOrderHolder = stagedOrderHolder
+            stagedOrderHolder = stagedOrderHolder,
+            shadowReplaySimulator = mockk(relaxed = true)
         )
         val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
         val ctx = mockk<Context>(relaxed = true)
@@ -661,7 +671,8 @@ class SentinelViewModelTest {
             alertBuilder = OvernightAlertBuilder(),
             orderRepository = orderRepo,
             portfolioRepository = portfolioRepo,
-            stagedOrderHolder = StagedOrderHolder()
+            stagedOrderHolder = StagedOrderHolder(),
+            shadowReplaySimulator = mockk(relaxed = true)
         )
         val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
         val ctx = mockk<Context>(relaxed = true)
@@ -909,7 +920,8 @@ class SentinelViewModelTest {
             alertBuilder = OvernightAlertBuilder(),
             orderRepository = orderRepo,
             portfolioRepository = portfolioRepo,
-            stagedOrderHolder = StagedOrderHolder()
+            stagedOrderHolder = StagedOrderHolder(),
+            shadowReplaySimulator = mockk(relaxed = true)
         )
         val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
         val ctx = mockk<Context>(relaxed = true)
@@ -949,6 +961,82 @@ class SentinelViewModelTest {
         assertTrue(viewModel.uiState.value.isErrorFeedback)
         assertTrue(viewModel.uiState.value.lastFeedback?.contains("recreate", ignoreCase = true) == true)
 
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `simulator actions delegate directly to ShadowReplaySimulator`() = runTest(mainDispatcher) {
+        val sentinelRepo = mockk<SentinelRepository>(relaxed = true) {
+            every { observeRules() } returns MutableStateFlow(emptyList())
+        }
+        val prefs = mockk<AppPreferencesDataStore>(relaxed = true) {
+            every { executionMode } returns MutableStateFlow(ExecutionMode.SHADOW)
+        }
+        val streamer = mockk<SchwabStreamerClient>(relaxed = true) {
+            every { connectionState } returns MutableStateFlow(com.schwabquant.app.data.remote.streamer.StreamerConnectionState.DISCONNECTED)
+            every { lastHeartbeatEpochMs } returns MutableStateFlow(0L)
+            every { liveQuotesSnapshot } returns MutableStateFlow(emptyMap())
+        }
+        val coordinator = mockk<SentinelRuntimeCoordinator>(relaxed = true) {
+            every { serviceStatus } returns MutableStateFlow(com.schwabquant.app.domain.model.SentinelServiceStatus())
+            every { ruleTelemetry } returns MutableStateFlow(emptyMap())
+        }
+        val orderRepo = mockk<OrderRepository>(relaxed = true) {
+            every { observeWorkingOrders() } returns MutableStateFlow(emptyList())
+            every { observeRecentAuditLogs(any()) } returns MutableStateFlow(emptyList())
+        }
+        val portfolioRepo = mockk<PortfolioRepository>(relaxed = true) {
+            every { observePositions(any()) } returns MutableStateFlow(emptyList())
+        }
+        val simulator = mockk<ShadowReplaySimulator>(relaxed = true) {
+            coEvery { simulateStopHuntWick(any(), any()) } returns Result.success("wick-ok")
+            coEvery { simulateSpreadBlowout(any(), any()) } returns Result.success("spread-ok")
+            coEvery { simulateConfirmedPmBreak(any(), any()) } returns Result.success("break-ok")
+            coEvery { simulateOvernightAlert(any(), any()) } returns Result.success("overnight-ok")
+        }
+        val viewModel = SentinelViewModel(
+            preferences = prefs,
+            sentinelRepository = sentinelRepo,
+            streamerClient = streamer,
+            runtimeCoordinator = coordinator,
+            marketSessionResolver = MarketSessionResolver(),
+            alertBuilder = OvernightAlertBuilder(),
+            orderRepository = orderRepo,
+            portfolioRepository = portfolioRepo,
+            stagedOrderHolder = StagedOrderHolder(),
+            shadowReplaySimulator = simulator
+        )
+        val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
+        val rule = SentinelRule(
+            id = 55L,
+            symbol = "GOOG",
+            ruleType = SentinelRuleType.LONG_STOP_LOSS,
+            triggerPrice = BigDecimal("260.00"),
+            quantity = 5,
+            executionMode = ExecutionMode.SHADOW
+        )
+
+        viewModel.simulateStopHuntWick(rule)
+        testScheduler.runCurrent()
+        assertEquals("wick-ok", viewModel.uiState.value.lastFeedback)
+
+        viewModel.simulateSpreadBlowout(rule)
+        testScheduler.runCurrent()
+        assertEquals("spread-ok", viewModel.uiState.value.lastFeedback)
+
+        viewModel.simulateConfirmedPmBreak(rule)
+        testScheduler.runCurrent()
+        assertEquals("break-ok", viewModel.uiState.value.lastFeedback)
+        coVerify(exactly = 1) { portfolioRepo.refreshShadowPortfolio() }
+
+        viewModel.simulateOvernightAlert(rule)
+        testScheduler.runCurrent()
+        assertEquals("overnight-ok", viewModel.uiState.value.lastFeedback)
+
+        coVerify(exactly = 1) { simulator.simulateStopHuntWick(rule, any()) }
+        coVerify(exactly = 1) { simulator.simulateSpreadBlowout(rule, any()) }
+        coVerify(exactly = 1) { simulator.simulateConfirmedPmBreak(rule, any()) }
+        coVerify(exactly = 1) { simulator.simulateOvernightAlert(rule, any()) }
         collectJob.cancel()
     }
 }

@@ -23,7 +23,6 @@ import com.schwabquant.app.domain.model.SentinelRule
 import com.schwabquant.app.domain.model.SentinelRuleStatus
 import com.schwabquant.app.domain.model.SentinelRuleType
 import com.schwabquant.app.domain.model.SentinelTrailingMode
-import com.schwabquant.app.domain.model.StagedOrderHolder
 import com.schwabquant.app.domain.repository.MarketDataRepository
 import com.schwabquant.app.domain.repository.SentinelRepository
 import com.schwabquant.app.domain.usecase.AntiStopHuntEvaluator
@@ -42,16 +41,11 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.emptyFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
-import org.junit.jupiter.api.Assertions.assertNotNull
-import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.math.BigDecimal
@@ -106,8 +100,8 @@ class SentinelChandelierCoordinatorTest {
         val repo = FakeSentinelRepository(rule)
 
         val candles = listOf(
-            ChartCandle(t0930, 99.0, 100.0, 98.0, 99.0, 1000L), // pre-entry TR=2
-            ChartCandle(t0945, 99.0, 101.0, 99.0, 100.0, 1000L), // <= entryEpoch -> skipped on step, wait: < entryEpoch for warmup!
+            ChartCandle(t0930, 99.0, 100.0, 98.0, 99.0, 1000L),
+            ChartCandle(t0945, 99.0, 101.0, 99.0, 100.0, 1000L),
             // Bar 10:00: close=101 -> TR=2, ATR=2.0, cand=101-4=97.0 > 94 -> CHANDELIER_ACTIVE -> immediate sync to 97.00
             ChartCandle(t1000, 100.0, 101.0, 99.0, 101.0, 1000L),
             // Bar 10:15: close=101.10 -> TR=2, ATR=2.0, cand=101.10-4=97.10 -> delta=0.10 < 0.20 (0.10*2.0) -> NO sync (trigger stays 97.00!)
@@ -140,6 +134,7 @@ class SentinelChandelierCoordinatorTest {
             every { isLiveMode } returns flowOf(false)
         }
         val nowAt1050 = ZonedDateTime.of(2026, 2, 5, 10, 50, 0, 0, MarketSessionResolver.NY_ZONE).toEpochSecond()
+        val sink = RecordingChandelierSink()
 
         val coordinator = SentinelChandelierCoordinator(
             sentinelRepository = repo,
@@ -147,27 +142,21 @@ class SentinelChandelierCoordinatorTest {
             marketSessionResolver = MarketSessionResolver(Clock.fixed(Instant.ofEpochSecond(nowAt1050), MarketSessionResolver.NY_ZONE)),
             streamerClient = streamer,
             preferences = prefs,
+            sink = sink,
             defaultDispatcher = dispatcher,
             ioDispatcher = dispatcher
         )
 
-        val syncCallbacks = mutableListOf<Long>()
-        var exitDispatches = 0
-        var overnightDispatches = 0
-
         coordinator.evaluateArmedChandelierRulesOnce(
             activeMode = ExecutionMode.SHADOW,
             scope = this,
-            nowEpochSeconds = nowAt1050,
-            onTriggerSynced = { syncCallbacks += it },
-            onDispatchTriggeredExit = { _, _, _, _, _, _ -> exitDispatches++; true },
-            onDispatchOvernightAlert = { _, _, _, _ -> overnightDispatches++; true }
+            nowEpochSeconds = nowAt1050
         )
 
         val updated = repo.getRuleById(11L)!!
-        assertEquals(0, exitDispatches)
-        assertEquals(0, overnightDispatches)
-        assertEquals(2, syncCallbacks.size, "Must sync at 10:00 transition (97.00) and 10:30 >= 0.10*ATR (97.30), skipping 10:15")
+        assertEquals(0, sink.exitDispatches)
+        assertEquals(0, sink.overnightDispatches)
+        assertEquals(2, sink.syncCallbacks.size, "Must sync at 10:00 transition (97.00) and 10:30 >= 0.10*ATR (97.30), skipping 10:15")
         assertEquals(t1030, updated.chandelierLastProcessedBarEpochSeconds)
         assertEquals(3, updated.chandelierState!!.barsProcessed)
         assertEquals(97.30, updated.chandelierState!!.activeStop, 1e-9)
@@ -178,13 +167,10 @@ class SentinelChandelierCoordinatorTest {
         coordinator.evaluateArmedChandelierRulesOnce(
             activeMode = ExecutionMode.SHADOW,
             scope = this,
-            nowEpochSeconds = nowAt1050,
-            onTriggerSynced = { syncCallbacks += it },
-            onDispatchTriggeredExit = { _, _, _, _, _, _ -> exitDispatches++; true },
-            onDispatchOvernightAlert = { _, _, _, _ -> overnightDispatches++; true }
+            nowEpochSeconds = nowAt1050
         )
         assertEquals(3, repo.getRuleById(11L)!!.chandelierState!!.barsProcessed)
-        assertEquals(2, syncCallbacks.size)
+        assertEquals(2, sink.syncCallbacks.size)
     }
 
     @Test
@@ -240,8 +226,7 @@ class SentinelChandelierCoordinatorTest {
             every { isLiveMode } returns flowOf(false)
         }
         val nowRth = t1000 + 905L
-        val telemetryMap = mutableMapOf<Long, RuleRuntimeTelemetry>()
-        var rthExits = 0
+        val wideSink = RecordingChandelierSink()
 
         val wideCoord = SentinelChandelierCoordinator(
             sentinelRepository = wideRepo,
@@ -249,20 +234,18 @@ class SentinelChandelierCoordinatorTest {
             marketSessionResolver = MarketSessionResolver(Clock.fixed(Instant.ofEpochSecond(nowRth), MarketSessionResolver.NY_ZONE)),
             streamerClient = wideStreamer,
             preferences = prefs,
+            sink = wideSink,
             defaultDispatcher = dispatcher,
             ioDispatcher = dispatcher
         )
         wideCoord.evaluateArmedChandelierRulesOnce(
             activeMode = ExecutionMode.SHADOW,
             scope = this,
-            nowEpochSeconds = nowRth,
-            onTelemetryUpdate = { id, t -> telemetryMap[id] = t },
-            onDispatchTriggeredExit = { _, _, _, _, _, _ -> rthExits++; true },
-            onDispatchOvernightAlert = { _, _, _, _ -> true }
+            nowEpochSeconds = nowRth
         )
-        assertEquals(0, rthExits)
+        assertEquals(0, wideSink.exitDispatches)
         assertEquals(ChandelierPhase.INITIAL_STRUCTURAL, wideRepo.getRuleById(21L)!!.chandelierState!!.phase)
-        assertEquals(MicrostructureEvalOutcome.SPREAD_BLOWOUT_SUPPRESSED, telemetryMap[21L]?.outcome)
+        assertEquals(MicrostructureEvalOutcome.SPREAD_BLOWOUT_SUPPRESSED, wideSink.telemetryMap[21L]?.outcome)
 
         // 2. Normal spread during RTH persists TRIGGERED and dispatches GAP_OPEN
         val okStreamer = mockk<SchwabStreamerClient>(relaxed = true) {
@@ -270,29 +253,24 @@ class SentinelChandelierCoordinatorTest {
                 mapOf("AAPL" to LiveEquityQuote("AAPL", bidPrice = 93.90, askPrice = 94.10, securityStatus = "Normal"))
             )
         }
+        val okSink = RecordingChandelierSink()
         val okCoord = SentinelChandelierCoordinator(
             sentinelRepository = wideRepo,
             marketDataRepository = marketData,
             marketSessionResolver = MarketSessionResolver(Clock.fixed(Instant.ofEpochSecond(nowRth), MarketSessionResolver.NY_ZONE)),
             streamerClient = okStreamer,
             preferences = prefs,
+            sink = okSink,
             defaultDispatcher = dispatcher,
             ioDispatcher = dispatcher
         )
-        var capturedReason: String? = null
         okCoord.evaluateArmedChandelierRulesOnce(
             activeMode = ExecutionMode.SHADOW,
             scope = this,
-            nowEpochSeconds = nowRth,
-            onDispatchTriggeredExit = { _, _, _, _, reason, _ ->
-                rthExits++
-                capturedReason = reason
-                true
-            },
-            onDispatchOvernightAlert = { _, _, _, _ -> true }
+            nowEpochSeconds = nowRth
         )
-        assertEquals(1, rthExits)
-        assertEquals("GAP_OPEN", capturedReason)
+        assertEquals(1, okSink.exitDispatches)
+        assertEquals("GAP_OPEN", okSink.lastExitReason)
         assertEquals(ChandelierPhase.TRIGGERED, wideRepo.getRuleById(21L)!!.chandelierState!!.phase)
 
         // 3. Overnight EXTO session routes BAR_CLOSE_BREACH strictly to alert-only (zero broker exit)
@@ -319,32 +297,25 @@ class SentinelChandelierCoordinatorTest {
                 ChartCandlesResult("AAPL", ChartTimeframe.M15, barCloseBreach, MarketDataOrigin.DEMO)
             )
         }
+        val extoSink = RecordingChandelierSink()
         val extoCoord = SentinelChandelierCoordinator(
             sentinelRepository = extoRepo,
             marketDataRepository = extoMarketData,
             marketSessionResolver = MarketSessionResolver(Clock.fixed(Instant.ofEpochSecond(nowExto), MarketSessionResolver.NY_ZONE)),
             streamerClient = okStreamer,
             preferences = prefs,
+            sink = extoSink,
             defaultDispatcher = dispatcher,
             ioDispatcher = dispatcher
         )
-        var extoExits = 0
-        var extoAlerts = 0
-        var alertReason: String? = null
         extoCoord.evaluateArmedChandelierRulesOnce(
             activeMode = ExecutionMode.SHADOW,
             scope = this,
-            nowEpochSeconds = nowExto,
-            onDispatchTriggeredExit = { _, _, _, _, _, _ -> extoExits++; true },
-            onDispatchOvernightAlert = { _, _, _, reason ->
-                extoAlerts++
-                alertReason = reason
-                true
-            }
+            nowEpochSeconds = nowExto
         )
-        assertEquals(0, extoExits)
-        assertEquals(1, extoAlerts)
-        assertEquals("BAR_CLOSE_BREACH", alertReason)
+        assertEquals(0, extoSink.exitDispatches)
+        assertEquals(1, extoSink.overnightDispatches)
+        assertEquals("BAR_CLOSE_BREACH", extoSink.lastAlertReason)
         assertEquals(ChandelierPhase.TRIGGERED, extoRepo.getRuleById(22L)!!.chandelierState!!.phase)
     }
 
@@ -374,11 +345,9 @@ class SentinelChandelierCoordinatorTest {
             marketSessionResolver = MarketSessionResolver(),
             executionStateMachine = executionStateMachine,
             alertBuilder = OvernightAlertBuilder(),
-            streamerClient = mockk(relaxed = true),
             preferences = mockk(relaxed = true) {
                 every { isLiveMode } returns flowOf(false)
-            },
-            stagedOrderHolder = StagedOrderHolder()
+            }
         )
 
         // Even with bid well below trigger, BAR_CLOSE rule does NOT trigger on live Streamer tick
@@ -471,16 +440,6 @@ class SentinelChandelierCoordinatorTest {
             every { isLiveMode } returns flowOf(false)
         }
         val rthResolver = MarketSessionResolver(Clock.fixed(Instant.ofEpochSecond(nowRth), MarketSessionResolver.NY_ZONE))
-        val chandelierCoord = SentinelChandelierCoordinator(
-            sentinelRepository = repo,
-            marketDataRepository = marketData,
-            marketSessionResolver = rthResolver,
-            streamerClient = streamer,
-            preferences = prefs,
-            defaultDispatcher = dispatcher,
-            ioDispatcher = dispatcher,
-            clock = Clock.fixed(Instant.ofEpochSecond(nowRth), MarketSessionResolver.NY_ZONE)
-        )
 
         var callCount = 0
         val executionStateMachine = mockk<SentinelExecutionStateMachine>(relaxed = true) {
@@ -511,16 +470,24 @@ class SentinelChandelierCoordinatorTest {
             marketSessionResolver = rthResolver,
             executionStateMachine = executionStateMachine,
             alertBuilder = OvernightAlertBuilder(),
+            preferences = prefs
+        )
+        val chandelierCoord = SentinelChandelierCoordinator(
+            sentinelRepository = repo,
+            marketDataRepository = marketData,
+            marketSessionResolver = rthResolver,
             streamerClient = streamer,
             preferences = prefs,
-            stagedOrderHolder = StagedOrderHolder(),
-            chandelierCoordinator = chandelierCoord
+            sink = runtimeCoord,
+            defaultDispatcher = dispatcher,
+            ioDispatcher = dispatcher,
+            clock = Clock.fixed(Instant.ofEpochSecond(nowRth), MarketSessionResolver.NY_ZONE)
         )
 
         // Pass 1: Spread suppression aborts non-terminally -> runtime coordinator MUST roll back phase & lastProcessed
-        runtimeCoord.syncChandelierPollingLoop(this, listOf(rule), ExecutionMode.SHADOW)
+        chandelierCoord.syncPollingLoop(this, listOf(rule), ExecutionMode.SHADOW)
         runCurrent()
-        runtimeCoord.stopChandelierPolling()
+        chandelierCoord.stopPolling()
 
         val afterSuppression = repo.getRuleById(41L)!!
         assertEquals(1, callCount)
@@ -529,9 +496,9 @@ class SentinelChandelierCoordinatorTest {
         assertEquals(t0945, afterSuppression.chandelierLastProcessedBarEpochSeconds)
 
         // Pass 2: Spread normalizes -> rule re-evaluates t1000 and fills cleanly
-        runtimeCoord.syncChandelierPollingLoop(this, listOf(afterSuppression), ExecutionMode.SHADOW)
+        chandelierCoord.syncPollingLoop(this, listOf(afterSuppression), ExecutionMode.SHADOW)
         runCurrent()
-        runtimeCoord.stopChandelierPolling()
+        chandelierCoord.stopPolling()
 
         val afterFill = repo.getRuleById(41L)!!
         assertEquals(2, callCount)
@@ -589,12 +556,14 @@ class SentinelChandelierCoordinatorTest {
         val prefs = mockk<AppPreferencesDataStore>(relaxed = true) {
             every { isLiveMode } returns flowOf(false)
         }
+        val rejectingSink = RecordingChandelierSink(acceptDispatches = false)
         val rthCoord = SentinelChandelierCoordinator(
             sentinelRepository = rthRepo,
             marketDataRepository = marketData,
             marketSessionResolver = MarketSessionResolver(Clock.fixed(Instant.ofEpochSecond(nowRth), MarketSessionResolver.NY_ZONE)),
             streamerClient = streamer,
             preferences = prefs,
+            sink = rejectingSink,
             defaultDispatcher = dispatcher,
             ioDispatcher = dispatcher
         )
@@ -602,9 +571,7 @@ class SentinelChandelierCoordinatorTest {
         rthCoord.evaluateArmedChandelierRulesOnce(
             activeMode = ExecutionMode.SHADOW,
             scope = cancelledScope,
-            nowEpochSeconds = nowRth,
-            onDispatchTriggeredExit = { _, _, _, _, _, _ -> false },
-            onDispatchOvernightAlert = { _, _, _, _ -> false }
+            nowEpochSeconds = nowRth
         )
         val rolledBackRth = rthRepo.getRuleById(42L)!!
         assertEquals(ChandelierPhase.INITIAL_STRUCTURAL, rolledBackRth.chandelierState!!.phase)
@@ -641,15 +608,14 @@ class SentinelChandelierCoordinatorTest {
             marketSessionResolver = MarketSessionResolver(Clock.fixed(Instant.ofEpochSecond(nowExto), MarketSessionResolver.NY_ZONE)),
             streamerClient = streamer,
             preferences = prefs,
+            sink = rejectingSink,
             defaultDispatcher = dispatcher,
             ioDispatcher = dispatcher
         )
         extoCoord.evaluateArmedChandelierRulesOnce(
             activeMode = ExecutionMode.SHADOW,
             scope = cancelledScope,
-            nowEpochSeconds = nowExto,
-            onDispatchTriggeredExit = { _, _, _, _, _, _ -> false },
-            onDispatchOvernightAlert = { _, _, _, _ -> false }
+            nowEpochSeconds = nowExto
         )
         val rolledBackExto = extoRepo.getRuleById(43L)!!
         assertEquals(ChandelierPhase.INITIAL_STRUCTURAL, rolledBackExto.chandelierState!!.phase)
@@ -671,7 +637,6 @@ class SentinelChandelierCoordinatorTest {
         val t1015 = t1000 + 900L
         val nowRth = t1015 + 905L
 
-        // Zombie 1: ARMED with TRIGGERED phase and activeStop (97.50) > initialStop (94.0) -> CHANDELIER_ACTIVE
         val zombieActiveState = ChandelierExitEngine.initialize(
             config = config,
             entryPrice = 100.0,
@@ -687,7 +652,6 @@ class SentinelChandelierCoordinatorTest {
             phase = ChandelierPhase.TRIGGERED,
             barsProcessed = 2
         )
-        // Zombie 2: ARMED with TRIGGERED phase and activeStop == initialStop (94.0) -> INITIAL_STRUCTURAL
         val zombieInitialState = zombieActiveState.copy(activeStop = 94.0, phase = ChandelierPhase.TRIGGERED)
 
         val rule1 = SentinelRule(
@@ -714,8 +678,8 @@ class SentinelChandelierCoordinatorTest {
         )
         val repo = FakeSentinelRepository(rule1).apply { upsertRuleBlocking(rule2) }
         val nvdaBars = listOf(
-            ChartCandle(t1000, open = 97.0, high = 97.5, low = 96.0, close = 96.5, volume = 500L), // prior trigger bar -> skipped via lastProcessed
-            ChartCandle(t1015, open = 98.0, high = 104.0, low = 98.0, close = 103.5, volume = 500L) // rally bar steps cleanly
+            ChartCandle(t1000, open = 97.0, high = 97.5, low = 96.0, close = 96.5, volume = 500L),
+            ChartCandle(t1015, open = 98.0, high = 104.0, low = 98.0, close = 103.5, volume = 500L)
         )
         val amdBars = listOf(
             ChartCandle(t1015, open = 98.0, high = 100.0, low = 97.0, close = 99.0, volume = 500L)
@@ -754,25 +718,24 @@ class SentinelChandelierCoordinatorTest {
         val prefs = mockk<AppPreferencesDataStore>(relaxed = true) {
             every { isLiveMode } returns flowOf(false)
         }
+        val sink = RecordingChandelierSink()
         val coord = SentinelChandelierCoordinator(
             sentinelRepository = repo,
             marketDataRepository = marketData,
             marketSessionResolver = MarketSessionResolver(Clock.fixed(Instant.ofEpochSecond(nowRth), MarketSessionResolver.NY_ZONE)),
             streamerClient = streamer,
             preferences = prefs,
+            sink = sink,
             defaultDispatcher = dispatcher,
             ioDispatcher = dispatcher
         )
-        var exitDispatches = 0
         coord.evaluateArmedChandelierRulesOnce(
             activeMode = ExecutionMode.SHADOW,
             scope = this,
-            nowEpochSeconds = nowRth,
-            onDispatchTriggeredExit = { _, _, _, _, _, _ -> exitDispatches++; true },
-            onDispatchOvernightAlert = { _, _, _, _ -> true }
+            nowEpochSeconds = nowRth
         )
 
-        assertEquals(0, exitDispatches, "Self-healed rule must not re-fire prior triggering bar t1000")
+        assertEquals(0, sink.exitDispatches, "Self-healed rule must not re-fire prior triggering bar t1000")
         val repaired1 = repo.getRuleById(51L)!!
         assertEquals(ChandelierPhase.CHANDELIER_ACTIVE, repaired1.chandelierState!!.phase)
         assertEquals(t1015, repaired1.chandelierLastProcessedBarEpochSeconds)
@@ -820,8 +783,7 @@ class SentinelChandelierCoordinatorTest {
         )
         val d1Repo = FakeSentinelRepository(d1Rule)
         val d1Candles = listOf(
-            ChartCandle(monDailyStart, open = 98.0, high = 102.0, low = 98.0, close = 100.0, volume = 1000L), // pre-entry TR = 4.0
-            // t0 open=94.0 <= initialStop 95.0 proves entry-bar exit isolation; TR = max(11, 4, 7) = 11.0 -> ATR = (4+11)/2 = 7.5
+            ChartCandle(monDailyStart, open = 98.0, high = 102.0, low = 98.0, close = 100.0, volume = 1000L),
             ChartCandle(tueDailyStart, open = 94.0, high = 104.0, low = 93.0, close = 103.0, volume = 1000L)
         )
         val d1MarketData = mockk<MarketDataRepository> {
@@ -839,25 +801,24 @@ class SentinelChandelierCoordinatorTest {
                 ChartCandlesResult("AAPL", ChartTimeframe.D1, d1Candles, MarketDataOrigin.DEMO)
             )
         }
+        val d1Sink = RecordingChandelierSink()
         val d1Coord = SentinelChandelierCoordinator(
             sentinelRepository = d1Repo,
             marketDataRepository = d1MarketData,
             marketSessionResolver = MarketSessionResolver(Clock.fixed(Instant.ofEpochSecond(tueEval1605), MarketSessionResolver.NY_ZONE)),
             streamerClient = streamer,
             preferences = prefs,
+            sink = d1Sink,
             defaultDispatcher = dispatcher,
             ioDispatcher = dispatcher
         )
-        var d1Exits = 0
         d1Coord.evaluateArmedChandelierRulesOnce(
             activeMode = ExecutionMode.SHADOW,
             scope = this,
-            nowEpochSeconds = tueEval1605,
-            onDispatchTriggeredExit = { _, _, _, _, _, _ -> d1Exits++; true },
-            onDispatchOvernightAlert = { _, _, _, _ -> true }
+            nowEpochSeconds = tueEval1605
         )
         val d1Updated = d1Repo.getRuleById(61L)!!
-        assertEquals(0, d1Exits, "Entry bar t0 must never trigger exit")
+        assertEquals(0, d1Sink.exitDispatches, "Entry bar t0 must never trigger exit")
         assertEquals(1, d1Updated.chandelierState!!.barsProcessed)
         assertEquals(tueDailyStart, d1Updated.chandelierLastProcessedBarEpochSeconds)
         assertEquals(103.0, d1Updated.chandelierState!!.anchorExtreme, 1e-9)
@@ -885,8 +846,7 @@ class SentinelChandelierCoordinatorTest {
         )
         val m15Repo = FakeSentinelRepository(m15Rule)
         val m15Candles = listOf(
-            ChartCandle(t0945, open = 99.0, high = 101.0, low = 97.0, close = 100.0, volume = 1000L), // pre-entry TR = 4.0
-            // t0 open=94.0 <= initialStop 95.0; TR = max(9, 3, 6) = 9.0 -> ATR = (4+9)/2 = 6.5
+            ChartCandle(t0945, open = 99.0, high = 101.0, low = 97.0, close = 100.0, volume = 1000L),
             ChartCandle(t1000, open = 94.0, high = 103.0, low = 94.0, close = 102.0, volume = 1000L)
         )
         val m15MarketData = mockk<MarketDataRepository> {
@@ -904,25 +864,24 @@ class SentinelChandelierCoordinatorTest {
                 ChartCandlesResult("NVDA", ChartTimeframe.M15, m15Candles, MarketDataOrigin.DEMO)
             )
         }
+        val m15Sink = RecordingChandelierSink()
         val m15Coord = SentinelChandelierCoordinator(
             sentinelRepository = m15Repo,
             marketDataRepository = m15MarketData,
             marketSessionResolver = MarketSessionResolver(Clock.fixed(Instant.ofEpochSecond(eval101505), MarketSessionResolver.NY_ZONE)),
             streamerClient = streamer,
             preferences = prefs,
+            sink = m15Sink,
             defaultDispatcher = dispatcher,
             ioDispatcher = dispatcher
         )
-        var m15Exits = 0
         m15Coord.evaluateArmedChandelierRulesOnce(
             activeMode = ExecutionMode.SHADOW,
             scope = this,
-            nowEpochSeconds = eval101505,
-            onDispatchTriggeredExit = { _, _, _, _, _, _ -> m15Exits++; true },
-            onDispatchOvernightAlert = { _, _, _, _ -> true }
+            nowEpochSeconds = eval101505
         )
         val m15Updated = m15Repo.getRuleById(62L)!!
-        assertEquals(0, m15Exits, "15m entry bar t0 must never trigger exit")
+        assertEquals(0, m15Sink.exitDispatches, "15m entry bar t0 must never trigger exit")
         assertEquals(1, m15Updated.chandelierState!!.barsProcessed)
         assertEquals(t1000, m15Updated.chandelierLastProcessedBarEpochSeconds)
         assertEquals(102.0, m15Updated.chandelierState!!.anchorExtreme, 1e-9)
@@ -984,21 +943,21 @@ class SentinelChandelierCoordinatorTest {
                 ChartCandlesResult("NVDA", ChartTimeframe.M15, bar, MarketDataOrigin.DEMO)
             )
         }
+        val sink = RecordingChandelierSink()
         val coord = SentinelChandelierCoordinator(
             sentinelRepository = repo,
             marketDataRepository = marketData,
             marketSessionResolver = MarketSessionResolver(Clock.fixed(Instant.ofEpochSecond(nowRth), MarketSessionResolver.NY_ZONE)),
             streamerClient = streamer,
             preferences = prefs,
+            sink = sink,
             defaultDispatcher = dispatcher,
             ioDispatcher = dispatcher
         )
         coord.evaluateArmedChandelierRulesOnce(
             activeMode = ExecutionMode.SHADOW,
             scope = this,
-            nowEpochSeconds = nowRth,
-            onDispatchTriggeredExit = { _, _, _, _, _, _ -> true },
-            onDispatchOvernightAlert = { _, _, _, _ -> true }
+            nowEpochSeconds = nowRth
         )
         assertEquals(1, repo.getRuleById(71L)!!.chandelierState!!.barsProcessed)
         assertEquals(0, repo.getRuleById(72L)!!.chandelierState!!.barsProcessed, "LIVE rule must be ignored in SHADOW mode")
@@ -1021,15 +980,23 @@ class SentinelChandelierCoordinatorTest {
             isLiveFlow.value = true
             Result.success(ChartCandlesResult("NVDA", ChartTimeframe.M15, breachBar, MarketDataOrigin.DEMO))
         }
-        var dispatchesOnFlip = 0
-        coord.evaluateArmedChandelierRulesOnce(
+        val flipSink = RecordingChandelierSink()
+        val flipCoord = SentinelChandelierCoordinator(
+            sentinelRepository = repo,
+            marketDataRepository = marketData,
+            marketSessionResolver = MarketSessionResolver(Clock.fixed(Instant.ofEpochSecond(nowLater), MarketSessionResolver.NY_ZONE)),
+            streamerClient = streamer,
+            preferences = prefs,
+            sink = flipSink,
+            defaultDispatcher = dispatcher,
+            ioDispatcher = dispatcher
+        )
+        flipCoord.evaluateArmedChandelierRulesOnce(
             activeMode = ExecutionMode.SHADOW,
             scope = this,
-            nowEpochSeconds = nowLater,
-            onDispatchTriggeredExit = { _, _, _, _, _, _ -> dispatchesOnFlip++; true },
-            onDispatchOvernightAlert = { _, _, _, _ -> dispatchesOnFlip++; true }
+            nowEpochSeconds = nowLater
         )
-        assertEquals(0, dispatchesOnFlip)
+        assertEquals(0, flipSink.exitDispatches + flipSink.overnightDispatches)
         assertEquals(1, repo.getRuleById(71L)!!.chandelierState!!.barsProcessed)
         assertEquals(t1000, repo.getRuleById(71L)!!.chandelierLastProcessedBarEpochSeconds)
     }
@@ -1077,24 +1044,23 @@ class SentinelChandelierCoordinatorTest {
             )
         } returns Result.failure(IllegalStateException("Live Schwab unavailable"))
 
+        val sink = RecordingChandelierSink()
         val coord = SentinelChandelierCoordinator(
             sentinelRepository = repo,
             marketDataRepository = marketData,
             marketSessionResolver = MarketSessionResolver(Clock.fixed(Instant.ofEpochSecond(nowRth), MarketSessionResolver.NY_ZONE)),
             streamerClient = streamer,
             preferences = prefs,
+            sink = sink,
             defaultDispatcher = dispatcher,
             ioDispatcher = dispatcher
         )
-        var exitDispatches = 0
         coord.evaluateArmedChandelierRulesOnce(
             activeMode = ExecutionMode.LIVE,
             scope = this,
-            nowEpochSeconds = nowRth,
-            onDispatchTriggeredExit = { _, _, _, _, _, _ -> exitDispatches++; true },
-            onDispatchOvernightAlert = { _, _, _, _ -> true }
+            nowEpochSeconds = nowRth
         )
-        assertEquals(0, exitDispatches)
+        assertEquals(0, sink.exitDispatches)
         assertEquals(0, repo.getRuleById(81L)!!.chandelierState!!.barsProcessed)
         coVerify(exactly = 1) {
             marketData.getChartCandles(
@@ -1125,12 +1091,55 @@ class SentinelChandelierCoordinatorTest {
         coord.evaluateArmedChandelierRulesOnce(
             activeMode = ExecutionMode.LIVE,
             scope = this,
-            nowEpochSeconds = nowRth,
-            onDispatchTriggeredExit = { _, _, _, _, _, _ -> exitDispatches++; true },
-            onDispatchOvernightAlert = { _, _, _, _ -> true }
+            nowEpochSeconds = nowRth
         )
-        assertEquals(1, exitDispatches)
+        assertEquals(1, sink.exitDispatches)
         assertEquals(ChandelierPhase.TRIGGERED, repo.getRuleById(81L)!!.chandelierState!!.phase)
+    }
+
+    private class RecordingChandelierSink(
+        private val acceptDispatches: Boolean = true
+    ) : SentinelChandelierSink {
+        val syncCallbacks = mutableListOf<Long>()
+        val telemetryMap = mutableMapOf<Long, RuleRuntimeTelemetry>()
+        var exitDispatches: Int = 0
+        var overnightDispatches: Int = 0
+        var lastExitReason: String? = null
+        var lastAlertReason: String? = null
+
+        override fun onChandelierTriggerSynced(ruleId: Long) {
+            syncCallbacks += ruleId
+        }
+
+        override fun onChandelierTelemetryUpdated(ruleId: Long, telemetry: RuleRuntimeTelemetry) {
+            telemetryMap[ruleId] = telemetry
+        }
+
+        override fun dispatchChandelierTriggeredExit(
+            scope: CoroutineScope,
+            rule: SentinelRule,
+            quote: LiveEquityQuote,
+            session: MarketSessionWindow,
+            reasonTag: String,
+            onNonTerminalRollback: suspend () -> Unit
+        ): Boolean {
+            if (!acceptDispatches) return false
+            exitDispatches++
+            lastExitReason = reasonTag
+            return true
+        }
+
+        override suspend fun dispatchChandelierOvernightAlert(
+            scope: CoroutineScope,
+            rule: SentinelRule,
+            quote: LiveEquityQuote,
+            reasonTag: String
+        ): Boolean {
+            if (!acceptDispatches) return false
+            overnightDispatches++
+            lastAlertReason = reasonTag
+            return true
+        }
     }
 
     private class FakeSentinelRepository(initialRule: SentinelRule) : SentinelRepository {

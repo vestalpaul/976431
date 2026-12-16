@@ -37,6 +37,34 @@ class BarSeriesData(
     val size: Int
         get() = timestampsMs.size
 
+    /**
+     * Retains at most [maxWarmupBarsBeforeStart] bars prior to [evalStartMs] plus all bars at or
+     * after [evalStartMs], keeping all six OHLCV+timestamp arrays aligned.
+     */
+    fun trimForWarmup(
+        evalStartMs: Long,
+        maxWarmupBarsBeforeStart: Int
+    ): BarSeriesData {
+        if (maxWarmupBarsBeforeStart < 0 || size <= maxWarmupBarsBeforeStart || evalStartMs == Long.MIN_VALUE) {
+            return this
+        }
+        var startIdx = 0
+        while (startIdx < size && timestampsMs[startIdx] < evalStartMs) {
+            startIdx++
+        }
+        val sliceFrom = (startIdx - maxWarmupBarsBeforeStart).coerceAtLeast(0)
+        if (sliceFrom <= 0) return this
+        return BarSeriesData(
+            timestampsMs = timestampsMs.copyOfRange(sliceFrom, size),
+            opens = opens.copyOfRange(sliceFrom, size),
+            highs = highs.copyOfRange(sliceFrom, size),
+            lows = lows.copyOfRange(sliceFrom, size),
+            closes = closes.copyOfRange(sliceFrom, size),
+            volumes = volumes.copyOfRange(sliceFrom, size),
+            aggregationPeriodMs = aggregationPeriodMs
+        )
+    }
+
     companion object {
         fun fromThinkScriptBars(
             bars: List<ThinkScriptBar>,

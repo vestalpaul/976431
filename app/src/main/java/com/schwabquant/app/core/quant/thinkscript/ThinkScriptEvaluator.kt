@@ -110,17 +110,8 @@ class ThinkScriptEvaluator @Inject constructor() {
     fun validate(sourceCode: String): ThinkScriptValidationResult =
         validate(sourceCode, ThinkScriptEvalOptions(allowLookAhead = false))
 
-    fun validate(sourceCode: String, options: ThinkScriptEvalOptions): ThinkScriptValidationResult {
-        val program = ThinkScriptParser.parse(sourceCode, options)
-        return ThinkScriptValidationResult(
-            placement = program.placement,
-            hideOnDaily = program.hideOnDaily,
-            inputs = program.inputs,
-            diagnostics = program.diagnostics,
-            hideOnIntraday = program.hideOnIntraday,
-            declareFlags = program.declareFlags
-        )
-    }
+    fun validate(sourceCode: String, options: ThinkScriptEvalOptions): ThinkScriptValidationResult =
+        CompiledThinkScript(ThinkScriptParser.parse(sourceCode, options), options).toValidationResult()
 
     fun evaluate(
         sourceCode: String,
@@ -152,7 +143,22 @@ class ThinkScriptEvaluator @Inject constructor() {
         options: ThinkScriptEvalOptions = ThinkScriptEvalOptions(allowLookAhead = false),
         isCancelled: () -> Boolean = { false }
     ): ThinkScriptEvalResult {
-        val program = ThinkScriptParser.parse(sourceCode, options)
+        val compiled = CompiledThinkScript(ThinkScriptParser.parse(sourceCode, options), options)
+        return evaluateCompiled(
+            compiled = compiled,
+            context = context,
+            inputOverrides = inputOverrides,
+            isCancelled = isCancelled
+        )
+    }
+
+    fun evaluateCompiled(
+        compiled: CompiledThinkScript,
+        context: MultiTimeframeBarContext,
+        inputOverrides: Map<String, String> = emptyMap(),
+        isCancelled: () -> Boolean = { false }
+    ): ThinkScriptEvalResult {
+        val program = compiled.program
         val diagnostics = program.diagnostics.toMutableList()
 
         if (diagnostics.any { it.severity == ThinkScriptDiagnosticSeverity.ERROR }) {
@@ -177,7 +183,7 @@ class ThinkScriptEvaluator @Inject constructor() {
             program = program,
             mtfContext = context,
             inputOverrides = inputOverrides,
-            options = options,
+            options = compiled.options,
             diagnostics = diagnostics,
             isCancelled = isCancelled
         )
@@ -750,14 +756,22 @@ class ThinkScriptEvaluator @Inject constructor() {
             return evalExprSeries(expr, scope, activeSeries, activeContext)
         }
 
+        private fun isEqualityComparableScalar(v: TsVal): Boolean =
+            v is TsVal.ScalarStr || v is TsVal.ScalarEnum || v is TsVal.ScalarColor || v is TsVal.ScalarStyle
+
         private fun valuesEqual(a: TsVal, b: TsVal): Boolean = when {
             a is TsVal.ScalarStr && b is TsVal.ScalarStr -> a.value.equals(b.value, ignoreCase = true)
             a is TsVal.ScalarEnum && b is TsVal.ScalarEnum ->
                 a.namespace.equals(b.namespace, true) && a.member.equals(b.member, true)
             a is TsVal.ScalarEnum && b is TsVal.ScalarStr ->
-                a.member.equals(b.value, true) || "${a.namespace}.${a.member}".equals(b.value, true)
+                ThinkScriptConstantFolder.enumMatchesString(a.namespace, a.member, b.value)
             a is TsVal.ScalarStr && b is TsVal.ScalarEnum ->
-                b.member.equals(a.value, true) || "${b.namespace}.${b.member}".equals(a.value, true)
+                ThinkScriptConstantFolder.enumMatchesString(b.namespace, b.member, a.value)
+            a is TsVal.ScalarColor && b is TsVal.ScalarColor ->
+                a.argb == b.argb && a.hex.equals(b.hex, ignoreCase = true)
+            a is TsVal.ScalarStyle && b is TsVal.ScalarStyle ->
+                (a.paintingStrategy != null && a.paintingStrategy == b.paintingStrategy) ||
+                    (a.curveStyle != null && a.curveStyle == b.curveStyle)
             a is TsVal.ScalarNum && b is TsVal.ScalarNum ->
                 a.value.isFinite() && b.value.isFinite() && a.value == b.value
             else -> false
@@ -1539,8 +1553,8 @@ class ThinkScriptEvaluator @Inject constructor() {
             }
 
             if ((expr.op == ThinkScriptBinaryOp.EQ || expr.op == ThinkScriptBinaryOp.NEQ) &&
-                (left is TsVal.ScalarStr || left is TsVal.ScalarEnum) &&
-                (right is TsVal.ScalarStr || right is TsVal.ScalarEnum)
+                isEqualityComparableScalar(left) &&
+                isEqualityComparableScalar(right)
             ) {
                 val eq = valuesEqual(left, right)
                 return TsVal.ScalarNum(if ((expr.op == ThinkScriptBinaryOp.EQ) == eq) 1.0 else 0.0)
@@ -1560,20 +1574,8 @@ class ThinkScriptEvaluator @Inject constructor() {
             return TsVal.SeriesNum(out, ctx)
         }
 
-        private fun evalNumericBinaryOp(op: ThinkScriptBinaryOp, a: Double, b: Double): Double = when (op) {
-            ThinkScriptBinaryOp.EQ -> if (!a.isNaN() && !b.isNaN() && a == b) 1.0 else 0.0
-            ThinkScriptBinaryOp.NEQ -> if (!a.isNaN() && !b.isNaN()) (if (a != b) 1.0 else 0.0) else (if (a.isNaN() != b.isNaN()) 1.0 else 0.0)
-            ThinkScriptBinaryOp.LT -> if (!a.isNaN() && !b.isNaN() && a < b) 1.0 else 0.0
-            ThinkScriptBinaryOp.LTE -> if (!a.isNaN() && !b.isNaN() && a <= b) 1.0 else 0.0
-            ThinkScriptBinaryOp.GT -> if (!a.isNaN() && !b.isNaN() && a > b) 1.0 else 0.0
-            ThinkScriptBinaryOp.GTE -> if (!a.isNaN() && !b.isNaN() && a >= b) 1.0 else 0.0
-            ThinkScriptBinaryOp.ADD -> if (a.isFinite() && b.isFinite()) (a + b).takeIfFinite() else Double.NaN
-            ThinkScriptBinaryOp.SUB -> if (a.isFinite() && b.isFinite()) (a - b).takeIfFinite() else Double.NaN
-            ThinkScriptBinaryOp.MUL -> if (a.isFinite() && b.isFinite()) (a * b).takeIfFinite() else Double.NaN
-            ThinkScriptBinaryOp.DIV -> if (a.isFinite() && b.isFinite() && b != 0.0) (a / b).takeIfFinite() else Double.NaN
-            ThinkScriptBinaryOp.MOD -> if (a.isFinite() && b.isFinite() && b != 0.0) (a % b).takeIfFinite() else Double.NaN
-            ThinkScriptBinaryOp.AND, ThinkScriptBinaryOp.OR -> 0.0
-        }
+        private fun evalNumericBinaryOp(op: ThinkScriptBinaryOp, a: Double, b: Double): Double =
+            ThinkScriptConstantFolder.evalNumericBinaryOp(op, a, b)
 
         private fun evalIndexSeries(
             expr: ThinkScriptExpr.IndexExpr,
@@ -2729,8 +2731,8 @@ class ThinkScriptEvaluator @Inject constructor() {
                         return TsVal.ScalarStr((toDisplayString(l) + toDisplayString(r)).take(256))
                     }
                     if ((expr.op == ThinkScriptBinaryOp.EQ || expr.op == ThinkScriptBinaryOp.NEQ) &&
-                        (l is TsVal.ScalarStr || l is TsVal.ScalarEnum) &&
-                        (r is TsVal.ScalarStr || r is TsVal.ScalarEnum)
+                        isEqualityComparableScalar(l) &&
+                        isEqualityComparableScalar(r)
                     ) {
                         val eq = valuesEqual(l, r)
                         return TsVal.ScalarNum(if ((expr.op == ThinkScriptBinaryOp.EQ) == eq) 1.0 else 0.0)
@@ -3903,6 +3905,18 @@ class ThinkScriptEvaluator @Inject constructor() {
             stmt: ThinkScriptStmt.InputStmt
         ): TsVal? {
             val trimmed = raw.trim()
+            if (ThinkScriptConstantFolder.isAggregationPeriodOverride(spec, defaultExpr, trimmed)) {
+                val parsedMs = ThinkScriptConstantFolder.parseAggregationPeriodOverrideMs(trimmed)
+                return if (parsedMs != null) {
+                    TsVal.ScalarNum(parsedMs)
+                } else {
+                    diagnostics += ThinkScriptDiagnostic(
+                        stmt.line, stmt.column, ThinkScriptDiagnosticSeverity.WARNING,
+                        "Invalid aggregation period override '$raw' for input '${spec.name}'; using default"
+                    )
+                    null
+                }
+            }
             return when (spec.type) {
                 ThinkScriptInputType.INTEGER -> {
                     val parsed = trimmed.toLongOrNull()?.toDouble() ?: trimmed.toDoubleOrNull()?.takeIf { it.isFinite() }
@@ -3929,16 +3943,15 @@ class ThinkScriptEvaluator @Inject constructor() {
                     }
                 }
                 ThinkScriptInputType.BOOLEAN -> {
-                    when (trimmed.lowercase(Locale.ROOT)) {
-                        "true", "yes", "1" -> TsVal.ScalarNum(1.0)
-                        "false", "no", "0" -> TsVal.ScalarNum(0.0)
-                        else -> {
-                            diagnostics += ThinkScriptDiagnostic(
-                                stmt.line, stmt.column, ThinkScriptDiagnosticSeverity.WARNING,
-                                "Invalid boolean override '$raw' for input '${spec.name}'; using default"
-                            )
-                            null
-                        }
+                    val parsed = ThinkScriptConstantFolder.parseBooleanLiteralOrOverride(trimmed)
+                    if (parsed != null) {
+                        TsVal.ScalarNum(parsed)
+                    } else {
+                        diagnostics += ThinkScriptDiagnostic(
+                            stmt.line, stmt.column, ThinkScriptDiagnosticSeverity.WARNING,
+                            "Invalid boolean override '$raw' for input '${spec.name}'; using default"
+                        )
+                        null
                     }
                 }
                 ThinkScriptInputType.STRING -> {

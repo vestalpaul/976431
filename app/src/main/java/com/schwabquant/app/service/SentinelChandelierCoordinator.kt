@@ -29,8 +29,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -57,6 +61,7 @@ class SentinelChandelierCoordinator(
     private val marketSessionResolver: MarketSessionResolver,
     private val streamerClient: SchwabStreamerClient,
     private val preferences: AppPreferencesDataStore,
+    private val sink: SentinelChandelierSink,
     private val defaultDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val clock: Clock = Clock.system(MarketSessionResolver.NY_ZONE)
@@ -68,30 +73,96 @@ class SentinelChandelierCoordinator(
         marketDataRepository: MarketDataRepository,
         marketSessionResolver: MarketSessionResolver,
         streamerClient: SchwabStreamerClient,
-        preferences: AppPreferencesDataStore
+        preferences: AppPreferencesDataStore,
+        runtimeCoordinator: SentinelRuntimeCoordinator
     ) : this(
         sentinelRepository = sentinelRepository,
         marketDataRepository = marketDataRepository,
         marketSessionResolver = marketSessionResolver,
         streamerClient = streamerClient,
         preferences = preferences,
+        sink = runtimeCoordinator,
         defaultDispatcher = Dispatchers.Default,
         ioDispatcher = Dispatchers.IO,
         clock = Clock.system(MarketSessionResolver.NY_ZONE)
     )
 
     private val ruleMutexes = ConcurrentHashMap<Long, Mutex>()
+    private val pollingLock = Any()
+    private var pollingJob: Job? = null
+    private var pollingSignature: String? = null
+
+    fun syncPollingLoop(
+        scope: CoroutineScope,
+        activeRules: List<SentinelRule>,
+        executionMode: ExecutionMode,
+        isShuttingDown: () -> Boolean = { false }
+    ) {
+        val armedChandelier = activeRules.filter {
+            it.status == SentinelRuleStatus.ARMED &&
+                it.executionMode == executionMode &&
+                it.trailingMode == SentinelTrailingMode.CHANDELIER &&
+                it.chandelierTimeframe != null
+        }
+        if (armedChandelier.isEmpty() || isShuttingDown()) {
+            stopPolling()
+            return
+        }
+
+        val signature = buildString {
+            append(executionMode.name)
+            append(':')
+            armedChandelier
+                .sortedBy { it.id }
+                .forEach { r ->
+                    append(r.id)
+                    append('@')
+                    append(r.chandelierTimeframe?.dbValue)
+                    append(',')
+                }
+        }
+
+        synchronized(pollingLock) {
+            if (pollingJob?.isActive == true && pollingSignature == signature) {
+                return
+            }
+            pollingJob?.cancel()
+            pollingSignature = signature
+            val timeframes: Set<ChandelierBarTimeframe> = armedChandelier
+                .mapNotNull { it.chandelierTimeframe }
+                .toSet()
+            pollingJob = scope.launch {
+                while (isActive && !isShuttingDown()) {
+                    evaluateArmedChandelierRulesOnce(
+                        activeMode = executionMode,
+                        scope = scope,
+                        isShuttingDown = isShuttingDown
+                    )
+                    if (!isActive || isShuttingDown()) break
+                    val delayMs = computeNextPollDelayMs(
+                        activeTimeframes = timeframes,
+                        nowInstant = clock.instant()
+                    )
+                    delay(delayMs)
+                }
+            }
+        }
+    }
+
+    fun stopPolling() {
+        synchronized(pollingLock) {
+            pollingJob?.cancel()
+            pollingJob = null
+            pollingSignature = null
+        }
+    }
 
     suspend fun evaluateArmedChandelierRulesOnce(
         activeMode: ExecutionMode,
         scope: CoroutineScope,
         nowEpochSeconds: Long = clock.instant().epochSecond,
         forceRefreshCandles: Boolean = true,
-        isShuttingDown: () -> Boolean = { false },
-        onTriggerSynced: (Long) -> Unit = {},
-        onTelemetryUpdate: (Long, RuleRuntimeTelemetry) -> Unit = { _, _ -> },
-        onDispatchTriggeredExit: (CoroutineScope, SentinelRule, LiveEquityQuote, MarketSessionWindow, String, suspend () -> Unit) -> Boolean,
-        onDispatchOvernightAlert: suspend (CoroutineScope, SentinelRule, LiveEquityQuote, String) -> Boolean
+        isShuttingDown: () -> Boolean = { false }
     ) {
         if (isShuttingDown()) return
         val currentMode = if (preferences.isLiveMode.first()) ExecutionMode.LIVE else ExecutionMode.SHADOW
@@ -144,11 +215,7 @@ class SentinelChandelierCoordinator(
                         activeMode = activeMode,
                         scope = scope,
                         nowEpochSeconds = nowEpochSeconds,
-                        isShuttingDown = isShuttingDown,
-                        onTriggerSynced = onTriggerSynced,
-                        onTelemetryUpdate = onTelemetryUpdate,
-                        onDispatchTriggeredExit = onDispatchTriggeredExit,
-                        onDispatchOvernightAlert = onDispatchOvernightAlert
+                        isShuttingDown = isShuttingDown
                     )
                 }
             }
@@ -163,11 +230,7 @@ class SentinelChandelierCoordinator(
         activeMode: ExecutionMode,
         scope: CoroutineScope,
         nowEpochSeconds: Long,
-        isShuttingDown: () -> Boolean,
-        onTriggerSynced: (Long) -> Unit,
-        onTelemetryUpdate: (Long, RuleRuntimeTelemetry) -> Unit,
-        onDispatchTriggeredExit: (CoroutineScope, SentinelRule, LiveEquityQuote, MarketSessionWindow, String, suspend () -> Unit) -> Boolean,
-        onDispatchOvernightAlert: suspend (CoroutineScope, SentinelRule, LiveEquityQuote, String) -> Boolean
+        isShuttingDown: () -> Boolean
     ) {
         if (isShuttingDown()) return
         val modeNow = if (preferences.isLiveMode.first()) ExecutionMode.LIVE else ExecutionMode.SHADOW
@@ -244,7 +307,7 @@ class SentinelChandelierCoordinator(
                     newTriggerPrice = null
                 )
             }
-            emitNonTriggerTelemetry(latestRule.id, timeframe, workingState, currentSyncedStop, onTelemetryUpdate)
+            emitNonTriggerTelemetry(latestRule.id, timeframe, workingState, currentSyncedStop)
             return
         }
 
@@ -294,7 +357,7 @@ class SentinelChandelierCoordinator(
                         } else {
                             "Chandelier ${stepResult.event.triggerReason.name} suppressed: spread ${fmt2(spreadPct!!)}% > max ${fmt2(effectiveMaxSpread)}%."
                         }
-                        onTelemetryUpdate(
+                        sink.onChandelierTelemetryUpdated(
                             latestRule.id,
                             RuleRuntimeTelemetry(
                                 ruleId = latestRule.id,
@@ -357,7 +420,7 @@ class SentinelChandelierCoordinator(
                 }
                 if (!session.allowsAutomatedExecution) {
                     val committed = try {
-                        onDispatchOvernightAlert(scope, updatedRule, triggerQuote, reasonTag)
+                        sink.dispatchChandelierOvernightAlert(scope, updatedRule, triggerQuote, reasonTag)
                     } catch (t: Throwable) {
                         rollbackPreTrigger()
                         throw t
@@ -367,13 +430,13 @@ class SentinelChandelierCoordinator(
                     }
                 } else {
                     val accepted = try {
-                        onDispatchTriggeredExit(
-                            scope,
-                            updatedRule,
-                            triggerQuote,
-                            session,
-                            reasonTag,
-                            rollbackPreTrigger
+                        sink.dispatchChandelierTriggeredExit(
+                            scope = scope,
+                            rule = updatedRule,
+                            quote = triggerQuote,
+                            session = session,
+                            reasonTag = reasonTag,
+                            onNonTerminalRollback = rollbackPreTrigger
                         )
                     } catch (t: Throwable) {
                         rollbackPreTrigger()
@@ -412,7 +475,7 @@ class SentinelChandelierCoordinator(
                 )
                 if (rowsUpdated <= 0) return
                 lastProcessed = bar.epochSeconds
-                onTriggerSynced(latestRule.id)
+                sink.onChandelierTriggerSynced(latestRule.id)
             } else {
                 val rowsUpdated = sentinelRepository.updateChandelierStateAndTrigger(
                     ruleId = latestRule.id,
@@ -426,15 +489,14 @@ class SentinelChandelierCoordinator(
             }
         }
 
-        emitNonTriggerTelemetry(latestRule.id, timeframe, workingState, currentSyncedStop, onTelemetryUpdate)
+        emitNonTriggerTelemetry(latestRule.id, timeframe, workingState, currentSyncedStop)
     }
 
     private fun emitNonTriggerTelemetry(
         ruleId: Long,
         timeframe: ChandelierBarTimeframe,
         state: ChandelierState,
-        syncedStop: Double?,
-        onTelemetryUpdate: (Long, RuleRuntimeTelemetry) -> Unit
+        syncedStop: Double?
     ) {
         val atrText = if (state.atrReady && state.atr != null && state.atr.isFinite()) {
             "ATR $${fmt2(state.atr)}"
@@ -442,7 +504,7 @@ class SentinelChandelierCoordinator(
             "ATR warming (${state.trWarmupCount}/${state.config.atrPeriod})"
         }
         val stopStr = fmt2(syncedStop ?: state.activeStop)
-        onTelemetryUpdate(
+        sink.onChandelierTelemetryUpdated(
             ruleId,
             RuleRuntimeTelemetry(
                 ruleId = ruleId,

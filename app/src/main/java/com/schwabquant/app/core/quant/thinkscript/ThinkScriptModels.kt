@@ -292,6 +292,60 @@ data class ThinkScriptEvalResult(
     val hasErrors: Boolean
         get() = diagnostics.any { it.severity == ThinkScriptDiagnosticSeverity.ERROR }
 
+    /**
+     * Aligns an evaluation result computed on a tailed window (`[offset, targetSize)`) back to
+     * the full primary candle series by padding leading bar arrays and shifting bar indices.
+     */
+    fun padForOffset(offset: Int, targetSize: Int): ThinkScriptEvalResult {
+        if (offset <= 0) return this
+        val paddedPlots = plots.map { plot ->
+            val paddedValues = List<Double?>(targetSize) { idx ->
+                if (idx < offset) null else plot.values.getOrNull(idx - offset)
+            }
+            val paddedRaw = if (plot.rawValues.isNotEmpty()) {
+                DoubleArray(targetSize) { idx ->
+                    if (idx < offset) Double.NaN else plot.rawValues.getOrElse(idx - offset) { Double.NaN }
+                }
+            } else {
+                plot.rawValues
+            }
+            val paddedColors = plot.barColorsArgb?.let { cols ->
+                IntArray(targetSize) { idx ->
+                    if (idx < offset) 0 else cols.getOrElse(idx - offset) { 0 }
+                }
+            }
+            plot.copy(
+                values = paddedValues,
+                rawValues = paddedRaw,
+                barColorsArgb = paddedColors
+            )
+        }
+        val paddedClouds = clouds.map { cloud ->
+            cloud.copy(
+                series1 = List(targetSize) { idx ->
+                    if (idx < offset) null else cloud.series1.getOrNull(idx - offset)
+                },
+                series2 = List(targetSize) { idx ->
+                    if (idx < offset) null else cloud.series2.getOrNull(idx - offset)
+                }
+            )
+        }
+        val paddedBarColors = barPriceColorsArgb?.let { cols ->
+            IntArray(targetSize) { idx ->
+                if (idx < offset) 0 else cols.getOrElse(idx - offset) { 0 }
+            }
+        }
+        return copy(
+            plots = paddedPlots,
+            clouds = paddedClouds,
+            bubbles = bubbles.map { it.copy(barIndex = it.barIndex + offset) },
+            verticalLines = verticalLines.map { it.copy(barIndex = it.barIndex + offset) },
+            orderMarkers = orderMarkers.map { it.copy(barIndex = it.barIndex + offset) },
+            alerts = alerts.map { it.copy(barIndex = it.barIndex + offset) },
+            barPriceColorsArgb = paddedBarColors
+        )
+    }
+
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is ThinkScriptEvalResult) return false

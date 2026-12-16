@@ -36,6 +36,7 @@ import com.schwabquant.app.domain.usecase.OvernightAlertBuilder
 import com.schwabquant.app.service.SentinelChandelierCoordinator
 import com.schwabquant.app.service.SentinelForegroundService
 import com.schwabquant.app.service.SentinelRuntimeCoordinator
+import com.schwabquant.app.service.ShadowReplaySimulator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -102,7 +103,8 @@ class SentinelViewModel @Inject constructor(
     private val alertBuilder: OvernightAlertBuilder,
     private val orderRepository: OrderRepository,
     private val portfolioRepository: PortfolioRepository,
-    private val stagedOrderHolder: StagedOrderHolder
+    private val stagedOrderHolder: StagedOrderHolder,
+    private val shadowReplaySimulator: ShadowReplaySimulator
 ) : ViewModel() {
 
     private val feedbackState = MutableStateFlow<Pair<String, Boolean>?>(null)
@@ -199,25 +201,29 @@ class SentinelViewModel @Inject constructor(
 
     fun disarmAllRules(context: Context) {
         viewModelScope.launch {
-            val activeMode = preferences.executionMode.first()
-            sentinelRepository.disarmAllRules(
-                executionMode = activeMode,
-                note = "Disarmed from Sentinel Command Center"
-            )
-            runtimeCoordinator.clearAllTrackers()
-            sentinelRepository.recordAuditEvent(
-                category = "SENTINEL_DISARM_ALL",
-                severity = "WARNING",
-                symbol = null,
-                executionMode = activeMode.name,
-                message = "Disarmed all active ${activeMode.name} Sentinel rules from Sentinel Command Center."
-            )
-            if (runtimeCoordinator.activeExecutionCount.value > 0) {
+            try {
+                val result = runtimeCoordinator.disarmAllActiveModeRules(
+                    note = "Disarmed from Sentinel Command Center",
+                    auditMessage = { mode ->
+                        "Disarmed all active ${mode.name} Sentinel rules from Sentinel Command Center."
+                    },
+                    fallbackMode = uiState.value.executionMode
+                )
+                if (result.hasInFlightExecutions) {
+                    SentinelForegroundService.requestStopSafely(context)
+                    setFeedback(
+                        "Armed ${result.executionMode.name} rules disarmed; draining in-flight exit before stop.",
+                        isError = false
+                    )
+                } else {
+                    SentinelForegroundService.stopSafely(context)
+                    setFeedback("All armed ${result.executionMode.name} Sentinel rules disarmed.", isError = false)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
                 SentinelForegroundService.requestStopSafely(context)
-                setFeedback("Armed ${activeMode.name} rules disarmed; draining in-flight exit before stop.", isError = false)
-            } else {
-                SentinelForegroundService.stopSafely(context)
-                setFeedback("All armed ${activeMode.name} Sentinel rules disarmed.", isError = false)
+                setFeedback("Disarm error — requested Sentinel stop.", isError = true)
             }
         }
     }
@@ -548,7 +554,7 @@ class SentinelViewModel @Inject constructor(
 
     fun simulateStopHuntWick(rule: SentinelRule) {
         viewModelScope.launch {
-            runtimeCoordinator.simulateStopHuntWick(rule, viewModelScope)
+            shadowReplaySimulator.simulateStopHuntWick(rule, viewModelScope)
                 .onSuccess { setFeedback(it, isError = false) }
                 .onFailure { setFeedback(it.message ?: "Simulation blocked.", isError = true) }
         }
@@ -556,7 +562,7 @@ class SentinelViewModel @Inject constructor(
 
     fun simulateSpreadBlowout(rule: SentinelRule) {
         viewModelScope.launch {
-            runtimeCoordinator.simulateSpreadBlowout(rule, viewModelScope)
+            shadowReplaySimulator.simulateSpreadBlowout(rule, viewModelScope)
                 .onSuccess { setFeedback(it, isError = false) }
                 .onFailure { setFeedback(it.message ?: "Simulation blocked.", isError = true) }
         }
@@ -564,7 +570,7 @@ class SentinelViewModel @Inject constructor(
 
     fun simulateConfirmedPmBreak(rule: SentinelRule) {
         viewModelScope.launch {
-            runtimeCoordinator.simulateConfirmedPmBreak(rule, viewModelScope)
+            shadowReplaySimulator.simulateConfirmedPmBreak(rule, viewModelScope)
                 .onSuccess {
                     portfolioRepository.refreshShadowPortfolio()
                     setFeedback(it, isError = false)
@@ -575,7 +581,7 @@ class SentinelViewModel @Inject constructor(
 
     fun simulateOvernightAlert(rule: SentinelRule) {
         viewModelScope.launch {
-            runtimeCoordinator.simulateOvernightAlert(rule, viewModelScope)
+            shadowReplaySimulator.simulateOvernightAlert(rule, viewModelScope)
                 .onSuccess { setFeedback(it, isError = false) }
                 .onFailure { setFeedback(it.message ?: "Simulation blocked.", isError = true) }
         }
