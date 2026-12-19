@@ -1,6 +1,6 @@
 # Test Oracle — SchwabQuantAndroid
 
-- **Verified Baseline (`V2.2.2` / `Build 31`):** Gate A `PASS` (`50` suites / `311` JUnit 5 tests, `:app:lintDebug` `0` errors) • Gate B `PASS` (`schwab-safety-auditor` Mode A + Mode B) • Gate C `PASS` (`R8 Gate PASSED: No missing_rules.txt generated.`).
+- **Current Verified Baseline:** See `.agents/brain/activeContext.md` for the single source of truth on current version, build number, and Gate A–D test/audit counts.
 
 ## Ordered Verification Gates (Audit-Before-APK)
 Execute in strict order via `.\scripts\gradlew-fast.ps1` (mirrors to `C:\BuildCache` off Google Drive):
@@ -29,10 +29,7 @@ Execute in strict order via `.\scripts\gradlew-fast.ps1` (mirrors to `C:\BuildCa
 ## Load-Bearing Redlines (`GEMINI.md` & Repo Contracts)
 - **Shadow Mode & Auth Gates:** Shadow Mode (paper trading) MUST remain the default; never bypass Soft-Gate Risk Warning Dialogs or `BiometricPrompt` confirmations.
 - **Credential Vault:** Store all Schwab tokens/keys exclusively in Android Keystore (`Tink`); `android:allowBackup="false"`.
-- **Room Schemas:** Schemas `1.json`–`6.json` are frozen (`MIGRATION_5_6` verified by `Migration5To6Test`); any future `v7+` change must be strictly additive with an explicit migration test.
+- **Room Schemas:** Schemas `1.json`–`7.json` are frozen; any future `v8+` change must be strictly additive with an explicit migration test.
 - **Versioning (`version.properties`):** Run `bumpVersion` ONCE in a separate invocation only after Gate B `PASS`—never inside compile-fix loops.
 - **Single Build Runner & Sequential Critical Path:** Only the primary orchestrator runs `gradlew-fast.ps1`, `gradlew.bat`, `bumpVersion`, or `adb`; never parallelize edits to `version.properties`, `SchwabQuantDatabase.kt`, `DatabaseModule.kt`, `OrderRepositoryImpl.kt`, `MainScaffold.kt`, or `proguard-rules.pro`.
 - **Service & WorkManager:** Keep `SentinelForegroundService` (`specialUse`) and Hilt `WorkManager` custom initializer removal intact.
-
-## Verified Baseline Stamp
-- **`V2.2.2` (`Build 31`):** Gate A `PASS` (`50` suites / `311` JUnit 5 tests, `:app:lintDebug` `0` errors), Gate B `PASS` (`schwab-safety-auditor` Mode A + Mode B), Gate C `PASS` (R8 `No missing_rules.txt`).

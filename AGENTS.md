@@ -35,6 +35,7 @@ Use `inherit` workspace mode with strict disjoint file partitioning across 2–4
   - Matching tests: `app/src/test/java/com/schwabquant/app/core/quant/**`, `app/src/test/java/com/schwabquant/app/core/handoff/**`, `app/src/test/java/com/schwabquant/app/domain/usecase/**`
 - **Presentation — Feature-Partitioned Tracks (1 track per feature package):**
   - `app/src/main/java/com/schwabquant/app/presentation/dashboard/**` (+ `app/src/test/java/com/schwabquant/app/presentation/dashboard/**`)
+  - `app/src/main/java/com/schwabquant/app/presentation/components/**` (+ `app/src/test/java/com/schwabquant/app/presentation/components/**`)
   - `app/src/main/java/com/schwabquant/app/presentation/market/**` (+ `app/src/test/java/com/schwabquant/app/presentation/market/**`)
   - `app/src/main/java/com/schwabquant/app/presentation/scanner/**` (+ `app/src/test/java/com/schwabquant/app/presentation/scanner/**`)
   - `app/src/main/java/com/schwabquant/app/presentation/regime/**`
@@ -44,6 +45,8 @@ Use `inherit` workspace mode with strict disjoint file partitioning across 2–4
   - `app/src/main/java/com/schwabquant/app/data/repository/DemoChartCandleProvider.kt`
   - `app/src/main/java/com/schwabquant/app/data/repository/DemoOptionChainProvider.kt`
   - `app/src/main/java/com/schwabquant/app/data/repository/MarketDataRepositoryImpl.kt`
+  - `app/src/main/java/com/schwabquant/app/data/repository/ThinkScriptExecutionCoordinator.kt`
+  - `app/src/main/java/com/schwabquant/app/data/repository/PortfolioRepositoryImpl.kt`
 - **Protected Critical-Path Files (Sequential Orchestrator ONLY — NO parallel `/swarm` worker may edit without explicit `@verifier` + `schwab-safety-auditor` sign-off):**
   - `version.properties`, `app/build.gradle.kts`, `app/proguard-rules.pro`
   - `app/schemas/com.schwabquant.app.data.local.db.SchwabQuantDatabase/1.json` through `7.json` (frozen)

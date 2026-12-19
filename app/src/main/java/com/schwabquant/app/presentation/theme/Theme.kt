@@ -33,6 +33,7 @@ fun SchwabQuantTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = SchwabQuantTypography,
+            shapes = SchwabQuantShapes,
             content = content
         )
     }

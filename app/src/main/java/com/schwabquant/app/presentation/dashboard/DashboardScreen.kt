@@ -90,6 +90,12 @@ import com.schwabquant.app.domain.usecase.PortfolioAdviceCard
 import com.schwabquant.app.domain.usecase.WashSaleFlag
 import com.schwabquant.app.presentation.components.DeepAnalysisButton
 import com.schwabquant.app.presentation.components.OptimalShortCallModalSheet
+import com.schwabquant.app.presentation.components.QuantConcept
+import com.schwabquant.app.presentation.components.TelemetryPill
+import com.schwabquant.app.presentation.components.TerminalCard
+import com.schwabquant.app.presentation.components.TerminalExpandableHeader
+import com.schwabquant.app.presentation.components.TerminalMetricTile
+import com.schwabquant.app.presentation.components.TerminalSectionHeader
 import com.schwabquant.app.presentation.components.WorkingOrdersAndAuditCard
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
 import java.math.BigDecimal
@@ -105,9 +111,10 @@ fun DashboardScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var washRadarExpanded by rememberSaveable { mutableStateOf(true) }
-    var exDivRadarExpanded by rememberSaveable { mutableStateOf(true) }
-    var pmccHealthExpanded by rememberSaveable { mutableStateOf(true) }
+    var stressMatrixExpanded by rememberSaveable { mutableStateOf(false) }
+    var washRadarExpanded by rememberSaveable { mutableStateOf(false) }
+    var exDivRadarExpanded by rememberSaveable { mutableStateOf(false) }
+    var pmccHealthExpanded by rememberSaveable { mutableStateOf(false) }
     var ordersExpanded by rememberSaveable { mutableStateOf(false) }
     var showLogTradeDialog by rememberSaveable { mutableStateOf(false) }
     var showRollLedgerSheet by rememberSaveable { mutableStateOf(false) }
@@ -207,6 +214,8 @@ fun DashboardScreen(
                                 stressSummary = state.stressSummary,
                                 ivMode = state.stressIvMode,
                                 includeVolSkewShock = state.includeVolSkewShock,
+                                expanded = stressMatrixExpanded,
+                                onToggleExpand = { stressMatrixExpanded = !stressMatrixExpanded },
                                 onSelectIvMode = viewModel::selectStressIvMode,
                                 onToggleVolSkew = viewModel::toggleVolSkewShock
                             )
@@ -254,21 +263,17 @@ fun DashboardScreen(
 
                     // 5. Grouped Positions Accordion
                     item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Positions by Underlying (${snapshot.groups.size})",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                            Text(
-                                text = "Sorted by Weight",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        TerminalSectionHeader(
+                            eyebrow = "05 · HOLDINGS",
+                            title = "Positions by Underlying (${snapshot.groups.size})",
+                            trailing = {
+                                Text(
+                                    text = "Sorted by Weight",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        )
                     }
 
                     if (snapshot.groups.isEmpty()) {
@@ -469,21 +474,16 @@ private fun AdvisorFeedSection(
 ) {
     val colors = SchwabQuantTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Portfolio Advisor (${cards.size})",
-                style = MaterialTheme.typography.titleMedium
-            )
-            Text(
-                text = "Rules Engine",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
+        TerminalSectionHeader(
+            eyebrow = "05 · ACTIONABLE SIGNALS",
+            title = "Portfolio Advisor (${cards.size})",
+            trailing = {
+                TelemetryPill(
+                    text = "Rules Engine",
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        )
 
         cards.forEach { card ->
             val badgeColor = when (card.severity) {
@@ -491,49 +491,45 @@ private fun AdvisorFeedSection(
                 AdviceSeverity.WARNING -> colors.warning
                 AdviceSeverity.OPPORTUNITY -> colors.profit
             }
-            Card(
-                colors = CardDefaults.cardColors(containerColor = colors.surfaceElevated),
-                border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.55f)),
-                modifier = Modifier.fillMaxWidth()
+            TerminalCard(
+                containerColor = colors.surfaceElevated,
+                borderColor = badgeColor.copy(alpha = 0.45f),
+                accentRailColor = badgeColor,
+                contentPadding = 12.dp
             ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = card.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.weight(1f)
-                        )
-                        StatusChip(text = card.severity.name, color = badgeColor)
-                    }
                     Text(
-                        text = card.rationale,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = card.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        modifier = Modifier.weight(1f)
                     )
-                    val actionLabel = card.recommendedActionLabel
-                    val draft = card.orderDraft
-                    if (!actionLabel.isNullOrBlank() && draft != null) {
-                        Button(
-                            onClick = { onStageAdviceOrder(draft) },
-                            enabled = stagingBlockedReason == null,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(actionLabel)
-                        }
-                        if (stagingBlockedReason != null) {
-                            Text(
-                                text = stagingBlockedReason,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                    StatusChip(text = card.severity.name, color = badgeColor)
+                }
+                Text(
+                    text = card.rationale,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val actionLabel = card.recommendedActionLabel
+                val draft = card.orderDraft
+                if (!actionLabel.isNullOrBlank() && draft != null) {
+                    Button(
+                        onClick = { onStageAdviceOrder(draft) },
+                        enabled = stagingBlockedReason == null,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(actionLabel)
+                    }
+                    if (stagingBlockedReason != null) {
+                        Text(
+                            text = stagingBlockedReason,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -551,73 +547,72 @@ private fun AccountTelemetryCard(
         summary.cashBufferPercent < 12.0 -> SchwabQuantTheme.colors.warning
         else -> SchwabQuantTheme.colors.profit
     }
+    val dayColor = pnlColor(summary.dayPnl.toDouble())
 
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "${source.label} • ${summary.maskedAccountNumber}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+    TerminalCard(
+        accentRailColor = dayColor,
+        contentPadding = 16.dp
+    ) {
+        TerminalSectionHeader(
+            eyebrow = "01 · ACCOUNT DESK",
+            title = "${source.label} · ${summary.maskedAccountNumber}",
+            helpConcept = QuantConcept.ACCOUNT_CASH_BPR,
+            trailing = {
+                TelemetryPill(
+                    text = "CASH ${fmt1(summary.cashBufferPercent)}%",
+                    color = cashBufferColor,
+                    showDot = true
                 )
-                Surface(
-                    color = cashBufferColor.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(999.dp)
-                ) {
-                    Text(
-                        text = "CASH ${fmt1(summary.cashBufferPercent)}%",
-                        style = SchwabQuantTheme.numericTypography.badgeMono,
-                        color = cashBufferColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
             }
+        )
 
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "Net Liquidation Value",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Text(
                 text = "$${fmtMoney(summary.netLiquidationValue)}",
                 style = SchwabQuantTheme.numericTypography.priceLarge
             )
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                MetricPair(
-                    label = "Settled Cash",
-                    value = "$${fmtMoney(summary.settledCash)}"
-                )
-                MetricPair(
-                    label = "Reg-T Margin BP",
-                    value = "$${fmtMoney(summary.buyingPower)}"
-                )
-            }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            TerminalMetricTile(
+                label = "Available Cash",
+                value = "$${fmtMoney(summary.settledCash)}",
+                modifier = Modifier.weight(1f)
+            )
+            TerminalMetricTile(
+                label = "Margin Buying Power",
+                value = "$${fmtMoney(summary.buyingPower)}",
+                modifier = Modifier.weight(1f)
+            )
+        }
 
-            HorizontalDivider(color = SchwabQuantTheme.colors.borderSubtle)
+        HorizontalDivider(color = SchwabQuantTheme.colors.borderSubtle)
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                val openColor = pnlColor(summary.openPnl.toDouble())
-                val dayColor = pnlColor(summary.dayPnl.toDouble())
-                MetricPair(
-                    label = "Open P&L",
-                    value = "${signedMoney(summary.openPnl)} (${signedPct(summary.openPnlPercent)})",
-                    valueColor = openColor
-                )
-                MetricPair(
-                    label = "Day P&L",
-                    value = "${signedMoney(summary.dayPnl)} (${signedPct(summary.dayPnlPercent)})",
-                    valueColor = dayColor
-                )
-            }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            val openColor = pnlColor(summary.openPnl.toDouble())
+            TerminalMetricTile(
+                label = "Open P&L",
+                value = "${signedMoney(summary.openPnl)} (${signedPct(summary.openPnlPercent)})",
+                valueColor = openColor,
+                modifier = Modifier.weight(1f)
+            )
+            TerminalMetricTile(
+                label = "Day P&L",
+                value = "${signedMoney(summary.dayPnl)} (${signedPct(summary.dayPnlPercent)})",
+                valueColor = dayColor,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }
@@ -629,57 +624,63 @@ private fun AggregatedGreeksRibbon(
     spySpot: Double,
     hasBetaFallback: Boolean
 ) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = SchwabQuantTheme.colors.surfaceElevated),
-        modifier = Modifier.fillMaxWidth()
+    val colors = SchwabQuantTheme.colors
+    TerminalCard(
+        containerColor = colors.surfaceElevated,
+        contentPadding = 14.dp
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+        TerminalSectionHeader(
+            eyebrow = "02 · GREEKS EXPOSURE",
+            title = "Portfolio Greeks",
+            helpConcept = QuantConcept.PORTFOLIO_GREEKS,
+            trailing = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "Portfolio Greeks",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                     if (hasBetaFallback) {
-                        StatusChip(
-                            text = "BETA FALLBACK",
-                            color = SchwabQuantTheme.colors.warning
+                        TelemetryPill(
+                            text = "BETA EST.",
+                            color = colors.warning
                         )
                     }
+                    TelemetryPill(
+                        text = "SPY $${fmt2(spySpot)}",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
-                Text(
-                    text = "SPY Ref $${fmt2(spySpot)}",
-                    style = SchwabQuantTheme.numericTypography.badgeMono,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    softWrap = false
-                )
             }
+        )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                GreekTile("SPY β-Δ", fmt2(greeks.spyBetaWeightedDelta))
-                GreekTile(
-                    "Theta /d",
-                    "${if (greeks.netDailyTheta >= 0) "+" else ""}$${fmt2(greeks.netDailyTheta)}",
-                    color = pnlColor(greeks.netDailyTheta)
-                )
-                GreekTile("Gamma", fmt4(greeks.netGamma))
-                GreekTile("Vega /1%", "$${fmt2(greeks.netVegaPer1Pct)}")
-            }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TerminalMetricTile(
+                label = "SPY β-Δ",
+                value = fmt2(greeks.spyBetaWeightedDelta),
+                hint = "SPY-Eq Shares",
+                modifier = Modifier.weight(1f)
+            )
+            TerminalMetricTile(
+                label = "Theta /d",
+                value = "${if (greeks.netDailyTheta >= 0) "+" else ""}$${fmt2(greeks.netDailyTheta)}",
+                valueColor = pnlColor(greeks.netDailyTheta),
+                hint = "Daily Decay",
+                modifier = Modifier.weight(1f)
+            )
+            TerminalMetricTile(
+                label = "Gamma",
+                value = fmt4(greeks.netGamma),
+                hint = "Δ Speed",
+                modifier = Modifier.weight(1f)
+            )
+            TerminalMetricTile(
+                label = "Vega /1%",
+                value = "$${fmt2(greeks.netVegaPer1Pct)}",
+                hint = "+1% IV Move",
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }
@@ -691,36 +692,97 @@ private fun StressMatrixCard(
     stressSummary: StressMatrixSummary?,
     ivMode: StressIvMode,
     includeVolSkewShock: Boolean,
+    expanded: Boolean,
+    onToggleExpand: () -> Unit,
     onSelectIvMode: (StressIvMode) -> Unit,
     onToggleVolSkew: (Boolean) -> Unit
 ) {
+    val colors = SchwabQuantTheme.colors
     val maxAbsPnl = scenarios.maxOfOrNull { abs(it.portfolioDollarPnl) }?.coerceAtLeast(1.0) ?: 1.0
+    val worstShock = scenarios.minByOrNull { it.spyShockPercent }
+    val bestShock = scenarios.maxByOrNull { it.spyShockPercent }
+    val summaryLine = buildString {
+        if (worstShock != null) {
+            val s = if (worstShock.portfolioDollarPnl >= 0) "+" else "-"
+            append("${fmt0(worstShock.spyShockPercent)}%: $s$${fmt0(abs(worstShock.portfolioDollarPnl))}")
+        }
+        if (bestShock != null) {
+            if (isNotEmpty()) append("  ·  ")
+            val s = if (bestShock.portfolioDollarPnl >= 0) "+" else "-"
+            append("+${fmt0(bestShock.spyShockPercent)}%: $s$${fmt0(abs(bestShock.portfolioDollarPnl))}")
+        }
+        if (isEmpty()) append("Tap to inspect BSM scenarios")
+    }
+    val railColor = when {
+        stressSummary?.isNegativeSkew == true -> colors.loss
+        stressSummary?.isUpsideCapped == true -> colors.warning
+        else -> MaterialTheme.colorScheme.primary
+    }
 
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+    TerminalCard(
+        accentRailColor = railColor,
+        contentPadding = 14.dp
+    ) {
+        TerminalExpandableHeader(
+            eyebrow = "03 · SCENARIO RISK",
+            title = "SPY Stress Matrix",
+            summary = summaryLine,
+            expanded = expanded,
+            helpConcept = QuantConcept.STRESS_MATRIX,
+            statusPillText = if (includeVolSkewShock) "VOL SKEW" else "CONST IV",
+            statusPillColor = if (includeVolSkewShock) colors.warning else MaterialTheme.colorScheme.primary,
+            modifier = Modifier.clickable(onClick = onToggleExpand)
+        )
+
+        if (stressSummary != null &&
+            (stressSummary.payoffSkew15 != null ||
+                stressSummary.upsideCapture5 != null ||
+                stressSummary.isNegativeSkew ||
+                stressSummary.isUpsideCapped)
         ) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                stressSummary.payoffSkew15?.let { skew ->
+                    StatusChip(
+                        text = "Skew ±15%: ${fmt2(skew)}x",
+                        color = if (stressSummary.isNegativeSkew) colors.loss else MaterialTheme.colorScheme.primary
+                    )
+                }
+                stressSummary.upsideCapture5?.let { cap ->
+                    StatusChip(
+                        text = "Up +5%: ${fmt0(cap * 100.0)}%",
+                        color = if (stressSummary.isUpsideCapped) colors.warning else colors.profit
+                    )
+                }
+                if (stressSummary.isNegativeSkew) {
+                    StatusChip(text = "NEGATIVE SKEW", color = colors.loss)
+                }
+                if (stressSummary.isUpsideCapped) {
+                    StatusChip(text = "UPSIDE CAPPED", color = colors.warning)
+                }
+            }
+        }
+
+        if (expanded) {
+            HorizontalDivider(color = colors.borderSubtle)
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "SPY Stress Matrix",
-                        style = MaterialTheme.typography.titleMedium
-                    )
-                    Text(
-                        text = if (includeVolSkewShock) {
-                            "Calibrated BSM • ${ivMode.label}"
-                        } else {
-                            "Calibrated BSM • Constant IV"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+                Text(
+                    text = if (includeVolSkewShock) {
+                        "Calibrated BSM • ${ivMode.label}"
+                    } else {
+                        "Calibrated BSM • Constant IV"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = "Vol Skew",
@@ -751,51 +813,6 @@ private fun StressMatrixCard(
                 }
             }
 
-            if (stressSummary != null &&
-                (stressSummary.payoffSkew15 != null ||
-                    stressSummary.upsideCapture5 != null ||
-                    stressSummary.isNegativeSkew ||
-                    stressSummary.isUpsideCapped)
-            ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    stressSummary.payoffSkew15?.let { skew ->
-                        StatusChip(
-                            text = "Skew ±15%: ${fmt2(skew)}x",
-                            color = if (stressSummary.isNegativeSkew) {
-                                SchwabQuantTheme.colors.loss
-                            } else {
-                                MaterialTheme.colorScheme.primary
-                            }
-                        )
-                    }
-                    stressSummary.upsideCapture5?.let { cap ->
-                        StatusChip(
-                            text = "Up +5%: ${fmt0(cap * 100.0)}%",
-                            color = if (stressSummary.isUpsideCapped) {
-                                SchwabQuantTheme.colors.warning
-                            } else {
-                                SchwabQuantTheme.colors.profit
-                            }
-                        )
-                    }
-                    if (stressSummary.isNegativeSkew) {
-                        StatusChip(
-                            text = "NEGATIVE SKEW",
-                            color = SchwabQuantTheme.colors.loss
-                        )
-                    }
-                    if (stressSummary.isUpsideCapped) {
-                        StatusChip(
-                            text = "UPSIDE CAPPED",
-                            color = SchwabQuantTheme.colors.warning
-                        )
-                    }
-                }
-            }
-
             scenarios.forEach { scenario ->
                 val ratio = (abs(scenario.portfolioDollarPnl) / maxAbsPnl).toFloat().coerceIn(0.04f, 1f)
                 val barColor = pnlColor(scenario.portfolioDollarPnl)
@@ -817,7 +834,7 @@ private fun StressMatrixCard(
                             .weight(1f)
                             .height(10.dp)
                             .clip(RoundedCornerShape(5.dp))
-                            .background(SchwabQuantTheme.colors.surfaceElevated)
+                            .background(colors.surfaceElevated)
                     ) {
                         Box(
                             modifier = Modifier
@@ -864,125 +881,107 @@ private fun PmccStructureHealthCard(
         else -> "${activeFindings.size} ISSUE(S)"
     }
     val hasLedgerAdjusted = report.pairs.any { it.basisMode == PmccBasisMode.LEDGER_ADJUSTED }
+    val basisTag = if (hasLedgerAdjusted) "Ledger Adjusted" else "Open Leg Cost"
+    val summaryLine = "${report.pairs.size} pair(s) · ${report.unhedgedLeaps.size} unhedged LEAPS · $basisTag"
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = SchwabQuantTheme.colors.surfaceElevated),
-        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f)),
-        modifier = Modifier.fillMaxWidth()
+    TerminalCard(
+        containerColor = SchwabQuantTheme.colors.surfaceElevated,
+        borderColor = statusColor.copy(alpha = 0.45f),
+        accentRailColor = statusColor,
+        contentPadding = 14.dp
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleExpand),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "PMCC Structure Health (${report.pairs.size} Pairs)",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f)
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    StatusChip(
-                        text = if (hasLedgerAdjusted) "LEDGER_ADJUSTED" else "OPEN_LEG_COST",
-                        color = if (hasLedgerAdjusted) SchwabQuantTheme.colors.profit else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    StatusChip(text = statusText, color = statusColor)
-                    Icon(
-                        imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                        contentDescription = null
-                    )
-                }
-            }
+        TerminalExpandableHeader(
+            eyebrow = "04 · PMCC STRUCTURE",
+            title = "PMCC Health (${report.pairs.size} Pairs)",
+            summary = summaryLine,
+            expanded = expanded,
+            statusPillText = statusText,
+            statusPillColor = statusColor,
+            helpConcept = QuantConcept.PMCC_HEALTH,
+            modifier = Modifier.clickable(onClick = onToggleExpand)
+        )
 
-            if (expanded) {
-                if (ledgerSummary?.lastStatus == "EMPTY_ANOMALY") {
-                    StatusChip(
-                        text = "TX_SYNC_EMPTY_ANOMALY: 0 txns returned; open leg cost kept",
-                        color = SchwabQuantTheme.colors.warning
-                    )
-                }
-                if (ledgerSummary != null && ledgerSummary.seededPreHistorySymbols.isNotEmpty()) {
-                    StatusChip(
-                        text = "PRE-HISTORY SEED: ${ledgerSummary.seededPreHistorySymbols.sorted().joinToString(", ")}",
-                        color = SchwabQuantTheme.colors.warning
-                    )
-                }
-                report.pairs.forEach { pair ->
-                    PmccPairSummaryRow(
-                        pair = pair,
-                        onRollPair = { onOpenShortCallFinder(pair.longLeg, pair.shortLeg) }
-                    )
-                }
-                report.unhedgedLeaps.forEach { leaps ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Unhedged LEAPS: ${leaps.underlying} +C${fmt0(leaps.strike)} (${leaps.dte}D)",
-                            style = SchwabQuantTheme.numericTypography.tableCell,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(
-                            onClick = { onOpenShortCallFinder(leaps, null) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text("Find Short", maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-                activeFindings.forEach { finding ->
-                    val fColor = when (finding.severity) {
-                        PmccSeverity.CRITICAL -> SchwabQuantTheme.colors.loss
-                        PmccSeverity.ERROR, PmccSeverity.WARNING -> SchwabQuantTheme.colors.warning
-                        PmccSeverity.INFO -> MaterialTheme.colorScheme.primary
-                    }
-                    val supTag = finding.supersededBy?.let { " [superseded by $it]" } ?: ""
-                    Text(
-                        text = "• [${finding.code}]$supTag ${finding.message}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = fColor
-                    )
-                }
+        if (expanded) {
+            HorizontalDivider(color = SchwabQuantTheme.colors.borderSubtle)
+            if (ledgerSummary?.lastStatus == "EMPTY_ANOMALY") {
+                StatusChip(
+                    text = "TX_SYNC_EMPTY_ANOMALY: 0 txns returned; open leg cost kept",
+                    color = SchwabQuantTheme.colors.warning
+                )
+            }
+            if (ledgerSummary != null && ledgerSummary.seededPreHistorySymbols.isNotEmpty()) {
+                StatusChip(
+                    text = "PRE-HISTORY SEED: ${ledgerSummary.seededPreHistorySymbols.sorted().joinToString(", ")}",
+                    color = SchwabQuantTheme.colors.warning
+                )
+            }
+            report.pairs.forEach { pair ->
+                PmccPairSummaryRow(
+                    pair = pair,
+                    onRollPair = { onOpenShortCallFinder(pair.longLeg, pair.shortLeg) }
+                )
+            }
+            report.unhedgedLeaps.forEach { leaps ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    OutlinedButton(
-                        onClick = onSyncRolls,
-                        enabled = isLiveMode && !isSyncingRolls,
+                    Text(
+                        text = "Unhedged LEAPS: ${leaps.underlying} +C${fmt0(leaps.strike)} (${leaps.dte}D)",
+                        style = SchwabQuantTheme.numericTypography.tableCell,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = { onOpenShortCallFinder(leaps, null) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Sync,
-                            contentDescription = "Sync Rolls",
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (isSyncingRolls) "Syncing..." else "Sync Rolls",
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                        Text("Find Short", maxLines = 1, softWrap = false)
                     }
-                    OutlinedButton(
-                        onClick = onOpenRollLedger,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("Roll Ledger", maxLines = 1, softWrap = false)
-                    }
+                }
+            }
+            activeFindings.forEach { finding ->
+                val fColor = when (finding.severity) {
+                    PmccSeverity.CRITICAL -> SchwabQuantTheme.colors.loss
+                    PmccSeverity.ERROR, PmccSeverity.WARNING -> SchwabQuantTheme.colors.warning
+                    PmccSeverity.INFO -> MaterialTheme.colorScheme.primary
+                }
+                val supTag = finding.supersededBy?.let { " [superseded by $it]" } ?: ""
+                Text(
+                    text = "• [${finding.code}]$supTag ${finding.message}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = fColor
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onSyncRolls,
+                    enabled = isLiveMode && !isSyncingRolls,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Sync,
+                        contentDescription = "Sync Rolls",
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (isSyncingRolls) "Syncing..." else "Sync Rolls",
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                OutlinedButton(
+                    onClick = onOpenRollLedger,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Roll Ledger", maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -1077,104 +1076,95 @@ private fun GroupedPositionCard(
     onOpenChartChain: () -> Unit
 ) {
     val openColor = pnlColor(group.combinedOpenPnl.toDouble())
-    Card(
-        border = BorderStroke(1.dp, SchwabQuantTheme.colors.borderSubtle),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onToggleExpand)
+    TerminalCard(
+        accentRailColor = openColor,
+        contentPadding = 14.dp,
+        onClick = onToggleExpand
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
-                            modifier = Modifier.clickable(onClick = onOpenChartChain)
-                        ) {
-                            Text(
-                                text = group.underlyingSymbol,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier.clickable(onClick = onOpenChartChain)
+                    ) {
                         Text(
-                            text = "$${fmt2(group.underlyingSpot)} • ${fmt1(group.weightPercent)}% WT",
-                            style = SchwabQuantTheme.numericTypography.tableCell,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = group.underlyingSymbol,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
                         )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "β=${fmt2(group.betaToSpy)} [${group.betaSource.badge}] • Δ ${fmt2(group.groupNetDelta)} • Θ $${fmt2(group.groupNetTheta)}/d • MV $${fmtMoney(group.totalMarketValue)}",
+                        text = "$${fmt2(group.underlyingSpot)} · ${fmt1(group.weightPercent)}% weight",
                         style = SchwabQuantTheme.numericTypography.tableCell,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                Text(
+                    text = "Beta ${fmt2(group.betaToSpy)} [${group.betaSource.badge}] · Δ ${fmt2(group.groupNetDelta)} · Θ $${fmt2(group.groupNetTheta)}/d · Val $${fmtMoney(group.totalMarketValue)}",
+                    style = SchwabQuantTheme.numericTypography.tableCell,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = signedMoney(group.combinedOpenPnl),
-                        style = SchwabQuantTheme.numericTypography.metricValue,
-                        color = openColor
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = signedMoney(group.combinedOpenPnl),
+                    style = SchwabQuantTheme.numericTypography.metricValue,
+                    color = openColor
+                )
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = if (expanded) "Collapse" else "Expand"
+                )
+            }
+        }
+
+        if (group.anomalies.isNotEmpty() || groupExDivAlerts.isNotEmpty()) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                group.anomalies.forEach { anomaly ->
+                    StatusChip(
+                        text = anomaly.message,
+                        color = SchwabQuantTheme.colors.warning
                     )
-                    Icon(
-                        imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                        contentDescription = if (expanded) "Collapse" else "Expand"
+                }
+                if (groupExDivAlerts.isNotEmpty()) {
+                    val worst = groupExDivAlerts.first()
+                    val chipColor = if (worst.riskLevel == ExDivRiskLevel.CRITICAL) {
+                        SchwabQuantTheme.colors.loss
+                    } else {
+                        SchwabQuantTheme.colors.warning
+                    }
+                    StatusChip(
+                        text = "EX-DIV ${worst.daysUntilExDiv}D",
+                        color = chipColor
                     )
                 }
             }
+        }
 
-            if (group.anomalies.isNotEmpty() || groupExDivAlerts.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    group.anomalies.forEach { anomaly ->
-                        StatusChip(
-                            text = anomaly.message,
-                            color = if (anomaly.type == PortfolioAnomalyType.BETA_FALLBACK) {
-                                SchwabQuantTheme.colors.warning
-                            } else {
-                                SchwabQuantTheme.colors.warning
-                            }
-                        )
-                    }
-                    if (groupExDivAlerts.isNotEmpty()) {
-                        val worst = groupExDivAlerts.first()
-                        val chipColor = if (worst.riskLevel == ExDivRiskLevel.CRITICAL) {
-                            SchwabQuantTheme.colors.loss
-                        } else {
-                            SchwabQuantTheme.colors.warning
-                        }
-                        StatusChip(
-                            text = "EX-DIV ${worst.daysUntilExDiv}D",
-                            color = chipColor
-                        )
-                    }
-                }
+        if (expanded) {
+            HorizontalDivider(color = SchwabQuantTheme.colors.borderSubtle)
+            group.legs.forEach { leg ->
+                PositionLegRow(leg)
             }
-
-            if (expanded) {
-                HorizontalDivider(color = SchwabQuantTheme.colors.borderSubtle)
-                group.legs.forEach { leg ->
-                    PositionLegRow(leg)
-                }
-                OutlinedButton(
-                    onClick = onOpenChartChain,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Chart & Chain (${group.underlyingSymbol})")
-                }
+            OutlinedButton(
+                onClick = onOpenChartChain,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Chart & Chain (${group.underlyingSymbol})")
             }
         }
     }
@@ -1223,105 +1213,104 @@ private fun WashSaleRadarCard(
     onOpenLogTrade: () -> Unit,
     onSyncSchwab: () -> Unit
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+    val colors = SchwabQuantTheme.colors
+    val hasFlags = flags.isNotEmpty()
+    val railColor = if (hasFlags) colors.warning else colors.profit
+
+    TerminalCard(
+        accentRailColor = railColor,
+        contentPadding = 14.dp
+    ) {
+        TerminalExpandableHeader(
+            eyebrow = "06 · TAX RADAR",
+            title = "61-Day Wash-Sale Radar",
+            summary = if (hasFlags) {
+                "${flags.size} potential wash-sale flag(s) — tap to inspect safe re-buy dates"
+            } else {
+                "All clear — 0 active wash-sale flags across stocks or LEAPS"
+            },
+            expanded = expanded,
+            statusPillText = if (hasFlags) "${flags.size} FLAG" else "CLEAR",
+            statusPillColor = railColor,
+            helpConcept = QuantConcept.WASH_SALE,
+            modifier = Modifier.clickable(onClick = onToggleExpand)
+        )
+
+        if (expanded) {
+            HorizontalDivider(color = colors.borderSubtle)
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleExpand),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "61-Day IRC § 1091 Wash-Sale Radar (${flags.size})",
-                        style = MaterialTheme.typography.titleMedium
+                OutlinedButton(
+                    onClick = onOpenLogTrade,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Add,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
                     )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Log Trade")
                 }
-                Icon(
-                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                    contentDescription = null
-                )
+                OutlinedButton(
+                    onClick = onSyncSchwab,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Sync,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Sync 65d")
+                }
             }
 
-            if (expanded) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onOpenLogTrade,
-                        modifier = Modifier.weight(1f)
+            if (flags.isEmpty()) {
+                Text(
+                    text = "No active 61-day wash-sale flags detected across equities or Call LEAPS.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                flags.forEach { flag ->
+                    Surface(
+                        color = colors.surfaceElevated,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Log Trade")
-                    }
-                    OutlinedButton(
-                        onClick = onSyncSchwab,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Sync,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Sync 65d")
-                    }
-                }
-
-                if (flags.isEmpty()) {
-                    Text(
-                        text = "No active 61-day wash-sale flags detected across equities or Call LEAPS.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    flags.forEach { flag ->
-                        Surface(
-                            color = SchwabQuantTheme.colors.surfaceElevated,
-                            shape = MaterialTheme.shapes.small,
-                            border = BorderStroke(1.dp, SchwabQuantTheme.colors.warning.copy(alpha = 0.6f)),
-                            modifier = Modifier.fillMaxWidth()
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "${flag.underlyingSymbol} — Disallowed $${flag.disallowedLossAmount}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = SchwabQuantTheme.colors.warning
+                                Text(
+                                    text = "${flag.underlyingSymbol} — Disallowed $${flag.disallowedLossAmount}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.warning
+                                )
+                                if (flag.isCrossAssetStockToOption) {
+                                    StatusChip(
+                                        text = "STOCK -> CALL",
+                                        color = colors.loss
                                     )
-                                    if (flag.isCrossAssetStockToOption) {
-                                        StatusChip(
-                                            text = "STOCK -> CALL",
-                                            color = SchwabQuantTheme.colors.loss
-                                        )
-                                    }
                                 }
-                                Text(
-                                    text = "Loss Lot: ${flag.lossSymbol} (${flag.lossDate}) -> Replacement: ${flag.replacementLotSymbol}",
-                                    style = SchwabQuantTheme.numericTypography.tableCell
-                                )
-                                Text(
-                                    text = "Adjusted Basis: $${flag.adjustedReplacementBasis} • Safe Re-Buy: ${flag.clearToRebuyDate}",
-                                    style = SchwabQuantTheme.numericTypography.tableCell,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                             }
+                            Text(
+                                text = "Loss Lot: ${flag.lossSymbol} (${flag.lossDate}) -> Replacement: ${flag.replacementLotSymbol}",
+                                style = SchwabQuantTheme.numericTypography.tableCell
+                            )
+                            Text(
+                                text = "Adjusted Basis: $${flag.adjustedReplacementBasis} • Safe Re-Buy: ${flag.clearToRebuyDate}",
+                                style = SchwabQuantTheme.numericTypography.tableCell,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -1336,69 +1325,75 @@ private fun ExDivRadarCard(
     expanded: Boolean,
     onToggleExpand: () -> Unit
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onToggleExpand),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Ex-Dividend Early Assignment Radar (${alerts.size})",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                Icon(
-                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                    contentDescription = null
-                )
-            }
+    val colors = SchwabQuantTheme.colors
+    val hasCritical = alerts.any { it.riskLevel == ExDivRiskLevel.CRITICAL }
+    val hasWarning = alerts.any { it.riskLevel == ExDivRiskLevel.WARNING }
+    val railColor = when {
+        hasCritical -> colors.loss
+        hasWarning -> colors.warning
+        else -> colors.profit
+    }
 
-            if (expanded) {
-                if (alerts.isEmpty()) {
-                    Text(
-                        text = "No short calls with upcoming ex-dividend events.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else {
-                    alerts.forEach { alert ->
-                        val alertColor = when (alert.riskLevel) {
-                            ExDivRiskLevel.CRITICAL -> SchwabQuantTheme.colors.loss
-                            ExDivRiskLevel.WARNING -> SchwabQuantTheme.colors.warning
-                            ExDivRiskLevel.SAFE -> SchwabQuantTheme.colors.profit
-                        }
-                        Surface(
-                            color = SchwabQuantTheme.colors.surfaceElevated,
-                            shape = MaterialTheme.shapes.small,
-                            border = BorderStroke(1.dp, alertColor.copy(alpha = 0.6f)),
-                            modifier = Modifier.fillMaxWidth()
+    TerminalCard(
+        accentRailColor = railColor,
+        contentPadding = 14.dp
+    ) {
+        TerminalExpandableHeader(
+            eyebrow = "07 · DIVIDEND RISK",
+            title = "Ex-Dividend Assignment Radar",
+            summary = if (alerts.isEmpty()) {
+                "Safe — no short calls face upcoming ex-dividend assignment"
+            } else {
+                "${alerts.size} short call(s) near ex-dividend — tap to check extrinsic cushion"
+            },
+            expanded = expanded,
+            statusPillText = if (alerts.isEmpty()) "SAFE" else "${alerts.size} ALERT",
+            statusPillColor = railColor,
+            helpConcept = QuantConcept.EX_DIV_RADAR,
+            modifier = Modifier.clickable(onClick = onToggleExpand)
+        )
+
+        if (expanded) {
+            HorizontalDivider(color = colors.borderSubtle)
+            if (alerts.isEmpty()) {
+                Text(
+                    text = "No short calls with upcoming ex-dividend events.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                alerts.forEach { alert ->
+                    val alertColor = when (alert.riskLevel) {
+                        ExDivRiskLevel.CRITICAL -> colors.loss
+                        ExDivRiskLevel.WARNING -> colors.warning
+                        ExDivRiskLevel.SAFE -> colors.profit
+                    }
+                    Surface(
+                        color = colors.surfaceElevated,
+                        shape = MaterialTheme.shapes.small,
+                        border = BorderStroke(1.dp, alertColor.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "${alert.optionSymbol} (${alert.shortContracts}x)",
-                                        style = SchwabQuantTheme.numericTypography.greekValue
-                                    )
-                                    StatusChip(text = alert.riskLevel.name, color = alertColor)
-                                }
                                 Text(
-                                    text = alert.rationale,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = "${alert.optionSymbol} (${alert.shortContracts}x)",
+                                    style = SchwabQuantTheme.numericTypography.greekValue
                                 )
+                                StatusChip(text = alert.riskLevel.name, color = alertColor)
                             }
+                            Text(
+                                text = alert.rationale,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -1413,44 +1408,42 @@ private fun EmptyPortfolioCard(
     onSeedDemo: () -> Unit,
     onRefreshLive: () -> Unit
 ) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Filled.Warning,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (selectedSource == PortfolioDataSource.SHADOW_PAPER_LEDGER) {
-                        "Paper Ledger is Empty"
-                    } else {
-                        "Live Schwab Account Not Loaded"
-                    },
-                    style = MaterialTheme.typography.titleMedium
-                )
-            }
+    TerminalCard(
+        accentRailColor = MaterialTheme.colorScheme.primary,
+        contentPadding = 16.dp
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(
+                imageVector = Icons.Filled.Warning,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+            Spacer(modifier = Modifier.width(8.dp))
             Text(
                 text = if (selectedSource == PortfolioDataSource.SHADOW_PAPER_LEDGER) {
-                    "Tap Seed Demo to populate a realistic PMCC + NVDA LEAPS portfolio with $2,125 cash and an IRC § 1091 wash-sale scenario."
+                    "Paper Ledger is Empty"
                 } else {
-                    "Configure Schwab OAuth in Settings, then pull down or tap Refresh to fetch read-only balances and positions."
+                    "Live Schwab Account Not Loaded"
                 },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.titleMedium
             )
-            if (selectedSource == PortfolioDataSource.SHADOW_PAPER_LEDGER) {
-                Button(onClick = onSeedDemo, modifier = Modifier.fillMaxWidth()) {
-                    Text("Seed Demo PMCC Portfolio")
-                }
+        }
+        Text(
+            text = if (selectedSource == PortfolioDataSource.SHADOW_PAPER_LEDGER) {
+                "Tap Seed Demo to populate a realistic PMCC + NVDA LEAPS portfolio with $2,125 cash and an IRC § 1091 wash-sale scenario."
             } else {
-                Button(onClick = onRefreshLive, modifier = Modifier.fillMaxWidth()) {
-                    Text("Fetch Live Account")
-                }
+                "Configure Schwab OAuth in Settings, then pull down or tap Refresh to fetch read-only balances and positions."
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (selectedSource == PortfolioDataSource.SHADOW_PAPER_LEDGER) {
+            Button(onClick = onSeedDemo, modifier = Modifier.fillMaxWidth()) {
+                Text("Seed Demo PMCC Portfolio")
+            }
+        } else {
+            Button(onClick = onRefreshLive, modifier = Modifier.fillMaxWidth()) {
+                Text("Fetch Live Account")
             }
         }
     }
@@ -1570,60 +1563,8 @@ private fun ManualWashSaleTradeDialog(
 }
 
 @Composable
-private fun MetricPair(
-    label: String,
-    value: String,
-    valueColor: Color = MaterialTheme.colorScheme.onSurface
-) {
-    Column {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = value,
-            style = SchwabQuantTheme.numericTypography.metricValue,
-            color = valueColor
-        )
-    }
-}
-
-@Composable
-private fun GreekTile(
-    label: String,
-    value: String,
-    color: Color = MaterialTheme.colorScheme.onSurface
-) {
-    Column(horizontalAlignment = Alignment.Start) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = value,
-            style = SchwabQuantTheme.numericTypography.metricValue,
-            color = color
-        )
-    }
-}
-
-@Composable
 private fun StatusChip(text: String, color: Color) {
-    Surface(
-        color = color.copy(alpha = 0.16f),
-        shape = RoundedCornerShape(6.dp)
-    ) {
-        Text(
-            text = text,
-            style = SchwabQuantTheme.numericTypography.badgeMono,
-            color = color,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-        )
-    }
+    TelemetryPill(text = text, color = color)
 }
 
 @Composable

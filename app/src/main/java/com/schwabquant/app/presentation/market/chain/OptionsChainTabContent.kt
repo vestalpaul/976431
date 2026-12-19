@@ -6,9 +6,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -49,6 +51,12 @@ import com.schwabquant.app.core.quant.ParsedOptionContract
 import com.schwabquant.app.core.quant.SelectedChainLeg
 import com.schwabquant.app.core.quant.StrikeWindowFilter
 import com.schwabquant.app.domain.model.OrderSide
+import com.schwabquant.app.presentation.components.QuantConcept
+import com.schwabquant.app.presentation.components.QuantHelpButton
+import com.schwabquant.app.presentation.components.TelemetryPill
+import com.schwabquant.app.presentation.components.TerminalCard
+import com.schwabquant.app.presentation.components.TerminalMetricTile
+import com.schwabquant.app.presentation.components.TerminalSectionHeader
 import com.schwabquant.app.presentation.market.MarketDetailUiState
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
 import java.time.LocalDate
@@ -70,44 +78,56 @@ fun OptionsChainTabContent(
     val selectedBySymbol = state.selectedSpreadLegs.associateBy { it.contract.symbol }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // 1. Controls Strip: Strike Window + Column Preset + Spread Builder Switch
+        // 1. Controls Strip: Terminal Header + Strike Window + Column Preset + Spread Builder Switch
         Surface(
             color = SchwabQuantTheme.colors.surfaceElevated,
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    LazyRow(
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        items(StrikeWindowFilter.entries, key = { it.name }) { win ->
-                            FilterChip(
-                                selected = state.strikeWindow == win,
-                                onClick = { onSelectStrikeWindow(win) },
-                                label = { Text(win.label, style = SchwabQuantTheme.numericTypography.badgeMono) }
-                            )
-                        }
+                        Text(
+                            text = "OPTIONS CHAIN",
+                            style = SchwabQuantTheme.numericTypography.sectionTag,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        QuantHelpButton(concept = QuantConcept.OPTIONS_CHAIN_GREEKS)
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "Spread",
+                            text = "Spread Builder",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                         Switch(
                             checked = state.spreadBuilderEnabled,
                             onCheckedChange = onToggleSpreadBuilder
+                        )
+                    }
+                }
+
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(StrikeWindowFilter.entries, key = { it.name }) { win ->
+                        FilterChip(
+                            selected = state.strikeWindow == win,
+                            onClick = { onSelectStrikeWindow(win) },
+                            label = { Text(win.label, style = SchwabQuantTheme.numericTypography.badgeMono) }
                         )
                     }
                 }
@@ -121,14 +141,22 @@ fun OptionsChainTabContent(
                         FilterChip(
                             selected = state.columnPreset == preset,
                             onClick = { onSelectColumnPreset(preset) },
-                            label = { Text(preset.label) }
+                            label = {
+                                Text(
+                                    text = preset.label,
+                                    style = SchwabQuantTheme.numericTypography.badgeMono
+                                )
+                            }
                         )
                     }
                     Spacer(modifier = Modifier.weight(1f))
                     Text(
-                        text = if (state.spreadBuilderEnabled) "Tap Bid/Ask to build" else "Tap Ask=Buy / Bid=Sell",
+                        text = if (state.spreadBuilderEnabled) "Tap Bid/Ask" else "Ask=Buy · Bid=Sell",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -214,6 +242,7 @@ private fun ExpirationAccordionHeader(
         ExpirationCycleTag.MONTHLY -> "MO"
         ExpirationCycleTag.LEAPS -> "LEAP"
     }
+    val railColor = if (expanded) MaterialTheme.colorScheme.primary else colors.borderSubtle
     Surface(
         color = colors.surfaceElevated,
         border = BorderStroke(0.5.dp, colors.borderSubtle),
@@ -224,53 +253,57 @@ private fun ExpirationAccordionHeader(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                .height(IntrinsicSize.Min),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .fillMaxHeight()
+                    .background(railColor)
+            )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${section.formattedDate} (${section.dte}D)",
+                            style = SchwabQuantTheme.numericTypography.metricValue,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        TelemetryPill(
+                            text = compactCycle,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     Text(
-                        text = "${section.formattedDate} (${section.dte}D)",
-                        style = SchwabQuantTheme.numericTypography.metricValue,
-                        fontWeight = FontWeight.Bold,
+                        text = "IV ${fmt1(section.atmIvPct)}% • Exp Move ±$${fmt2(section.expectedMoveDollars)} (${fmt1(section.expectedMovePct)}%)",
+                        style = SchwabQuantTheme.numericTypography.greekValue,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = compactCycle,
-                            style = SchwabQuantTheme.numericTypography.badgeMono,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
                 }
-                Text(
-                    text = "IV ${fmt1(section.atmIvPct)}% • ±$${fmt2(section.expectedMoveDollars)} (${fmt1(section.expectedMovePct)}%)",
-                    style = SchwabQuantTheme.numericTypography.greekValue,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
+                Icon(
+                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = if (expanded) "Collapse" else "Expand"
                 )
             }
-            Icon(
-                imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                contentDescription = if (expanded) "Collapse" else "Expand"
-            )
         }
     }
 }
@@ -291,20 +324,20 @@ private fun ChainColumnSubheader(preset: ChainColumnPreset) {
     ) {
         Text(
             text = "CALLS  •  $labelText",
-            style = SchwabQuantTheme.numericTypography.badgeMono,
+            style = SchwabQuantTheme.numericTypography.sectionTag,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.weight(1f)
         )
         Text(
             text = "STRIKE",
-            style = SchwabQuantTheme.numericTypography.badgeMono,
+            style = SchwabQuantTheme.numericTypography.sectionTag,
             fontWeight = FontWeight.Bold,
             textAlign = TextAlign.Center,
             modifier = Modifier.width(64.dp)
         )
         Text(
             text = "$labelText  •  PUTS",
-            style = SchwabQuantTheme.numericTypography.badgeMono,
+            style = SchwabQuantTheme.numericTypography.sectionTag,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.End,
             modifier = Modifier.weight(1f)
@@ -515,62 +548,82 @@ private fun SpreadBuilderDock(
     onStage: () -> Unit
 ) {
     val preview = state.assembledSpreadPreview
-    Surface(
-        tonalElevation = 4.dp,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-        modifier = Modifier.fillMaxWidth()
+    val colors = SchwabQuantTheme.colors
+    TerminalCard(
+        containerColor = colors.surfaceElevated,
+        borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+        accentRailColor = MaterialTheme.colorScheme.primary,
+        contentPadding = 12.dp,
+        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
     ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = when {
-                            state.selectedSpreadLegs.isEmpty() ->
-                                "Spread Builder: Select 1–4 legs (Bid=Sell, Ask=Buy)"
-                            preview != null -> preview.strategyLabel
-                            else -> "${state.selectedSpreadLegs.size} legs selected (adjust legs to form valid spread)"
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (preview != null) {
-                        val flowTag = if (preview.isNetCredit) "Net CR" else "Net DB"
-                        Text(
-                            text = "$flowTag \$${preview.limitPrice.toPlainString()} • BPR $${fmt0(preview.estimatedBpr)} • Δ ${fmt2(preview.netDelta)} • Θ $${fmt2(preview.netThetaPerDay)}/d",
-                            style = SchwabQuantTheme.numericTypography.greekValue,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+        TerminalSectionHeader(
+            eyebrow = "SPREAD BUILDER",
+            title = when {
+                state.selectedSpreadLegs.isEmpty() -> "Select 1–4 Legs (Bid=Sell, Ask=Buy)"
+                preview != null -> preview.strategyLabel
+                else -> "${state.selectedSpreadLegs.size} Legs Selected"
+            },
+            subtitle = if (preview == null && state.selectedSpreadLegs.isNotEmpty()) {
+                "Adjust legs to form a valid spread"
+            } else {
+                null
+            },
+            trailing = {
+                TelemetryPill(
+                    text = "${state.selectedSpreadLegs.size}/4 LEGS",
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
+        )
+
+        if (preview != null) {
+            val flowTag = if (preview.isNetCredit) "Net Credit" else "Net Debit"
+            val flowColor = if (preview.isNetCredit) colors.profit else MaterialTheme.colorScheme.onSurface
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedButton(
-                    onClick = onClear,
-                    enabled = state.selectedSpreadLegs.isNotEmpty(),
-                    modifier = Modifier.weight(0.4f)
-                ) {
-                    Text("Clear", maxLines = 1, softWrap = false)
-                }
-                Button(
-                    onClick = onStage,
-                    enabled = preview != null,
-                    modifier = Modifier.weight(0.6f)
-                ) {
-                    Text("Stage Spread (${state.selectedSpreadLegs.size})", maxLines = 1, softWrap = false)
-                }
+                TerminalMetricTile(
+                    label = flowTag,
+                    value = "$${preview.limitPrice.toPlainString()}",
+                    valueColor = flowColor,
+                    modifier = Modifier.weight(1f)
+                )
+                TerminalMetricTile(
+                    label = "Est. BPR",
+                    value = "$${fmt0(preview.estimatedBpr)}",
+                    modifier = Modifier.weight(1f)
+                )
+                TerminalMetricTile(
+                    label = "Net Δ",
+                    value = fmt2(preview.netDelta),
+                    modifier = Modifier.weight(0.8f)
+                )
+                TerminalMetricTile(
+                    label = "Θ / Day",
+                    value = "$${fmt2(preview.netThetaPerDay)}",
+                    modifier = Modifier.weight(0.9f)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onClear,
+                enabled = state.selectedSpreadLegs.isNotEmpty(),
+                modifier = Modifier.weight(0.38f)
+            ) {
+                Text("Clear", maxLines = 1, softWrap = false)
+            }
+            Button(
+                onClick = onStage,
+                enabled = preview != null,
+                modifier = Modifier.weight(0.62f)
+            ) {
+                Text("Stage Spread (${state.selectedSpreadLegs.size})", maxLines = 1, softWrap = false)
             }
         }
     }

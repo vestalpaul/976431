@@ -73,6 +73,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.schwabquant.app.domain.model.SentinelRuleType
 import com.schwabquant.app.presentation.components.ChartTimezonePickerSheet
 import com.schwabquant.app.presentation.components.OptimalShortCallModalSheet
+import com.schwabquant.app.presentation.components.TelemetryPill
 import com.schwabquant.app.presentation.market.chain.OptionsChainTabContent
 import com.schwabquant.app.presentation.market.chart.ChartTabContent
 import com.schwabquant.app.presentation.market.chart.StudiesManagerSheet
@@ -242,7 +243,7 @@ fun MarketDetailScreen(
                             label = {
                                 Text(
                                     text = tab.label,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = SchwabQuantTheme.numericTypography.badgeMono,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis
@@ -482,63 +483,38 @@ private fun MarketDetailHeader(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (state.spotPrice > 0.0) {
                     Text(
                         text = "$${fmt2(state.spotPrice)}",
                         style = SchwabQuantTheme.numericTypography.priceMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false
                     )
                 }
                 if (chgDollar != null && chgPct != null) {
                     val sign = if (chgDollar >= 0.0) "+" else "-"
-                    Text(
+                    TelemetryPill(
                         text = "${sign}$${fmt2(kotlin.math.abs(chgDollar))} (${sign}${fmt2(kotlin.math.abs(chgPct))}%)",
-                        style = SchwabQuantTheme.numericTypography.badgeMono,
-                        color = chgColor,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+                        color = chgColor
                     )
                 }
                 state.volRank52w?.let { vr ->
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = colors.surfaceElevated,
-                        border = BorderStroke(1.dp, colors.borderSubtle)
-                    ) {
-                        Text(
-                            text = "VR ${fmt0(vr)}%",
-                            style = SchwabQuantTheme.numericTypography.badgeMono,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
+                    TelemetryPill(
+                        text = "VR ${fmt0(vr)}%",
+                        color = MaterialTheme.colorScheme.primary
+                    )
                 }
                 if (state.isShowingDemoData) {
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = colors.warning.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.65f))
-                    ) {
-                        Text(
-                            text = "DEMO DATA",
-                            style = SchwabQuantTheme.numericTypography.badgeMono,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.warning,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
+                    TelemetryPill(
+                        text = "DEMO DATA",
+                        color = colors.warning,
+                        showDot = true
+                    )
                 }
             }
         }

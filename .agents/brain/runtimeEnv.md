@@ -11,7 +11,7 @@
 ## Toolchain & SDK Versions (`gradle.properties`, `app/build.gradle.kts`, `libs.versions.toml`)
 - **Gradle JBR:** `C:/Program Files/Android/Android Studio/jbr` (Java `17` bytecode target `JvmTarget.JVM_17`).
 - **SDK:** `compileSdk = 36`, `minSdk = 28`, `targetSdk = 35`.
-- **Stack:** Kotlin `2.2.21`, AGP `9.1.0`, KSP `2.3.12`, Hilt `2.59.2`, Room `2.8.5` (DB v6), Compose BOM `2026.03.00`, Kotlinx Serialization `1.8.1`, Tink `1.16.0`, JUnit `5.12.2`.
+- **Stack:** Kotlin `2.2.21`, AGP `9.1.0`, KSP `2.3.12`, Hilt `2.59.2`, Room `2.8.5` (DB v7), Compose BOM `2026.03.00`, Kotlinx Serialization `1.8.1`, Tink `1.16.0`, JUnit `5.12.2`.
 
 ## Environment & Property Names (Names Only — No Values)
 - **Local Config:** `local.properties` (`sdk.dir`, `localBuildDir`); optional `keystore.properties`.

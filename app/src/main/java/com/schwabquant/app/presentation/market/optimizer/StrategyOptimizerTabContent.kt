@@ -51,6 +51,12 @@ import com.schwabquant.app.domain.model.OptimizerRiskProfile
 import com.schwabquant.app.domain.model.StrategyOptimizationResult
 import com.schwabquant.app.domain.model.StrategyRankingBreakdown
 import com.schwabquant.app.presentation.components.DeepAnalysisButton
+import com.schwabquant.app.presentation.components.QuantConcept
+import com.schwabquant.app.presentation.components.TelemetryPill
+import com.schwabquant.app.presentation.components.TerminalCard
+import com.schwabquant.app.presentation.components.TerminalExpandableHeader
+import com.schwabquant.app.presentation.components.TerminalMetricTile
+import com.schwabquant.app.presentation.components.TerminalSectionHeader
 import com.schwabquant.app.presentation.market.MarketDetailUiState
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
 import java.util.Locale
@@ -82,16 +88,15 @@ fun StrategyOptimizerTabContent(
             ) {
                 if (state.heldLeapsForSymbol.isNotEmpty()) {
                     item(key = "held_leaps_finder_banner") {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(onClick = onOpenHeldLeapsFinder)
+                        TerminalCard(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.50f),
+                            borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.50f),
+                            accentRailColor = MaterialTheme.colorScheme.primary,
+                            contentPadding = 12.dp,
+                            onClick = onOpenHeldLeapsFinder
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
@@ -107,10 +112,9 @@ fun StrategyOptimizerTabContent(
                                     color = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.weight(1f)
                                 )
-                                Text(
-                                    text = "Open",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
+                                Spacer(modifier = Modifier.padding(horizontal = 4.dp))
+                                TelemetryPill(
+                                    text = "OPEN",
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
@@ -118,67 +122,54 @@ fun StrategyOptimizerTabContent(
                     }
                 }
                 item(key = "optimizer_controls") {
-                    Surface(
-                        color = SchwabQuantTheme.colors.surfaceElevated,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, SchwabQuantTheme.colors.borderSubtle),
-                        modifier = Modifier.fillMaxWidth()
+                    TerminalCard(
+                        containerColor = SchwabQuantTheme.colors.surfaceElevated,
+                        contentPadding = 12.dp
                     ) {
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(OptimizerRiskProfile.entries, key = { it.name }) { profile ->
-                                    FilterChip(
-                                        selected = state.riskProfile == profile,
-                                        onClick = { onSelectRiskProfile(profile) },
-                                        label = { Text(profile.label, maxLines = 1, softWrap = false) }
-                                    )
-                                }
+                        val vrText = state.volRank52w?.let { "VR ${fmt0(it)}%" } ?: "VR N/A"
+                        val smaText = state.sma50?.let { "50DMA $${fmt2(it)}" } ?: "50DMA N/A"
+                        TerminalSectionHeader(
+                            eyebrow = "7-STRATEGY RANKER",
+                            title = "Strategy Optimizer",
+                            subtitle = "${state.activeRegime.label} • $vrText • $smaText",
+                            helpConcept = QuantConcept.STRATEGY_OPTIMIZER,
+                            trailing = {
+                                TelemetryPill(
+                                    text = if (state.resolvedCapitalBudget != null) {
+                                        "CAP $${fmt0(state.resolvedCapitalBudget)}"
+                                    } else {
+                                        "NO CAP"
+                                    },
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                             }
+                        )
 
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(OptimizerCapitalPreset.entries, key = { it.name }) { preset ->
-                                    FilterChip(
-                                        selected = state.capitalPreset == preset,
-                                        onClick = { onSelectCapitalPreset(preset) },
-                                        label = { Text(preset.label, maxLines = 1, softWrap = false) }
-                                    )
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    val vrText = state.volRank52w?.let { "VR ${fmt0(it)}%" } ?: "VR N/A"
-                                    val smaText = state.sma50?.let { "50DMA $${fmt2(it)}" } ?: "50DMA N/A"
-                                    Text(
-                                        text = "${state.activeRegime.label} • $vrText • $smaText",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                    Text(
-                                        text = if (state.resolvedCapitalBudget != null) {
-                                            "Capital Cap: $${fmt0(state.resolvedCapitalBudget)}"
-                                        } else {
-                                            "Capital Cap: Unlimited"
-                                        },
-                                        style = SchwabQuantTheme.numericTypography.badgeMono,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
-                                }
-                                DeepAnalysisButton(
-                                    label = "Deep Analysis (All 7)",
-                                    onClick = onDeepAnalysisAllSeven
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(OptimizerRiskProfile.entries, key = { it.name }) { profile ->
+                                FilterChip(
+                                    selected = state.riskProfile == profile,
+                                    onClick = { onSelectRiskProfile(profile) },
+                                    label = { Text(profile.label, maxLines = 1, softWrap = false) }
                                 )
                             }
                         }
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(OptimizerCapitalPreset.entries, key = { it.name }) { preset ->
+                                FilterChip(
+                                    selected = state.capitalPreset == preset,
+                                    onClick = { onSelectCapitalPreset(preset) },
+                                    label = { Text(preset.label, maxLines = 1, softWrap = false) }
+                                )
+                            }
+                        }
+
+                        DeepAnalysisButton(
+                            label = "Deep Analysis (All 7)",
+                            onClick = onDeepAnalysisAllSeven,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
 
@@ -231,44 +222,25 @@ private fun MethodologyBanner(
     expanded: Boolean,
     onToggle: () -> Unit
 ) {
-    Card(
-        border = BorderStroke(1.dp, SchwabQuantTheme.colors.borderSubtle),
-        colors = CardDefaults.cardColors(containerColor = SchwabQuantTheme.colors.surfaceElevated),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onToggle)
+    TerminalCard(
+        containerColor = SchwabQuantTheme.colors.surfaceElevated,
+        contentPadding = 12.dp,
+        onClick = onToggle
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "How Strategies Are Ranked (100-Pt Model)",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Icon(
-                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                    contentDescription = null
-                )
-            }
+        TerminalExpandableHeader(
+            eyebrow = "SCORING WEIGHTS",
+            title = "How Strategies Are Ranked",
+            summary = "30% Delta/DTE • 35% Structure • 20% Liquidity • 15% Regime/Capital",
+            expanded = expanded,
+            statusPillText = "100-PT",
+            statusPillColor = MaterialTheme.colorScheme.primary
+        )
+        if (expanded) {
             Text(
-                text = "30% Delta/DTE • 35% Structure • 20% Liquidity • 15% Regime/Capital",
-                style = SchwabQuantTheme.numericTypography.badgeMono,
-                color = MaterialTheme.colorScheme.primary
+                text = "Every single ticker scan evaluates all 7 option structures (PMCC, PMCP, Bull Put, Bear Call, Calendar, Iron Condor, Wheel/CSP), filters out wide spreads (>15% standard / >20% LEAPS) and low OI (<25), and ranks setups from #1 to #7 by composite score.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            if (expanded) {
-                Text(
-                    text = "Every single ticker scan evaluates all 7 option structures (PMCC, PMCP, Bull Put, Bear Call, Calendar, Iron Condor, Wheel/CSP), filters out wide spreads (>15% standard / >20% LEAPS) and low OI (<25), and ranks setups from #1 to #7 by composite score.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
         }
     }
 }
@@ -301,183 +273,175 @@ private fun RankedStrategyCard(
         else -> colors.loss
     }
 
-    Card(
-        border = BorderStroke(
-            width = if (result.rank == 1 && activeCandidate != null) 1.5.dp else 1.dp,
-            color = if (result.rank == 1 && activeCandidate != null) colors.profit else colors.borderSubtle
-        ),
-        modifier = Modifier.fillMaxWidth()
+    val isTopPick = result.rank == 1 && activeCandidate != null
+    TerminalCard(
+        borderColor = if (isTopPick) colors.profit.copy(alpha = 0.7f) else colors.borderSubtle,
+        accentRailColor = if (isTopPick) colors.profit else fitColor.copy(alpha = 0.7f)
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        // Card Header: Rank Pill + Strategy Name + Regime Fit + Composite Score
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            // Card Header: Rank Pill + Strategy Name + Regime Fit + Composite Score
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                TelemetryPill(
+                    text = "#${result.rank}",
+                    color = scoreColor,
+                    showDot = isTopPick
+                )
+                Column {
+                    Text(
+                        text = result.strategyType.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = result.regimeFit.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = fitColor
+                    )
+                }
+            }
+
+            TelemetryPill(
+                text = "${fmt1(activeCandidate?.breakdown?.compositeScore ?: result.compositeScore)}/100",
+                color = scoreColor
+            )
+        }
+
+        // 4-Pillar Score Micro-Bars
+        val breakdown = activeCandidate?.breakdown ?: result.breakdown
+        PillarBreakdownRow(breakdown = breakdown)
+
+        // Mandatory Explicit Ranking Explanation
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = colors.surfaceElevated,
+            border = BorderStroke(1.dp, colors.borderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = result.rankingExplanation,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(8.dp)
+            )
+        }
+
+        if (activeCandidate == null) {
+            Text(
+                text = result.noValidSetupReason ?: "Unavailable under current chain & budget constraints.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.warning
+            )
+            return@TerminalCard
+        }
+
+        // Optimal #1 / Alt #2 / Alt #3 Switcher
+        if (variants.size > 1) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                variants.forEachIndexed { idx, _ ->
+                    val label = if (idx == 0) "Optimal #1" else "Alt #${idx + 1}"
+                    FilterChip(
+                        selected = selectedVariantIdx == idx,
+                        onClick = { selectedVariantIdx = idx },
+                        label = { Text(label) }
+                    )
+                }
+            }
+        }
+
+        // Leg Table
+        HorizontalDivider(color = colors.borderSubtle)
+        activeCandidate.legs.forEach { leg ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = scoreColor.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, scoreColor)
-                    ) {
-                        Text(
-                            text = "#${result.rank}",
-                            style = SchwabQuantTheme.numericTypography.metricValue,
-                            fontWeight = FontWeight.Bold,
-                            color = scoreColor,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = result.strategyType.displayName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = result.regimeFit.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = fitColor
-                        )
-                    }
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = colors.surfaceElevated,
-                    border = BorderStroke(1.dp, scoreColor)
-                ) {
-                    Text(
-                        text = "${fmt1(activeCandidate?.breakdown?.compositeScore ?: result.compositeScore)}/100",
-                        style = SchwabQuantTheme.numericTypography.badgeMono,
-                        color = scoreColor,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-            }
-
-            // 4-Pillar Score Micro-Bars
-            val breakdown = activeCandidate?.breakdown ?: result.breakdown
-            PillarBreakdownRow(breakdown = breakdown)
-
-            // Mandatory Explicit Ranking Explanation
-            Surface(
-                shape = RoundedCornerShape(6.dp),
-                color = colors.surfaceElevated,
-                modifier = Modifier.fillMaxWidth()
-            ) {
                 Text(
-                    text = result.rankingExplanation,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(8.dp)
-                )
-            }
-
-            if (activeCandidate == null) {
-                Text(
-                    text = result.noValidSetupReason ?: "Unavailable under current chain & budget constraints.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.warning
-                )
-                return@Column
-            }
-
-            // Optimal #1 / Alt #2 / Alt #3 Switcher
-            if (variants.size > 1) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    variants.forEachIndexed { idx, _ ->
-                        val label = if (idx == 0) "Optimal #1" else "Alt #${idx + 1}"
-                        FilterChip(
-                            selected = selectedVariantIdx == idx,
-                            onClick = { selectedVariantIdx = idx },
-                            label = { Text(label) }
-                        )
-                    }
-                }
-            }
-
-            // Leg Table
-            HorizontalDivider(color = colors.borderSubtle)
-            activeCandidate.legs.forEach { leg ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "${leg.action.shortLabel} ${leg.dte}D $${fmtStrike(leg.strike)}${if (leg.isCall) "C" else "P"}",
-                        style = SchwabQuantTheme.numericTypography.greekValue,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "Mid $${fmt2(leg.mid)} • Δ ${fmt2(leg.delta)} • OI ${leg.openInterest}",
-                        style = SchwabQuantTheme.numericTypography.tableCell,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // Metrics Strip
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                val flowLabel = if (activeCandidate.isNetCredit) "Credit" else "Debit"
-                Text(
-                    text = "$flowLabel $${fmt2(activeCandidate.netDebitOrCreditPerShare)}",
-                    style = SchwabQuantTheme.numericTypography.tableCell,
+                    text = "${leg.action.shortLabel} ${leg.dte}D $${fmtStrike(leg.strike)}${if (leg.isCall) "C" else "P"}",
+                    style = SchwabQuantTheme.numericTypography.greekValue,
                     fontWeight = FontWeight.SemiBold
                 )
                 Text(
-                    text = "BPR $${fmt0(activeCandidate.buyingPowerRequirement)}",
-                    style = SchwabQuantTheme.numericTypography.tableCell
-                )
-                Text(
-                    text = "POP ${fmt0(activeCandidate.popPct)}%",
-                    style = SchwabQuantTheme.numericTypography.tableCell
-                )
-                Text(
-                    text = "Δ ${fmt2(activeCandidate.netDelta)}",
-                    style = SchwabQuantTheme.numericTypography.tableCell
-                )
-            }
-
-            // 3 Leg Rationale Bullets
-            activeCandidate.legRationaleBullets.forEach { bullet ->
-                Text(
-                    text = "• $bullet",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Mid $${fmt2(leg.mid)} • Δ ${fmt2(leg.delta)} • OI ${leg.openInterest}",
+                    style = SchwabQuantTheme.numericTypography.tableCell,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
 
-            // 4-Action Row: Stage Order | Inspect on Chain | Preview on Chart | Deep Analysis
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+        // Metrics Strip
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = colors.surfaceElevated,
+            border = BorderStroke(1.dp, colors.borderSubtle),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Button(onClick = { onStageOrder(activeCandidate) }) {
-                    Text("Stage Order")
-                }
-                OutlinedButton(onClick = { onInspectOnChain(activeCandidate) }) {
-                    Text("Inspect on Chain")
-                }
-                OutlinedButton(onClick = { onPreviewOnChart(activeCandidate) }) {
-                    Text("Preview on Chart")
-                }
-                OutlinedButton(onClick = onDeepAnalysis) {
-                    Text("Deep Analysis")
-                }
+                val flowLabel = if (activeCandidate.isNetCredit) "Credit" else "Debit"
+                val flowColor = if (activeCandidate.isNetCredit) colors.profit else MaterialTheme.colorScheme.onSurface
+                TerminalMetricTile(
+                    label = flowLabel,
+                    value = "$${fmt2(activeCandidate.netDebitOrCreditPerShare)}",
+                    valueColor = flowColor,
+                    modifier = Modifier.weight(1f)
+                )
+                TerminalMetricTile(
+                    label = "BPR",
+                    value = "$${fmt0(activeCandidate.buyingPowerRequirement)}",
+                    modifier = Modifier.weight(1f)
+                )
+                TerminalMetricTile(
+                    label = "POP",
+                    value = "${fmt0(activeCandidate.popPct)}%",
+                    modifier = Modifier.weight(0.8f)
+                )
+                TerminalMetricTile(
+                    label = "Net Δ",
+                    value = fmt2(activeCandidate.netDelta),
+                    modifier = Modifier.weight(0.8f)
+                )
+            }
+        }
+
+        // 3 Leg Rationale Bullets
+        activeCandidate.legRationaleBullets.forEach { bullet ->
+            Text(
+                text = "• $bullet",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // 4-Action Row: Stage Order | Inspect on Chain | Preview on Chart | Deep Analysis
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Button(onClick = { onStageOrder(activeCandidate) }) {
+                Text("Stage Order")
+            }
+            OutlinedButton(onClick = { onInspectOnChain(activeCandidate) }) {
+                Text("Inspect on Chain")
+            }
+            OutlinedButton(onClick = { onPreviewOnChart(activeCandidate) }) {
+                Text("Preview on Chart")
+            }
+            OutlinedButton(onClick = onDeepAnalysis) {
+                Text("Deep Analysis")
             }
         }
     }

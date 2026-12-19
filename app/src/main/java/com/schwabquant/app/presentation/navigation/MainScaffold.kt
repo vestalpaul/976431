@@ -1,23 +1,28 @@
 package com.schwabquant.app.presentation.navigation
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.material3.SnackbarHost
@@ -33,7 +38,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -49,6 +57,8 @@ import com.schwabquant.app.BuildConfig
 import com.schwabquant.app.core.security.TokenExpiryTier
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.repository.AuthSessionState
+import com.schwabquant.app.presentation.components.QuantConcept
+import com.schwabquant.app.presentation.components.QuantExplainerSheet
 import com.schwabquant.app.presentation.dashboard.DashboardScreen
 import com.schwabquant.app.presentation.market.MarketDetailScreen
 import com.schwabquant.app.presentation.market.TickerPickerSheet
@@ -139,32 +149,18 @@ fun MainScaffold(
         },
         bottomBar = {
             if (!isAuthSetupScreen && !isMarketDetailScreen && !isChartFullscreen) {
-                NavigationBar {
-                    BottomNavDestination.entries.forEach { destination ->
-                        val selected = currentDestination?.hierarchy?.any {
-                            it.route == destination.route
-                        } == true
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = {
-                                navController.navigate(destination.route) {
-                                    popUpTo(navController.graph.findStartDestination().id) {
-                                        saveState = true
-                                    }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
-                            icon = {
-                                Icon(
-                                    imageVector = destination.icon,
-                                    contentDescription = destination.label
-                                )
-                            },
-                            label = { Text(destination.label) }
-                        )
+                TerminalBottomBar(
+                    currentDestination = currentDestination,
+                    onNavigate = { route ->
+                        navController.navigate(route) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
-                }
+                )
             }
         }
     ) { innerPadding ->
@@ -230,6 +226,87 @@ fun MainScaffold(
 }
 
 @Composable
+private fun TerminalBottomBar(
+    currentDestination: androidx.navigation.NavDestination?,
+    onNavigate: (String) -> Unit
+) {
+    val colors = SchwabQuantTheme.colors
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.navigationBarsPadding()) {
+            HorizontalDivider(color = colors.borderSubtle)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(62.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BottomNavDestination.entries.forEach { destination ->
+                    val selected = currentDestination?.hierarchy?.any {
+                        it.route == destination.route
+                    } == true
+                    val activeColor = MaterialTheme.colorScheme.primary
+                    val inactiveColor = MaterialTheme.colorScheme.onSurfaceVariant
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize()
+                            .clickable(role = Role.Tab) { onNavigate(destination.route) },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(28.dp)
+                                .height(2.dp)
+                                .background(
+                                    color = if (selected) activeColor else Color.Transparent,
+                                    shape = RoundedCornerShape(bottomStart = 2.dp, bottomEnd = 2.dp)
+                                )
+                        )
+
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.padding(bottom = 6.dp)
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(
+                                        if (selected) activeColor.copy(alpha = 0.14f) else Color.Transparent
+                                    )
+                                    .padding(horizontal = 12.dp, vertical = 3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (selected) destination.selectedIcon else destination.unselectedIcon,
+                                    contentDescription = destination.label,
+                                    tint = if (selected) activeColor else inactiveColor,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            Text(
+                                text = destination.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                color = if (selected) activeColor else inactiveColor,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun PersistentSafetyTopBar(
     executionMode: ExecutionMode,
     authSession: AuthSessionState,
@@ -237,16 +314,11 @@ private fun PersistentSafetyTopBar(
     onTokenPillClick: () -> Unit
 ) {
     val isLive = executionMode == ExecutionMode.LIVE
-    val bannerBg = if (isLive) {
-        SchwabQuantTheme.colors.liveBannerBg
-    } else {
-        SchwabQuantTheme.colors.shadowBannerBg
-    }
-    val bannerFg = if (isLive) {
-        SchwabQuantTheme.colors.liveBannerFg
-    } else {
-        SchwabQuantTheme.colors.shadowBannerFg
-    }
+    val colors = SchwabQuantTheme.colors
+    val bannerBg = if (isLive) colors.liveBannerBg else colors.shadowBannerBg
+    val bannerFg = if (isLive) colors.liveBannerFg else colors.shadowBannerFg
+    val beaconColor = if (isLive) colors.loss else colors.warning
+    var showModeHelp by remember { mutableStateOf(false) }
 
     val (pillText, pillColor) = formatTokenCountdownPill(authSession)
 
@@ -258,66 +330,117 @@ private fun PersistentSafetyTopBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = if (isLive) {
-                        "LIVE SCHWAB EXECUTION • ${BuildConfig.APP_VERSION_LABEL}"
-                    } else {
-                        "SHADOW MODE (PAPER) • ${BuildConfig.APP_VERSION_LABEL}"
-                    },
-                    style = SchwabQuantTheme.numericTypography.badgeMono,
-                    color = bannerFg,
-                    modifier = Modifier.weight(1f)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { showModeHelp = true }
+                        .padding(vertical = 2.dp, horizontal = 2.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(beaconColor)
+                    )
+                    Text(
+                        text = if (isLive) {
+                            "LIVE · ARMED"
+                        } else {
+                            "SHADOW · PAPER"
+                        },
+                        style = SchwabQuantTheme.numericTypography.badgeMono,
+                        color = bannerFg,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Text(
+                        text = BuildConfig.APP_VERSION_LABEL,
+                        style = SchwabQuantTheme.numericTypography.sectionTag,
+                        color = bannerFg.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.75f)),
-                        modifier = Modifier.clickable(onClick = onSearchChartClick)
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onSearchChartClick)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Search,
                                 contentDescription = "Open Chart & Options Chain",
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(13.dp)
                             )
                             Text(
-                                text = "Chart",
+                                text = "Ticker",
                                 style = SchwabQuantTheme.numericTypography.badgeMono,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
 
                     Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-                        border = BorderStroke(1.dp, pillColor),
-                        modifier = Modifier.clickable(onClick = onTokenPillClick)
+                        shape = RoundedCornerShape(6.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        border = BorderStroke(1.dp, pillColor.copy(alpha = 0.75f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onTokenPillClick)
                     ) {
-                        Text(
-                            text = pillText,
-                            style = SchwabQuantTheme.numericTypography.badgeMono,
-                            color = pillColor,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(pillColor)
+                            )
+                            Text(
+                                text = pillText,
+                                style = SchwabQuantTheme.numericTypography.badgeMono,
+                                color = pillColor,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }
+            HorizontalDivider(thickness = 1.5.dp, color = beaconColor.copy(alpha = 0.55f))
         }
+    }
+
+    if (showModeHelp) {
+        QuantExplainerSheet(
+            concept = QuantConcept.EXECUTION_MODE,
+            onDismiss = { showModeHelp = false }
+        )
     }
 }
 
@@ -325,7 +448,7 @@ private fun PersistentSafetyTopBar(
 private fun formatTokenCountdownPill(authSession: AuthSessionState): Pair<String, Color> {
     val colors = SchwabQuantTheme.colors
     return when (authSession.expiryTier) {
-        TokenExpiryTier.NOT_CONNECTED -> "Not Connected" to MaterialTheme.colorScheme.onSurfaceVariant
+        TokenExpiryTier.NOT_CONNECTED -> "Connect" to MaterialTheme.colorScheme.onSurfaceVariant
         TokenExpiryTier.HEALTHY -> authSession.countdownLabel to colors.tokenHealthy
         TokenExpiryTier.DAY_5_WARNING -> authSession.countdownLabel to colors.tokenWarning
         TokenExpiryTier.DAY_6_CRITICAL -> authSession.countdownLabel to colors.tokenCritical

@@ -40,3 +40,6 @@ schwabquant-release.jks
 !*.java
 !*.xml
 !*.md
+
+# Ephemeral Gate A -> Gate B Handoff (overwritten each Gate A pass)
+.agents/brain/gateBHandoff.md

@@ -1,8 +1,13 @@
 package com.schwabquant.app.presentation.navigation
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.automirrored.outlined.FactCheck
-import androidx.compose.material.icons.outlined.Dashboard
+import androidx.compose.material.icons.filled.AccountBalanceWallet
+import androidx.compose.material.icons.filled.QueryStats
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.QueryStats
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Shield
@@ -39,11 +44,37 @@ object NavRoutes {
 enum class BottomNavDestination(
     val route: String,
     val label: String,
-    val icon: ImageVector
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector
 ) {
-    DASHBOARD(NavRoutes.DASHBOARD, "Dashboard", Icons.Outlined.Dashboard),
-    SCANNER(NavRoutes.SCANNER, "Scanner", Icons.Outlined.QueryStats),
-    REGIME(NavRoutes.REGIME, "Regime", Icons.AutoMirrored.Outlined.FactCheck),
-    SENTINEL(NavRoutes.SENTINEL, "Sentinel", Icons.Outlined.Shield),
-    SETTINGS(NavRoutes.SETTINGS, "Settings", Icons.Outlined.Settings)
+    DASHBOARD(
+        route = NavRoutes.DASHBOARD,
+        label = "Portfolio",
+        selectedIcon = Icons.Filled.AccountBalanceWallet,
+        unselectedIcon = Icons.Outlined.AccountBalanceWallet
+    ),
+    SCANNER(
+        route = NavRoutes.SCANNER,
+        label = "Scanner",
+        selectedIcon = Icons.Filled.QueryStats,
+        unselectedIcon = Icons.Outlined.QueryStats
+    ),
+    REGIME(
+        route = NavRoutes.REGIME,
+        label = "Regime",
+        selectedIcon = Icons.AutoMirrored.Filled.FactCheck,
+        unselectedIcon = Icons.AutoMirrored.Outlined.FactCheck
+    ),
+    SENTINEL(
+        route = NavRoutes.SENTINEL,
+        label = "Sentinel",
+        selectedIcon = Icons.Filled.Shield,
+        unselectedIcon = Icons.Outlined.Shield
+    ),
+    SETTINGS(
+        route = NavRoutes.SETTINGS,
+        label = "Settings",
+        selectedIcon = Icons.Filled.Settings,
+        unselectedIcon = Icons.Outlined.Settings
+    )
 }

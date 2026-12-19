@@ -79,6 +79,11 @@ import com.schwabquant.app.core.quant.chandelier.ChandelierAnchorMode
 import com.schwabquant.app.core.quant.chandelier.ChandelierPhase
 import com.schwabquant.app.core.quant.chandelier.PositionSide
 import com.schwabquant.app.domain.model.StockAnalyzerReport
+import com.schwabquant.app.presentation.components.QuantConcept
+import com.schwabquant.app.presentation.components.TelemetryPill
+import com.schwabquant.app.presentation.components.TerminalCard
+import com.schwabquant.app.presentation.components.TerminalMetricTile
+import com.schwabquant.app.presentation.components.TerminalSectionHeader
 import com.schwabquant.app.presentation.market.ChandelierTelemetryUiModel
 import com.schwabquant.app.presentation.market.MarketDetailUiState
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
@@ -347,17 +352,16 @@ fun SignalsTabContent(
 @Composable
 private fun ProvisionalIntradayBanner(asOfDate: String) {
     val colors = SchwabQuantTheme.colors
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = colors.warning.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.55f)),
-        modifier = Modifier.fillMaxWidth()
+    TerminalCard(
+        containerColor = colors.warning.copy(alpha = 0.12f),
+        borderColor = colors.warning.copy(alpha = 0.55f),
+        accentRailColor = colors.warning,
+        contentPadding = 10.dp
     ) {
         Text(
             text = "RTH Provisional Bar ($asOfDate): today's close is unsettled until 4:00 PM ET. ✕ marks steps disagreeing with yesterday's settled close.",
             style = MaterialTheme.typography.bodySmall,
-            color = colors.warning,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+            color = colors.warning
         )
     }
 }
@@ -382,32 +386,13 @@ private fun TickerTelemetryCard(
         "--"
     }
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "${report.symbol} Stock Analyzer",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "As of ${report.asOfDate} • ${report.ladder.rawRows.size} sessions",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+    TerminalCard(accentRailColor = MaterialTheme.colorScheme.primary) {
+        TerminalSectionHeader(
+            eyebrow = "2Y ANALYZER · ${report.ladder.rawRows.size} SESSIONS",
+            title = "${report.symbol} Stock Analyzer",
+            subtitle = "As of ${report.asOfDate}",
+            helpConcept = QuantConcept.SIGNALS_ANALYZER,
+            trailing = {
                 IconButton(
                     onClick = onOpenHelp,
                     modifier = Modifier.size(32.dp)
@@ -419,49 +404,49 @@ private fun TickerTelemetryCard(
                     )
                 }
             }
+        )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TelemetryMetricTile(
-                    label = "6M Return",
-                    value = sixMoText,
-                    valueColor = sixMoColor,
-                    modifier = Modifier.weight(1f)
-                )
-                TelemetryMetricTile(
-                    label = "Market Cap",
-                    value = formatMarketCap(fund?.marketCap),
-                    modifier = Modifier.weight(1f)
-                )
-                TelemetryMetricTile(
-                    label = "52W Range",
-                    value = w52Text,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TelemetryMetricTile(
+                label = "6M Return",
+                value = sixMoText,
+                valueColor = sixMoColor,
+                modifier = Modifier.weight(1f)
+            )
+            TelemetryMetricTile(
+                label = "Market Cap",
+                value = formatMarketCap(fund?.marketCap),
+                modifier = Modifier.weight(1f)
+            )
+            TelemetryMetricTile(
+                label = "52W Range",
+                value = w52Text,
+                modifier = Modifier.weight(1f)
+            )
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TelemetryMetricTile(
-                    label = "P/E (TTM)",
-                    value = fund?.peRatio?.takeIf { it.isFinite() }?.let { fmt1(it) } ?: "--",
-                    modifier = Modifier.weight(1f)
-                )
-                TelemetryMetricTile(
-                    label = "Div Yield",
-                    value = fund?.divYieldPct?.takeIf { it.isFinite() }?.let { "${fmt2(it)}%" } ?: "--",
-                    modifier = Modifier.weight(1f)
-                )
-                TelemetryMetricTile(
-                    label = "Normal / Worst Mo",
-                    value = "±${fmt1(profile.normalMonthPct)}% / ${fmt1(profile.worstMonthPct)}%",
-                    modifier = Modifier.weight(1.3f)
-                )
-            }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TelemetryMetricTile(
+                label = "P/E (TTM)",
+                value = fund?.peRatio?.takeIf { it.isFinite() }?.let { fmt1(it) } ?: "--",
+                modifier = Modifier.weight(1f)
+            )
+            TelemetryMetricTile(
+                label = "Div Yield",
+                value = fund?.divYieldPct?.takeIf { it.isFinite() }?.let { "${fmt2(it)}%" } ?: "--",
+                modifier = Modifier.weight(1f)
+            )
+            TelemetryMetricTile(
+                label = "Normal / Worst Mo",
+                value = "±${fmt1(profile.normalMonthPct)}% / ${fmt1(profile.worstMonthPct)}%",
+                modifier = Modifier.weight(1.3f)
+            )
         }
     }
 }
@@ -509,27 +494,22 @@ private fun ReminderAlertBanner(alert: ReminderAlert) {
         ReminderAlertSeverity.ACTIONABLE_CAUTION -> colors.warning
         ReminderAlertSeverity.ACTIONABLE_BEARISH -> colors.loss
     }
-    Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = accent.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.60f)),
-        modifier = Modifier.fillMaxWidth()
+    TerminalCard(
+        containerColor = accent.copy(alpha = 0.12f),
+        borderColor = accent.copy(alpha = 0.55f),
+        accentRailColor = accent,
+        contentPadding = 12.dp
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(
-                text = alert.title,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold,
-                color = accent
-            )
-            Text(
-                text = alert.summary,
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
+        Text(
+            text = alert.title,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = accent
+        )
+        Text(
+            text = alert.summary,
+            style = MaterialTheme.typography.bodySmall
+        )
     }
 }
 
@@ -540,92 +520,74 @@ private fun BottomLadderCard(
     onOpenOdds: () -> Unit
 ) {
     val colors = SchwabQuantTheme.colors
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, colors.profit.copy(alpha = 0.55f)),
-        modifier = Modifier.fillMaxWidth()
+    TerminalCard(
+        borderColor = colors.profit.copy(alpha = 0.55f),
+        accentRailColor = colors.profit
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Bottom Ladder — ${bottom.stepsCompleted}/4",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.profit
-                    )
-                    Text(
-                        text = "Pullback low $${fmt2(bottom.pullbackLow)} (${bottom.pullbackLowDate}) • Prior peak $${fmt2(bottom.priorPeak)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+        TerminalSectionHeader(
+            eyebrow = "REVERSAL LADDER",
+            title = "Bottom Ladder — ${bottom.stepsCompleted}/4",
+            subtitle = "Pullback low $${fmt2(bottom.pullbackLow)} (${bottom.pullbackLowDate}) • Prior peak $${fmt2(bottom.priorPeak)}",
+            trailing = {
                 OutlinedButton(onClick = onOpenOdds) {
-                    Text("Bottom Ladder odds", maxLines = 1, softWrap = false)
+                    Text("Odds", maxLines = 1, softWrap = false)
                 }
             }
+        )
 
-            LinearProgressIndicator(
-                progress = { (bottom.stepsCompleted.coerceIn(0, 4)) / 4f },
-                color = colors.profit,
-                trackColor = colors.surfaceElevated,
-                modifier = Modifier.fillMaxWidth()
+        LinearProgressIndicator(
+            progress = { (bottom.stepsCompleted.coerceIn(0, 4)) / 4f },
+            color = colors.profit,
+            trackColor = colors.surfaceElevated,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        bottom.steps.forEach { step ->
+            LadderStepRow(step = step, positiveColor = colors.profit)
+        }
+
+        // Red "Wrong if" invalidation box
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = colors.loss.copy(alpha = 0.12f),
+            border = BorderStroke(1.dp, colors.loss.copy(alpha = 0.50f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = "Wrong if: closes at or below $${fmt2(bottom.wrongIfPrice)} (resets ladder)",
+                style = SchwabQuantTheme.numericTypography.tableCell,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.loss,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
             )
+        }
 
-            bottom.steps.forEach { step ->
-                LadderStepRow(step = step, positiveColor = colors.profit)
-            }
-
-            // Red "Wrong if" invalidation box
+        // Blue "Your Position" invalidation box
+        positionInvalidation?.let { pos ->
             Surface(
                 shape = RoundedCornerShape(6.dp),
-                color = colors.loss.copy(alpha = 0.12f),
-                border = BorderStroke(1.dp, colors.loss.copy(alpha = 0.50f)),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    text = "Wrong if: closes at or below $${fmt2(bottom.wrongIfPrice)} (resets ladder)",
-                    style = SchwabQuantTheme.numericTypography.tableCell,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.loss,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                )
-            }
-
-            // Blue "Your Position" invalidation box
-            positionInvalidation?.let { pos ->
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
+                Column(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        val pnlSign = if (pos.currentPnlPct >= 0.0) "+" else ""
-                        val invSign = if (pos.lossAtPullbackLowDollars >= 0.0) "+" else "-"
-                        val invPctSign = if (pos.lossAtPullbackLowPct >= 0.0) "+" else ""
-                        Text(
-                            text = "Your Position: ${fmt0(pos.shares)} sh @ $${fmt2(pos.avgCost)} (${pnlSign}${fmt1(pos.currentPnlPct)}%)",
-                            style = SchwabQuantTheme.numericTypography.tableCell,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "At $${fmt2(pos.pullbackLowPrice)} invalidation: ${invSign}$${fmt2(abs(pos.lossAtPullbackLowDollars))} (${invPctSign}${fmt1(pos.lossAtPullbackLowPct)}%)",
-                            style = SchwabQuantTheme.numericTypography.tableCell,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
+                    val pnlSign = if (pos.currentPnlPct >= 0.0) "+" else ""
+                    val invSign = if (pos.lossAtPullbackLowDollars >= 0.0) "+" else "-"
+                    val invPctSign = if (pos.lossAtPullbackLowPct >= 0.0) "+" else ""
+                    Text(
+                        text = "Your Position: ${fmt0(pos.shares)} sh @ $${fmt2(pos.avgCost)} (${pnlSign}${fmt1(pos.currentPnlPct)}%)",
+                        style = SchwabQuantTheme.numericTypography.tableCell,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "At $${fmt2(pos.pullbackLowPrice)} invalidation: ${invSign}$${fmt2(abs(pos.lossAtPullbackLowDollars))} (${invPctSign}${fmt1(pos.lossAtPullbackLowPct)}%)",
+                        style = SchwabQuantTheme.numericTypography.tableCell,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
                 }
             }
         }
@@ -635,61 +597,36 @@ private fun BottomLadderCard(
 @Composable
 private fun TopLadderCard(top: TopLadderState) {
     val colors = SchwabQuantTheme.colors
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, colors.loss.copy(alpha = 0.55f)),
-        modifier = Modifier.fillMaxWidth()
+    TerminalCard(
+        borderColor = colors.loss.copy(alpha = 0.55f),
+        accentRailColor = colors.loss
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Top Ladder — ${top.stepsCompleted}/4",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.loss
-                    )
-                    Text(
-                        text = "Run peak $${fmt2(top.runPeak)} (${top.runPeakDate})",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+        TerminalSectionHeader(
+            eyebrow = "EXHAUSTION LADDER",
+            title = "Top Ladder — ${top.stepsCompleted}/4",
+            subtitle = "Run peak $${fmt2(top.runPeak)} (${top.runPeakDate})",
+            trailing = if (top.isBlowOff) {
+                {
+                    TelemetryPill(
+                        text = "BLOW-OFF",
+                        color = colors.loss,
+                        showDot = true
                     )
                 }
-                if (top.isBlowOff) {
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = colors.loss.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, colors.loss)
-                    ) {
-                        Text(
-                            text = "BLOW-OFF",
-                            style = SchwabQuantTheme.numericTypography.badgeMono,
-                            color = colors.loss,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
+            } else {
+                null
             }
+        )
 
-            LinearProgressIndicator(
-                progress = { (top.stepsCompleted.coerceIn(0, 4)) / 4f },
-                color = colors.loss,
-                trackColor = colors.surfaceElevated,
-                modifier = Modifier.fillMaxWidth()
-            )
+        LinearProgressIndicator(
+            progress = { (top.stepsCompleted.coerceIn(0, 4)) / 4f },
+            color = colors.loss,
+            trackColor = colors.surfaceElevated,
+            modifier = Modifier.fillMaxWidth()
+        )
 
-            top.steps.forEach { step ->
-                LadderStepRow(step = step, positiveColor = colors.loss)
-            }
+        top.steps.forEach { step ->
+            LadderStepRow(step = step, positiveColor = colors.loss)
         }
     }
 }
@@ -757,65 +694,43 @@ private fun SelloffGuardCard(guard: SelloffGuardState) {
         SellingAbatementState.ONE_CLOSE_NO_NEW_LOW -> "1 close off lows (watch)"
         SellingAbatementState.ABATED_2_PLUS_CLOSES -> "2+ closes off lows (abated)"
     }
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.55f)),
-        modifier = Modifier.fillMaxWidth()
+    TerminalCard(
+        borderColor = colors.warning.copy(alpha = 0.55f),
+        accentRailColor = colors.warning
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Avoid Buying Too Early",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.warning
-                )
-                guard.fallingFastLabel?.let { label ->
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = colors.loss.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, colors.loss.copy(alpha = 0.6f))
-                    ) {
-                        Text(
-                            text = label,
-                            style = SchwabQuantTheme.numericTypography.badgeMono,
-                            color = colors.loss,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
+        TerminalSectionHeader(
+            eyebrow = "SELLOFF GUARD",
+            title = "Avoid Buying Too Early",
+            trailing = guard.fallingFastLabel?.let { label ->
+                {
+                    TelemetryPill(
+                        text = label,
+                        color = colors.loss
+                    )
                 }
             }
+        )
+        Text(
+            text = "RSI(14) ${fmt1(guard.rsi14)} • $sellingLabel • ${guard.sessionsRsiAtOrBelow30}d RSI<=30",
+            style = SchwabQuantTheme.numericTypography.tableCell
+        )
+        Text(
+            text = "5d move ${fmt1(guard.fiveDayMovePct)}% vs usual ±${fmt1(guard.usualWeeklyMovePct)}% • Intraday range ${fmt1(guard.intradayRangePct)}%",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (guard.oversoldRecoveryActive || guard.momentumTurnActive) {
+            val flags = buildList {
+                if (guard.oversoldRecoveryActive) add("Oversold recovery (>30)")
+                if (guard.momentumTurnActive) {
+                    add(if (guard.momentumTurnBelow20Dma) "MACD turn (below 20DMA)" else "MACD turn")
+                }
+            }.joinToString(" • ")
             Text(
-                text = "RSI(14) ${fmt1(guard.rsi14)} • $sellingLabel • ${guard.sessionsRsiAtOrBelow30}d RSI<=30",
-                style = SchwabQuantTheme.numericTypography.tableCell
+                text = flags,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary
             )
-            Text(
-                text = "5d move ${fmt1(guard.fiveDayMovePct)}% vs usual ±${fmt1(guard.usualWeeklyMovePct)}% • Intraday range ${fmt1(guard.intradayRangePct)}%",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (guard.oversoldRecoveryActive || guard.momentumTurnActive) {
-                val flags = buildList {
-                    if (guard.oversoldRecoveryActive) add("Oversold recovery (>30)")
-                    if (guard.momentumTurnActive) {
-                        add(if (guard.momentumTurnBelow20Dma) "MACD turn (below 20DMA)" else "MACD turn")
-                    }
-                }.joinToString(" • ")
-                Text(
-                    text = flags,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
-            }
         }
     }
 }
@@ -828,47 +743,25 @@ private fun ExtendedRunCard(extended: ExtendedRunState) {
         ExtendedTier.MEANINGFULLY_STRETCHED -> "Meaningfully Stretched"
         ExtendedTier.SIGNIFICANTLY_EXTENDED -> "Significantly Extended"
     }
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.55f)),
-        modifier = Modifier.fillMaxWidth()
+    TerminalCard(
+        borderColor = colors.warning.copy(alpha = 0.55f),
+        accentRailColor = colors.profit
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Avoid Selling Too Early",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.profit
+        TerminalSectionHeader(
+            eyebrow = "MOMENTUM STRETCH",
+            title = "Avoid Selling Too Early",
+            trailing = {
+                TelemetryPill(
+                    text = tierLabel,
+                    color = colors.warning
                 )
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = colors.warning.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, colors.warning.copy(alpha = 0.6f))
-                ) {
-                    Text(
-                        text = tierLabel,
-                        style = SchwabQuantTheme.numericTypography.badgeMono,
-                        color = colors.warning,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
             }
-            val dma50Sign = if (extended.pctAbove50Dma >= 0.0) "+" else ""
-            Text(
-                text = "RSI(14) ${fmt1(extended.rsi14)} (${extended.consecutiveRsi70Sessions}d >=70) • ${dma50Sign}${fmt1(extended.pctAbove50Dma)}% vs 50DMA • ${fmt1(extended.pctOff20DayHigh)}% off 20D high",
-                style = SchwabQuantTheme.numericTypography.tableCell
-            )
-        }
+        )
+        val dma50Sign = if (extended.pctAbove50Dma >= 0.0) "+" else ""
+        Text(
+            text = "RSI(14) ${fmt1(extended.rsi14)} (${extended.consecutiveRsi70Sessions}d >=70) • ${dma50Sign}${fmt1(extended.pctAbove50Dma)}% vs 50DMA • ${fmt1(extended.pctOff20DayHigh)}% off 20D high",
+            style = SchwabQuantTheme.numericTypography.tableCell
+        )
     }
 }
 
@@ -891,51 +784,41 @@ private fun SupportResistanceBandsCard(report: StockAnalyzerReport) {
         }
     }
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+    TerminalCard {
+        TerminalSectionHeader(
+            eyebrow = "PIVOT CLUSTERS",
+            title = "2-Year Support & Resistance Bands"
+        )
+
+        zones.squeeze?.takeIf { it.isActive }?.let { squeeze ->
+            SqueezeBanner(squeeze = squeeze)
+        }
+
+        if (resistanceToShow.isEmpty() && supportToShow.isEmpty()) {
             Text(
-                text = "2-Year Support & Resistance Bands",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
+                text = "Insufficient pivot clusters in the 2-year window.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-
-            zones.squeeze?.takeIf { it.isActive }?.let { squeeze ->
-                SqueezeBanner(squeeze = squeeze)
-            }
-
-            if (resistanceToShow.isEmpty() && supportToShow.isEmpty()) {
+        } else {
+            if (resistanceToShow.isNotEmpty()) {
                 Text(
-                    text = "Insufficient pivot clusters in the 2-year window.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "Resistance Above / Active",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.loss
                 )
-            } else {
-                if (resistanceToShow.isNotEmpty()) {
-                    Text(
-                        text = "Resistance Above / Active",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.loss
-                    )
-                    resistanceToShow.forEach { band ->
-                        PriceBandRow(band = band, accentColor = colors.loss)
-                    }
+                resistanceToShow.forEach { band ->
+                    PriceBandRow(band = band, accentColor = colors.loss)
                 }
-                if (supportToShow.isNotEmpty()) {
-                    Text(
-                        text = "Support Below",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = colors.profit
-                    )
-                    supportToShow.forEach { band ->
-                        PriceBandRow(band = band, accentColor = colors.profit)
-                    }
+            }
+            if (supportToShow.isNotEmpty()) {
+                Text(
+                    text = "Support Below",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = colors.profit
+                )
+                supportToShow.forEach { band ->
+                    PriceBandRow(band = band, accentColor = colors.profit)
                 }
             }
         }
@@ -1025,45 +908,35 @@ private fun PriceBandRow(
 @Composable
 private fun AnchoredVwapsCard(vwaps: List<AnchoredVwapPoint>) {
     val colors = SchwabQuantTheme.colors
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = "Anchored VWAPs",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
-            )
-            vwaps.forEach { vwap ->
-                val distColor = if (vwap.distancePct >= 0.0) colors.profit else colors.loss
-                val sign = if (vwap.distancePct >= 0.0) "+" else ""
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(text = vwap.anchorType, style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "Anchored ${vwap.anchorDate}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
+    TerminalCard {
+        TerminalSectionHeader(
+            eyebrow = "VOLUME ANCHORS",
+            title = "Anchored VWAPs"
+        )
+        vwaps.forEach { vwap ->
+            val distColor = if (vwap.distancePct >= 0.0) colors.profit else colors.loss
+            val sign = if (vwap.distancePct >= 0.0) "+" else ""
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = vwap.anchorType, style = MaterialTheme.typography.bodyMedium)
                     Text(
-                        text = "$${fmt2(vwap.vwapPrice)} (${sign}${fmt1(vwap.distancePct)}%)",
-                        style = SchwabQuantTheme.numericTypography.tableCell,
-                        fontWeight = FontWeight.SemiBold,
-                        color = distColor,
-                        maxLines = 1,
-                        softWrap = false
+                        text = "Anchored ${vwap.anchorDate}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                Text(
+                    text = "$${fmt2(vwap.vwapPrice)} (${sign}${fmt1(vwap.distancePct)}%)",
+                    style = SchwabQuantTheme.numericTypography.tableCell,
+                    fontWeight = FontWeight.SemiBold,
+                    color = distColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }
@@ -1072,42 +945,32 @@ private fun AnchoredVwapsCard(vwaps: List<AnchoredVwapPoint>) {
 @Composable
 private fun PatternBreaksCard(breaks: List<PatternBreakSignal>) {
     val colors = SchwabQuantTheme.colors
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Text(
-                text = "Recent Pattern Breaks (5 Sessions)",
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.Bold
-            )
-            breaks.forEach { brk ->
-                val color = if (brk.direction.equals("BEARISH", ignoreCase = true)) colors.loss else colors.profit
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = brk.message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = color,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = brk.date,
-                        style = SchwabQuantTheme.numericTypography.badgeMono,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+    TerminalCard {
+        TerminalSectionHeader(
+            eyebrow = "5-SESSION EVENTS",
+            title = "Recent Pattern Breaks"
+        )
+        breaks.forEach { brk ->
+            val color = if (brk.direction.equals("BEARISH", ignoreCase = true)) colors.loss else colors.profit
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = brk.message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = color,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = brk.date,
+                    style = SchwabQuantTheme.numericTypography.badgeMono,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }
@@ -1262,32 +1125,12 @@ private fun RawDataTableSection(
     val hScroll = rememberScrollState()
     val newestFirst = remember(rows) { rows.asReversed() }
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "$symbol Raw Daily Indicators",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "${rows.size} rows (through $asOfDate)",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+    TerminalCard {
+        TerminalSectionHeader(
+            eyebrow = "RAW TELEMETRY · ${rows.size} ROWS",
+            title = "$symbol Daily Indicators",
+            subtitle = "Through $asOfDate",
+            trailing = {
                 Button(
                     onClick = onExportCsv,
                     enabled = rows.isNotEmpty()
@@ -1301,27 +1144,27 @@ private fun RawDataTableSection(
                     Text("Export CSV", maxLines = 1, softWrap = false)
                 }
             }
+        )
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(hScroll)
-            ) {
-                RawTableHeaderRow()
-                HorizontalDivider(color = colors.borderSubtle)
-                val visibleRows = remember(newestFirst) { newestFirst.take(120) }
-                visibleRows.forEach { row ->
-                    RawTableDataRow(row = row)
-                    HorizontalDivider(color = colors.borderSubtle.copy(alpha = 0.4f))
-                }
-                if (newestFirst.size > 120) {
-                    Text(
-                        text = "Showing latest 120 of ${newestFirst.size} sessions in preview. Export CSV for all ${newestFirst.size} rows.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-                }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(hScroll)
+        ) {
+            RawTableHeaderRow()
+            HorizontalDivider(color = colors.borderSubtle)
+            val visibleRows = remember(newestFirst) { newestFirst.take(120) }
+            visibleRows.forEach { row ->
+                RawTableDataRow(row = row)
+                HorizontalDivider(color = colors.borderSubtle.copy(alpha = 0.4f))
+            }
+            if (newestFirst.size > 120) {
+                Text(
+                    text = "Showing latest 120 of ${newestFirst.size} sessions in preview. Export CSV for all ${newestFirst.size} rows.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
             }
         }
     }
@@ -1429,116 +1272,78 @@ private fun ChandelierExitTelemetryCard(
         "Warming"
     }
 
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth()
+    TerminalCard(
+        borderColor = phaseColor.copy(alpha = 0.45f),
+        accentRailColor = phaseColor
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Chandelier Exit (Read-Only)",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
+        TerminalSectionHeader(
+            eyebrow = "TRAILING EXIT",
+            title = "Chandelier Exit (Read-Only)",
+            trailing = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = provenanceColor.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, provenanceColor.copy(alpha = 0.55f))
-                    ) {
-                        Text(
-                            text = provenanceLabel,
-                            style = SchwabQuantTheme.numericTypography.badgeMono,
-                            color = provenanceColor,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = phaseColor.copy(alpha = 0.14f),
-                        border = BorderStroke(1.dp, phaseColor.copy(alpha = 0.55f))
-                    ) {
-                        Text(
-                            text = phaseLabel,
-                            style = SchwabQuantTheme.numericTypography.badgeMono,
-                            color = phaseColor,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
+                    TelemetryPill(text = provenanceLabel, color = provenanceColor)
+                    TelemetryPill(text = phaseLabel, color = phaseColor, showDot = true)
                 }
             }
+        )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                FilterChip(
-                    selected = telemetry.anchorMode == ChandelierAnchorMode.HIGHEST_CLOSE,
-                    onClick = { onSelectAnchorMode(ChandelierAnchorMode.HIGHEST_CLOSE) },
-                    label = { Text(closeAnchorLabel) }
-                )
-                FilterChip(
-                    selected = telemetry.anchorMode == ChandelierAnchorMode.HIGHEST_HIGH,
-                    onClick = { onSelectAnchorMode(ChandelierAnchorMode.HIGHEST_HIGH) },
-                    label = { Text(extremeAnchorLabel) }
-                )
-            }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = telemetry.anchorMode == ChandelierAnchorMode.HIGHEST_CLOSE,
+                onClick = { onSelectAnchorMode(ChandelierAnchorMode.HIGHEST_CLOSE) },
+                label = { Text(closeAnchorLabel) }
+            )
+            FilterChip(
+                selected = telemetry.anchorMode == ChandelierAnchorMode.HIGHEST_HIGH,
+                onClick = { onSelectAnchorMode(ChandelierAnchorMode.HIGHEST_HIGH) },
+                label = { Text(extremeAnchorLabel) }
+            )
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TelemetryMetricTile(
-                    label = "Active Stop",
-                    value = "$${fmt2(telemetry.activeStop)}",
-                    valueColor = phaseColor,
-                    modifier = Modifier.weight(1f)
-                )
-                TelemetryMetricTile(
-                    label = "Stop Dist",
-                    value = distText,
-                    modifier = Modifier.weight(1f)
-                )
-                TelemetryMetricTile(
-                    label = "Peak R",
-                    value = "${fmt2(telemetry.peakR)}R",
-                    modifier = Modifier.weight(1f)
-                )
-            }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TelemetryMetricTile(
+                label = "Active Stop",
+                value = "$${fmt2(telemetry.activeStop)}",
+                valueColor = phaseColor,
+                modifier = Modifier.weight(1f)
+            )
+            TelemetryMetricTile(
+                label = "Stop Dist",
+                value = distText,
+                modifier = Modifier.weight(1f)
+            )
+            TelemetryMetricTile(
+                label = "Peak R",
+                value = "${fmt2(telemetry.peakR)}R",
+                modifier = Modifier.weight(1f)
+            )
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                TelemetryMetricTile(
-                    label = "Active k",
-                    value = "${fmt1(telemetry.activeK)}x",
-                    modifier = Modifier.weight(1f)
-                )
-                TelemetryMetricTile(
-                    label = "ATR(${telemetry.atrPeriod})",
-                    value = atrText,
-                    modifier = Modifier.weight(1f)
-                )
-                TelemetryMetricTile(
-                    label = "Side",
-                    value = telemetry.side.name,
-                    modifier = Modifier.weight(1f)
-                )
-            }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TelemetryMetricTile(
+                label = "Active k",
+                value = "${fmt1(telemetry.activeK)}x",
+                modifier = Modifier.weight(1f)
+            )
+            TelemetryMetricTile(
+                label = "ATR(${telemetry.atrPeriod})",
+                value = atrText,
+                modifier = Modifier.weight(1f)
+            )
+            TelemetryMetricTile(
+                label = "Side",
+                value = telemetry.side.name,
+                modifier = Modifier.weight(1f)
+            )
         }
     }
 }

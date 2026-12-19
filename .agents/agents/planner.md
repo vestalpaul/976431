@@ -22,6 +22,7 @@ Before decomposing any task, read:
 - `.agents/brain/activeContext.md`
 - `.agents/brain/constraints.md`
 - `.agents/brain/testOracle.md`
+- `.agents/brain/architectureMap.md`
 - `SCHWAB_API_REFERENCE.md` (whenever Schwab REST, OAuth 2.0, Order JSON, OCC symbols, or WSS Streamer contracts are touched)
 
 ## Decomposition Rules

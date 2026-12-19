@@ -32,6 +32,7 @@ You are the **Primary Orchestrator** for `SchwabQuantAndroid`. Execute the reque
    - Whenever any `scripts/*.ps1` files were modified, run PowerShell AST syntax validation (`[System.Management.Automation.Language.Parser]::ParseFile`) and confirm `0` parse errors on every modified script.
    - Run `.\scripts\gradlew-fast.ps1` **sequentially** (`:app:compileDebugKotlin :app:testDebugUnitTest :app:lintDebug --console=plain`) and paste the last 20 lines of terminal output.
    - Independently check modified files against `AGENTS.md` Protected Critical-Path Files and frozen Room schemas (`1.json`–`7.json`), echoing `@planner`'s Gate B mode in `[accepted]` and **auto-escalating `Mode B` to `Mode A: Full Audit`** if any Protected Critical-Path File or frozen schema was touched.
+   - Upon `[accepted]`, overwrite `.agents/brain/gateBHandoff.md` (`<= 25` lines: active Gate B mode, prior findings if any, Gate A suite/test stamp, Protected Files touched, exact modified `path:line` ranges) so the fresh Gate B thread reads exact targets on Turn 1.
 3. If `@verifier` returns `[rejected]`, route the exact `path:line` fixes back to the owning `@implementer` track and re-run Phase 3. Proceed only on `[accepted]`.
 
 ## Phase 4: Gate B Trading & Security Audit (`@schwab-safety-auditor`)

@@ -50,6 +50,10 @@ import com.schwabquant.app.domain.model.MarketRegime
 import com.schwabquant.app.domain.model.PortfolioDirective
 import com.schwabquant.app.domain.model.SignalStatus
 import com.schwabquant.app.presentation.components.DeepAnalysisButton
+import com.schwabquant.app.presentation.components.QuantConcept
+import com.schwabquant.app.presentation.components.TelemetryPill
+import com.schwabquant.app.presentation.components.TerminalCard
+import com.schwabquant.app.presentation.components.TerminalSectionHeader
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
 import java.util.Locale
 
@@ -83,30 +87,21 @@ fun RegimeChecklistScreen(
                 modifier = Modifier.fillMaxSize()
             ) {
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Bear-Market 6-Signal Checklist",
-                                style = MaterialTheme.typography.headlineSmall
-                            )
-                            Text(
-                                text = if (state.evaluation?.isDemoData == true) {
-                                    "Offline Demo Snapshot (${state.evaluation?.demoPreset?.label ?: "Preset"})"
-                                } else {
-                                    "Live Schwab Macro & Core-25 Breadth"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                    TerminalSectionHeader(
+                        eyebrow = "MACRO GATE · 6 SIGNALS",
+                        title = "Market Regime Checklist",
+                        subtitle = if (state.evaluation?.isDemoData == true) {
+                            "Offline Demo Snapshot (${state.evaluation?.demoPreset?.label ?: "Preset"})"
+                        } else {
+                            "Live Schwab Macro & Core-25 Breadth"
+                        },
+                        helpConcept = QuantConcept.REGIME_CHECKLIST,
+                        trailing = if (state.evaluation?.isDemoData == true) {
+                            { DemoDataBadge() }
+                        } else {
+                            null
                         }
-                        if (state.evaluation?.isDemoData == true) {
-                            DemoDataBadge()
-                        }
-                    }
+                    )
                 }
 
                 item {
@@ -177,18 +172,11 @@ fun RegimeChecklistScreen(
 
 @Composable
 private fun DemoDataBadge() {
-    Surface(
-        shape = RoundedCornerShape(6.dp),
-        color = SchwabQuantTheme.colors.shadowBannerBg,
-        border = BorderStroke(1.dp, SchwabQuantTheme.colors.warning)
-    ) {
-        Text(
-            text = "DEMO DATA",
-            style = SchwabQuantTheme.numericTypography.badgeMono,
-            color = SchwabQuantTheme.colors.warning,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-        )
-    }
+    TelemetryPill(
+        text = "DEMO DATA",
+        color = SchwabQuantTheme.colors.warning,
+        showDot = true
+    )
 }
 
 @Composable
@@ -204,80 +192,76 @@ private fun RegimeSummaryBannerCard(
         MarketRegime.CONFIRMED_BEAR -> colors.loss
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        border = BorderStroke(1.dp, regimeColor.copy(alpha = 0.6f))
+    TerminalCard(
+        borderColor = regimeColor.copy(alpha = 0.55f),
+        accentRailColor = regimeColor,
+        contentPadding = 16.dp
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = evaluation.regime.label.uppercase(Locale.US),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = regimeColor,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "${evaluation.amberCount} Warning (AMBER) • Target Cash ${evaluation.regime.cashReserveTarget}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = "${evaluation.redCount} / ${evaluation.totalSignals} RED",
-                        style = SchwabQuantTheme.numericTypography.priceMedium,
-                        color = regimeColor
-                    )
-                    Text(
-                        text = "Weighted ${String.format(Locale.US, "%.1f", evaluation.weightedScore)} / 6.0",
-                        style = SchwabQuantTheme.numericTypography.badgeMono,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // 6-Segment visual gauge matching strict signals
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                evaluation.signals.forEach { sig ->
-                    val segColor = statusColor(sig.status)
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(4.dp))
-                            .background(segColor)
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onRefresh,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Refresh")
-                }
-                DeepAnalysisButton(
-                    label = "Deep Analysis",
-                    onClick = onGeminiHandoff,
-                    modifier = Modifier.weight(1.3f)
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = evaluation.regime.label.uppercase(Locale.US),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = regimeColor,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "${evaluation.amberCount} Warning (Amber) · Target Cash ${evaluation.regime.cashReserveTarget}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "${evaluation.redCount} / ${evaluation.totalSignals} RED",
+                    style = SchwabQuantTheme.numericTypography.priceMedium,
+                    color = regimeColor
+                )
+                Text(
+                    text = "Weighted ${String.format(Locale.US, "%.1f", evaluation.weightedScore)} / 6.0",
+                    style = SchwabQuantTheme.numericTypography.badgeMono,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // 6-Segment visual gauge matching strict signals
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            evaluation.signals.forEach { sig ->
+                val segColor = statusColor(sig.status)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(segColor)
+                )
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedButton(
+                onClick = onRefresh,
+                modifier = Modifier.weight(1f)
+            ) {
+                Text("Refresh")
+            }
+            DeepAnalysisButton(
+                label = "Deep Analysis",
+                onClick = onGeminiHandoff,
+                modifier = Modifier.weight(1.3f)
+            )
         }
     }
 }
@@ -285,64 +269,60 @@ private fun RegimeSummaryBannerCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PortfolioDirectiveCard(directive: PortfolioDirective) {
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = SchwabQuantTheme.colors.surfaceElevated
-        ),
-        border = BorderStroke(1.dp, SchwabQuantTheme.colors.borderSubtle),
-        modifier = Modifier.fillMaxWidth()
+    TerminalCard(
+        containerColor = SchwabQuantTheme.colors.surfaceElevated,
+        accentRailColor = MaterialTheme.colorScheme.primary,
+        contentPadding = 14.dp
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        Text(
+            text = "PLAYBOOK DIRECTIVE",
+            style = SchwabQuantTheme.numericTypography.sectionTag,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            text = directive.headline,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.SemiBold
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
-                text = "PORTFOLIO DIRECTIVE",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary
+                text = "Cash Target: ${directive.cashReserveTarget}",
+                style = SchwabQuantTheme.numericTypography.tableCell,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false
             )
             Text(
-                text = directive.headline,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold
+                text = "Short Δ: ${directive.shortDeltaGuidance}",
+                style = SchwabQuantTheme.numericTypography.tableCell,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false
             )
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Text(
-                    text = "Cash Target: ${directive.cashReserveTarget}",
-                    style = SchwabQuantTheme.numericTypography.tableCell,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Text(
-                    text = "Short Δ: ${directive.shortDeltaGuidance}",
-                    style = SchwabQuantTheme.numericTypography.tableCell,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
+        }
+        Text(
+            text = "Favor: ${directive.favoredStrategies.joinToString(", ")}",
+            style = MaterialTheme.typography.bodySmall,
+            color = SchwabQuantTheme.colors.profit
+        )
+        Text(
+            text = "Guardrails: ${directive.haltOrAvoidStrategies.joinToString(", ")}",
+            style = MaterialTheme.typography.bodySmall,
+            color = SchwabQuantTheme.colors.loss
+        )
+        HorizontalDivider(
+            color = SchwabQuantTheme.colors.borderSubtle,
+            modifier = Modifier.padding(vertical = 2.dp)
+        )
+        directive.actionBullets.forEach { bullet ->
             Text(
-                text = "Favor: ${directive.favoredStrategies.joinToString(", ")}",
-                style = MaterialTheme.typography.bodySmall,
-                color = SchwabQuantTheme.colors.profit
+                text = "• $bullet",
+                style = MaterialTheme.typography.bodySmall
             )
-            Text(
-                text = "Guardrails: ${directive.haltOrAvoidStrategies.joinToString(", ")}",
-                style = MaterialTheme.typography.bodySmall,
-                color = SchwabQuantTheme.colors.loss
-            )
-            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-            directive.actionBullets.forEach { bullet ->
-                Text(
-                    text = "• $bullet",
-                    style = MaterialTheme.typography.bodySmall
-                )
-            }
         }
     }
 }
@@ -351,84 +331,71 @@ private fun PortfolioDirectiveCard(directive: PortfolioDirective) {
 private fun SignalChecklistCard(signal: BearSignalEvaluation) {
     val badgeColor = statusColor(signal.status)
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        border = BorderStroke(1.dp, SchwabQuantTheme.colors.borderSubtle)
+    TerminalCard(
+        accentRailColor = badgeColor,
+        contentPadding = 14.dp
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        text = "#${signal.id.number} ${signal.id.title}",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant
-                    ) {
-                        Text(
-                            text = signal.id.tickerTag,
-                            style = SchwabQuantTheme.numericTypography.badgeMono,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-
+                Text(
+                    text = "#${signal.id.number} ${signal.id.title}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold
+                )
                 Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = badgeColor.copy(alpha = 0.16f),
-                    border = BorderStroke(1.dp, badgeColor)
+                    shape = RoundedCornerShape(4.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant
                 ) {
                     Text(
-                        text = signal.status.label,
+                        text = signal.id.tickerTag,
                         style = SchwabQuantTheme.numericTypography.badgeMono,
-                        color = badgeColor,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = signal.currentValueFormatted,
-                    style = SchwabQuantTheme.numericTypography.metricValue,
-                    color = badgeColor
-                )
-                Text(
-                    text = signal.referenceFormatted,
-                    style = SchwabQuantTheme.numericTypography.tableCell,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            TelemetryPill(
+                text = signal.status.label,
+                color = badgeColor,
+                showDot = true
+            )
+        }
 
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
             Text(
-                text = "Delta: ${signal.deltaFromTriggerFormatted}",
+                text = signal.currentValueFormatted,
+                style = SchwabQuantTheme.numericTypography.metricValue,
+                color = badgeColor
+            )
+            Text(
+                text = signal.referenceFormatted,
                 style = SchwabQuantTheme.numericTypography.tableCell,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-
-            Spacer(modifier = Modifier.height(1.dp))
-            Text(
-                text = signal.interpretation,
-                style = MaterialTheme.typography.bodySmall
-            )
         }
+
+        Text(
+            text = "Distance to Trigger: ${signal.deltaFromTriggerFormatted}",
+            style = SchwabQuantTheme.numericTypography.tableCell,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Text(
+            text = signal.interpretation,
+            style = MaterialTheme.typography.bodySmall
+        )
     }
 }
 

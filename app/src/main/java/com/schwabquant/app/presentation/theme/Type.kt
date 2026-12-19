@@ -51,6 +51,14 @@ data class SchwabQuantNumericTypography(
         lineHeight = 14.sp,
         letterSpacing = 0.5.sp,
         fontFeatureSettings = "tnum"
+    ),
+    val sectionTag: TextStyle = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontWeight = FontWeight.Bold,
+        fontSize = 10.sp,
+        lineHeight = 14.sp,
+        letterSpacing = 1.1.sp,
+        fontFeatureSettings = "tnum"
     )
 )
 

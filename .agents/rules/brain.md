@@ -13,6 +13,7 @@ description: Always-on lean brain rule, safety gates, and writeback protocol for
 - Read `.agents/brain/testOracle.md` BEFORE modifying Kotlin, Compose, Room, or order code.
 - Read `.agents/brain/runtimeEnv.md` BEFORE running Gradle, ADB, or emulator commands.
 - Consult `SCHWAB_API_REFERENCE.md` BEFORE editing Schwab REST, OAuth 2.0, Order JSON, OCC symbol, or WebSocket Streamer code.
+- Read `.agents/brain/architectureMap.md` BEFORE planning, refactoring, or locating canonical seams across Market Data, Portfolio/PMCC, Chart/Studies, Orders, thinkScript, or Sentinel.
 
 ## Confidence Bounding
 - **<70% confidence:** STOP. Inspect more files or ask the user before editing.
@@ -31,4 +32,5 @@ description: Always-on lean brain rule, safety gates, and writeback protocol for
 ## End-of-Task Writeback
 - Update `.agents/brain/activeContext.md` after completed work (keep a sliding window of `<= 10` entries and stay `<= 4,096` bytes).
 - Record failure lessons in `.agents/brain/constraints.md` (`<= 4,096` bytes) using **Rule / Break Condition / Maintenance Tax**.
+- Update `.agents/brain/architectureMap.md` only when a milestone adds, moves, or deletes a canonical deep-module seam.
 - Never create `myStory.md` or `decisionsMade.md` files.

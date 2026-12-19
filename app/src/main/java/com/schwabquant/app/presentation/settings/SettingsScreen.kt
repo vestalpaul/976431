@@ -73,6 +73,10 @@ import com.schwabquant.app.core.security.BiometricHardwareStatus
 import com.schwabquant.app.core.security.TokenExpiryTier
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.presentation.components.ChartTimezonePickerSheet
+import com.schwabquant.app.presentation.components.QuantConcept
+import com.schwabquant.app.presentation.components.TelemetryPill
+import com.schwabquant.app.presentation.components.TerminalCard
+import com.schwabquant.app.presentation.components.TerminalSectionHeader
 import com.schwabquant.app.presentation.theme.AppThemeType
 import com.schwabquant.app.presentation.theme.SchwabQuantPalettes
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
@@ -120,53 +124,40 @@ fun SettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "Settings & Safety Controls",
-                style = MaterialTheme.typography.headlineMedium,
-                modifier = Modifier.weight(1f)
-            )
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
-                shape = MaterialTheme.shapes.small
-            ) {
-                Text(
+        TerminalSectionHeader(
+            eyebrow = "CONFIGURATION & SAFETY",
+            title = "Settings & Safety Controls",
+            helpConcept = QuantConcept.EXECUTION_MODE,
+            trailing = {
+                TelemetryPill(
                     text = BuildConfig.APP_VERSION_LABEL,
-                    style = SchwabQuantTheme.numericTypography.badgeMono,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
-        }
+        )
 
         // Execution Mode Switch (SHADOW MODE vs LIVE SCHWAB EXECUTION)
         val isLive = state.executionMode == ExecutionMode.LIVE
-        Card(
-            colors = CardDefaults.cardColors(
-                containerColor = if (isLive) {
-                    SchwabQuantTheme.colors.liveBannerBg
-                } else {
-                    MaterialTheme.colorScheme.surface
-                }
-            ),
-            border = BorderStroke(
-                width = 1.dp,
-                color = if (isLive) {
-                    SchwabQuantTheme.colors.loss
-                } else {
-                    SchwabQuantTheme.colors.borderSubtle
-                }
-            ),
-            modifier = Modifier.fillMaxWidth()
+        TerminalCard(
+            containerColor = if (isLive) {
+                SchwabQuantTheme.colors.liveBannerBg
+            } else {
+                MaterialTheme.colorScheme.surface
+            },
+            borderColor = if (isLive) {
+                SchwabQuantTheme.colors.loss
+            } else {
+                SchwabQuantTheme.colors.borderSubtle
+            },
+            accentRailColor = if (isLive) {
+                SchwabQuantTheme.colors.loss
+            } else {
+                SchwabQuantTheme.colors.warning
+            },
+            contentPadding = 16.dp
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -231,19 +222,12 @@ fun SettingsScreen(
         )
 
         // Chart Display Timezone Selector
-        Card(
-            colors = CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.surface
-            ),
-            border = BorderStroke(1.dp, SchwabQuantTheme.colors.borderSubtle),
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable { showChartTimezoneSheet = true }
+        TerminalCard(
+            contentPadding = 14.dp,
+            onClick = { showChartTimezoneSheet = true }
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -261,19 +245,10 @@ fun SettingsScreen(
                     )
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = MaterialTheme.shapes.small
-                ) {
-                    Text(
-                        text = "${state.chartTimezone.shortBadge} · ${state.chartTimezone.utcOffsetLabel}",
-                        style = SchwabQuantTheme.numericTypography.badgeMono,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
+                TelemetryPill(
+                    text = "${state.chartTimezone.shortBadge} · ${state.chartTimezone.utcOffsetLabel}",
+                    color = MaterialTheme.colorScheme.primary
+                )
             }
         }
 
@@ -287,39 +262,32 @@ fun SettingsScreen(
 
         // 5-Theme Instant Hot-Swap Selector
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = "Appearance — 5-Theme Quant Engine",
-                style = MaterialTheme.typography.titleMedium
+            TerminalSectionHeader(
+                eyebrow = "APPEARANCE",
+                title = "5-Theme Quant Engine"
             )
             AppThemeType.entries.forEach { theme ->
                 val selected = theme == state.selectedTheme
                 val scheme = SchwabQuantPalettes.colorSchemeFor(theme)
                 val ext = SchwabQuantPalettes.extendedColorsFor(theme)
 
-                Card(
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        }
-                    ),
-                    border = BorderStroke(
-                        width = if (selected) 1.5.dp else 1.dp,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            SchwabQuantTheme.colors.borderSubtle
-                        }
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { viewModel.selectTheme(theme) }
+                TerminalCard(
+                    containerColor = if (selected) {
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                    } else {
+                        MaterialTheme.colorScheme.surface
+                    },
+                    borderColor = if (selected) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        SchwabQuantTheme.colors.borderSubtle
+                    },
+                    accentRailColor = if (selected) MaterialTheme.colorScheme.primary else null,
+                    contentPadding = 14.dp,
+                    onClick = { viewModel.selectTheme(theme) }
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {

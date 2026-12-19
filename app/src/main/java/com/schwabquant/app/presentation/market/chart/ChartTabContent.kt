@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.schwabquant.app.core.quant.ChartTimeframe
 import com.schwabquant.app.domain.model.ExecutionMode
+import com.schwabquant.app.presentation.components.TelemetryPill
 import com.schwabquant.app.presentation.market.MarketDataOrigin
 import com.schwabquant.app.presentation.market.MarketDetailUiState
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
@@ -105,7 +106,7 @@ fun ChartTabContent(
                     }
                 }
                 Surface(
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(6.dp),
                     color = SchwabQuantTheme.colors.surfaceElevated,
                     border = BorderStroke(1.dp, SchwabQuantTheme.colors.borderSubtle),
                     modifier = Modifier.clickable(onClick = onOpenTimezonePicker)
@@ -116,7 +117,7 @@ fun ChartTabContent(
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         softWrap = false,
-                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                     )
                 }
                 ChartDataProvenanceBadge(
@@ -418,21 +419,12 @@ private fun ChartDataProvenanceBadge(
         chartDataOrigin == MarketDataOrigin.DEMO -> SchwabQuantTheme.colors.warning
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    Surface(
-        shape = RoundedCornerShape(4.dp),
-        color = feedColor.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, feedColor),
+    TelemetryPill(
+        text = feedText,
+        color = feedColor,
+        showDot = isChartStreamingLive,
         modifier = modifier
-    ) {
-        Text(
-            text = feedText,
-            style = SchwabQuantTheme.numericTypography.badgeMono,
-            color = feedColor,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-        )
-    }
+    )
 }
 
 @Composable
@@ -441,45 +433,23 @@ private fun ExecutionModeCompactPill(
     modifier: Modifier = Modifier
 ) {
     val isLive = executionMode == ExecutionMode.LIVE
-    val badgeBg = if (isLive) SchwabQuantTheme.colors.liveBannerBg else SchwabQuantTheme.colors.shadowBannerBg
     val badgeFg = if (isLive) SchwabQuantTheme.colors.liveBannerFg else SchwabQuantTheme.colors.shadowBannerFg
-    Surface(
-        shape = RoundedCornerShape(4.dp),
-        color = badgeBg,
-        border = BorderStroke(1.dp, badgeFg.copy(alpha = 0.65f)),
+    TelemetryPill(
+        text = if (isLive) "LIVE" else "SHADOW",
+        color = badgeFg,
+        showDot = isLive,
         modifier = modifier
-    ) {
-        Text(
-            text = if (isLive) "LIVE" else "SHADOW",
-            style = SchwabQuantTheme.numericTypography.badgeMono,
-            fontWeight = FontWeight.Bold,
-            color = badgeFg,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-        )
-    }
+    )
 }
 
 @Composable
 private fun DemoDataCompactPill(modifier: Modifier = Modifier) {
-    val warningColor = SchwabQuantTheme.colors.warning
-    Surface(
-        shape = RoundedCornerShape(4.dp),
-        color = warningColor.copy(alpha = 0.16f),
-        border = BorderStroke(1.dp, warningColor.copy(alpha = 0.65f)),
+    TelemetryPill(
+        text = "DEMO",
+        color = SchwabQuantTheme.colors.warning,
+        showDot = true,
         modifier = modifier
-    ) {
-        Text(
-            text = "DEMO",
-            style = SchwabQuantTheme.numericTypography.badgeMono,
-            fontWeight = FontWeight.Bold,
-            color = warningColor,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-        )
-    }
+    )
 }
 
 @Composable
@@ -575,15 +545,9 @@ private fun CrosshairTelemetryStrip(state: MarketDetailUiState) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (o != null && h != null && l != null && c != null) {
-                        "O ${fmt2(o)}  H ${fmt2(h)}  L ${fmt2(l)}  C ${fmt2(c)}"
-                    } else {
-                        "Touch & hold chart for OHLCV crosshair"
-                    },
-                    style = SchwabQuantTheme.numericTypography.greekValue,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    softWrap = false
+                    text = if (legend.isHovering) "CROSSHAIR" else "OHLCV TELEMETRY",
+                    style = SchwabQuantTheme.numericTypography.sectionTag,
+                    color = MaterialTheme.colorScheme.primary
                 )
                 if (v != null) {
                     Text(
@@ -595,6 +559,17 @@ private fun CrosshairTelemetryStrip(state: MarketDetailUiState) {
                     )
                 }
             }
+            Text(
+                text = if (o != null && h != null && l != null && c != null) {
+                    "O ${fmt2(o)}  H ${fmt2(h)}  L ${fmt2(l)}  C ${fmt2(c)}"
+                } else {
+                    "Touch & hold chart for OHLCV crosshair"
+                },
+                style = SchwabQuantTheme.numericTypography.greekValue,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false
+            )
             if (legend.items.isNotEmpty() || (legend.isHovering && !legend.timestampLabel.isNullOrBlank())) {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),

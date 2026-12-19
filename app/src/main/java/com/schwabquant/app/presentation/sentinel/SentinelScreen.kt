@@ -75,6 +75,11 @@ import com.schwabquant.app.domain.model.SentinelRuleStatus
 import com.schwabquant.app.domain.model.SentinelRuleType
 import com.schwabquant.app.domain.model.SentinelTrailingMode
 import com.schwabquant.app.domain.usecase.MarketSessionWindow
+import com.schwabquant.app.presentation.components.QuantConcept
+import com.schwabquant.app.presentation.components.TelemetryPill
+import com.schwabquant.app.presentation.components.TerminalCard
+import com.schwabquant.app.presentation.components.TerminalMetricTile
+import com.schwabquant.app.presentation.components.TerminalSectionHeader
 import com.schwabquant.app.presentation.components.WorkingOrdersAndAuditCard
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
 import java.math.BigDecimal
@@ -114,24 +119,12 @@ fun SentinelScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "24/5 Sentinel & Order Desk",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "Anti-Stop-Hunt Streamer • Boundary-Safe SEAMLESS Exits",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+            TerminalSectionHeader(
+                eyebrow = "24/5 PROTECTION",
+                title = "Sentinel & Order Desk",
+                subtitle = "Anti-Wick Streamer · Boundary-Safe Exits",
+                helpConcept = QuantConcept.SENTINEL_ENGINE
+            )
         }
 
         // 1. Sentinel Status Header Card
@@ -353,83 +346,79 @@ private fun SentinelStatusHeaderCard(
 
     val heartbeatText = state.heartbeatAgeSeconds?.let { "${it}s ago" } ?: "—"
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = colors.surfaceElevated),
-        border = BorderStroke(1.dp, colors.borderSubtle)
+    TerminalCard(
+        containerColor = colors.surfaceElevated,
+        accentRailColor = connColor,
+        contentPadding = 14.dp
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                StatusPill(
-                    text = state.connectionState.name.replace('_', ' '),
-                    color = connColor
-                )
-                StatusPill(
-                    text = state.activeSession.shortLabel,
-                    color = sessionColor
-                )
-            }
+            TelemetryPill(
+                text = state.connectionState.name.replace('_', ' '),
+                color = connColor,
+                showDot = true
+            )
+            TelemetryPill(
+                text = state.activeSession.shortLabel,
+                color = sessionColor
+            )
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                MetricCol(label = "SERVICE", value = if (state.serviceStatus.isServiceRunning) "RUNNING" else "STOPPED")
-                MetricCol(label = "ARMED", value = armedCount.toString())
-                MetricCol(label = "HEARTBEAT", value = heartbeatText)
-                MetricCol(
-                    label = "EXIT ROUTING",
-                    value = if (state.activeSession.allowsAutomatedExecution) "SEAMLESS" else "ALERT ONLY"
-                )
-            }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            MetricCol(label = "SERVICE", value = if (state.serviceStatus.isServiceRunning) "RUNNING" else "STOPPED")
+            MetricCol(label = "ARMED", value = armedCount.toString())
+            MetricCol(label = "HEARTBEAT", value = heartbeatText)
+            MetricCol(
+                label = "EXIT ROUTING",
+                value = if (state.activeSession.allowsAutomatedExecution) "SEAMLESS" else "ALERT ONLY"
+            )
+        }
 
-            state.serviceStatus.disconnectReason?.let { errReason ->
-                Text(
-                    text = errReason,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.loss
-                )
-            }
+        state.serviceStatus.disconnectReason?.let { errReason ->
+            Text(
+                text = errReason,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.loss
+            )
+        }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (state.serviceStatus.isServiceRunning) {
-                    OutlinedButton(
-                        onClick = onStop,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Stop Monitor")
-                    }
-                } else {
-                    Button(
-                        onClick = onStart,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Start Sentinel")
-                    }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (state.serviceStatus.isServiceRunning) {
+                OutlinedButton(
+                    onClick = onStop,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Filled.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Stop Monitor")
                 }
+            } else {
+                Button(
+                    onClick = onStart,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Start Sentinel")
+                }
+            }
 
-                if (armedCount > 0) {
-                    OutlinedButton(
-                        onClick = onDisarmAll,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.loss),
-                        border = BorderStroke(1.dp, colors.loss.copy(alpha = 0.6f))
-                    ) {
-                        Text("Disarm All")
-                    }
+            if (armedCount > 0) {
+                OutlinedButton(
+                    onClick = onDisarmAll,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.loss),
+                    border = BorderStroke(1.dp, colors.loss.copy(alpha = 0.6f))
+                ) {
+                    Text("Disarm All")
                 }
             }
         }
@@ -458,66 +447,83 @@ private fun SentinelRuleCard(
         SentinelRuleStatus.PAUSED -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        border = BorderStroke(1.dp, colors.borderSubtle)
+    TerminalCard(
+        accentRailColor = statusColor,
+        contentPadding = 14.dp
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = rule.symbol,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    StatusPill(text = rule.ruleType.shortTag, color = MaterialTheme.colorScheme.primary)
-                    StatusPill(text = rule.status.label.replace('_', ' '), color = statusColor)
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(
-                        checked = rule.status == SentinelRuleStatus.ARMED,
-                        enabled = !isModeMismatch && rule.status != SentinelRuleStatus.EXECUTING,
-                        onCheckedChange = { onToggleArmed() }
-                    )
-                    IconButton(
-                        onClick = onDelete,
-                        enabled = !isModeMismatch && rule.status != SentinelRuleStatus.EXECUTING,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Delete,
-                            contentDescription = "Delete rule",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-
-            if (isModeMismatch) {
-                StatusPill(
-                    text = "${rule.executionMode.name} RULE — INACTIVE IN ${activeExecutionMode.name} MODE",
-                    color = colors.warning
+                Text(
+                    text = rule.symbol,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
                 )
+                StatusPill(text = rule.ruleType.shortTag, color = MaterialTheme.colorScheme.primary)
+                StatusPill(text = rule.status.label.replace('_', ' '), color = statusColor)
             }
 
-            // Trigger & Anti-Stop-Hunt Parameters
-            Text(
-                text = "Trigger $${rule.triggerPrice.toPlainString()} • Qty ${rule.quantity} • Collar ${fmt2(rule.slippageCollarPct)}% • Hold ${rule.holdSeconds}s / ${rule.minConsecutiveTicks}t • MaxSpread ${fmt2(rule.maxSpreadPct)}%",
-                style = SchwabQuantTheme.numericTypography.tableCell,
-                color = MaterialTheme.colorScheme.onSurface
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(
+                    checked = rule.status == SentinelRuleStatus.ARMED,
+                    enabled = !isModeMismatch && rule.status != SentinelRuleStatus.EXECUTING,
+                    onCheckedChange = { onToggleArmed() }
+                )
+                IconButton(
+                    onClick = onDelete,
+                    enabled = !isModeMismatch && rule.status != SentinelRuleStatus.EXECUTING,
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Delete,
+                        contentDescription = "Delete rule",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        if (isModeMismatch) {
+            StatusPill(
+                text = "${rule.executionMode.name} RULE — INACTIVE IN ${activeExecutionMode.name} MODE",
+                color = colors.warning
             )
+        }
+
+        // Structured Trigger & Anti-Stop-Hunt Parameters
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TerminalMetricTile(
+                label = "Trigger",
+                value = "$${rule.triggerPrice.toPlainString()}",
+                hint = "${rule.quantity} sh",
+                modifier = Modifier.weight(1f)
+            )
+            TerminalMetricTile(
+                label = "Anti-Wick Hold",
+                value = "${rule.holdSeconds}s / ${rule.minConsecutiveTicks}t",
+                modifier = Modifier.weight(1f)
+            )
+            TerminalMetricTile(
+                label = "Spread Guard",
+                value = "${fmt2(rule.maxSpreadPct)}%",
+                modifier = Modifier.weight(0.95f)
+            )
+            TerminalMetricTile(
+                label = "Collar",
+                value = "${fmt2(rule.slippageCollarPct)}%",
+                modifier = Modifier.weight(0.85f)
+            )
+        }
 
             if (rule.trailingMode == SentinelTrailingMode.CHANDELIER) {
                 val chState = rule.chandelierState
@@ -626,7 +632,6 @@ private fun SentinelRuleCard(
                     )
                 }
             }
-        }
     }
 }
 
@@ -1303,20 +1308,7 @@ private fun StatusPill(
     text: String,
     color: Color
 ) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = color.copy(alpha = 0.14f),
-        border = BorderStroke(1.dp, color.copy(alpha = 0.55f))
-    ) {
-        Text(
-            text = text,
-            style = SchwabQuantTheme.numericTypography.badgeMono,
-            color = color,
-            maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-        )
-    }
+    TelemetryPill(text = text, color = color)
 }
 
 @Composable

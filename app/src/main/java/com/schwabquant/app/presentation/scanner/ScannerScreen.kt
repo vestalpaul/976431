@@ -74,6 +74,11 @@ import com.schwabquant.app.domain.model.MarketRegime
 import com.schwabquant.app.domain.model.StrategyCandidate
 import com.schwabquant.app.domain.model.StrategyFilterChip
 import com.schwabquant.app.domain.model.Watchlist
+import com.schwabquant.app.presentation.components.QuantConcept
+import com.schwabquant.app.presentation.components.TelemetryPill
+import com.schwabquant.app.presentation.components.TerminalCard
+import com.schwabquant.app.presentation.components.TerminalMetricTile
+import com.schwabquant.app.presentation.components.TerminalSectionHeader
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
 import java.util.Locale
 
@@ -128,7 +133,7 @@ fun ScannerScreen(
             // Capital Limit Filter Chips
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Max Capital / BPR Limit",
+                    text = "Max Risk Capital (BPR)",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -353,42 +358,25 @@ private fun ScannerHeaderBar(
         null -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "6-Strategy Scanner",
-                style = MaterialTheme.typography.headlineSmall
-            )
-            Text(
-                text = activeRegime?.let {
-                    "Regime: ${it.regime.label} (${it.redCount}/6 Red)"
-                } ?: "Regime: Caution Demo Baseline",
-                style = MaterialTheme.typography.bodySmall,
-                color = regimeColor,
-                fontWeight = FontWeight.Medium
-            )
-        }
-
-        Surface(
-            shape = RoundedCornerShape(6.dp),
-            color = if (showWarning) colors.shadowBannerBg else colors.surfaceElevated,
-            border = BorderStroke(1.dp, if (showWarning) colors.warning else colors.profit),
-            modifier = Modifier.clickable(enabled = !isLiveMode && hasLiveAuth) {
-                onToggleDataSource(!useDemoChains)
-            }
-        ) {
-            Text(
+    TerminalSectionHeader(
+        eyebrow = "SCANNER · 6-STRATEGY ENGINE",
+        title = "Options Scanner",
+        subtitle = activeRegime?.let {
+            "Regime: ${it.regime.label} (${it.redCount}/6 Red)"
+        } ?: "Regime: Caution Demo Baseline",
+        subtitleColor = regimeColor,
+        helpConcept = QuantConcept.SCANNER_METRICS,
+        trailing = {
+            TelemetryPill(
                 text = badgeText,
-                style = SchwabQuantTheme.numericTypography.badgeMono,
                 color = if (showWarning) colors.warning else colors.profit,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                showDot = true,
+                modifier = Modifier.clickable(enabled = !isLiveMode && hasLiveAuth) {
+                    onToggleDataSource(!useDemoChains)
+                }
             )
         }
-    }
+    )
 }
 
 @Composable
@@ -483,164 +471,138 @@ private fun StrategyCandidateCard(
     }
     val metrics = candidate.metrics
 
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        border = BorderStroke(1.dp, colors.borderSubtle)
+    TerminalCard(
+        accentRailColor = scoreColor,
+        contentPadding = 14.dp,
+        onClick = onClick
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = scoreColor.copy(alpha = 0.16f),
+                    border = BorderStroke(1.dp, scoreColor)
                 ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = scoreColor.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, scoreColor)
-                    ) {
-                        Text(
-                            text = "${candidate.compositeScore}",
-                            style = SchwabQuantTheme.numericTypography.metricValue,
-                            color = scoreColor,
-                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                        )
-                    }
-
-                    Column {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = candidate.underlyingSymbol,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "$${fmt2(candidate.underlyingSpot)}",
-                                style = SchwabQuantTheme.numericTypography.tableCell,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                modifier = Modifier.clickable(onClick = onOpenChartChain)
-                            ) {
-                                Text(
-                                    text = "Chart & Chain",
-                                    style = SchwabQuantTheme.numericTypography.badgeMono,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer
-                            ) {
-                                Text(
-                                    text = candidate.strategyType.shortLabel,
-                                    style = SchwabQuantTheme.numericTypography.badgeMono,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                            Text(
-                                text = candidate.regimeFitLabel,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = regimeFitColor(candidate.regimeFitLabel)
-                            )
-                        }
-                    }
+                    Text(
+                        text = "${candidate.compositeScore}",
+                        style = SchwabQuantTheme.numericTypography.metricValue,
+                        color = scoreColor,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
                 }
 
-                Column(horizontalAlignment = Alignment.End) {
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = colors.surfaceElevated,
-                        border = BorderStroke(1.dp, colors.borderSubtle)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = candidate.edgeTag,
-                            style = SchwabQuantTheme.numericTypography.badgeMono,
-                            color = colors.profit,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                            text = candidate.underlyingSymbol,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
                         )
-                    }
-                    if (candidate.explainer.warnings.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(3.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Filled.Warning,
-                                contentDescription = "Risk warning",
-                                tint = colors.warning,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = "$${fmt2(candidate.underlyingSpot)}",
+                            style = SchwabQuantTheme.numericTypography.tableCell,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            modifier = Modifier.clickable(onClick = onOpenChartChain)
+                        ) {
                             Text(
-                                text = "${candidate.explainer.warnings.size} note",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.warning
+                                text = "Chart & Chain",
+                                style = SchwabQuantTheme.numericTypography.badgeMono,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(4.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = candidate.strategyType.shortLabel,
+                                style = SchwabQuantTheme.numericTypography.badgeMono,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        Text(
+                            text = candidate.regimeFitLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = regimeFitColor(candidate.regimeFitLabel)
+                        )
                     }
                 }
             }
 
-            HorizontalDivider()
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                MetricMiniColumn(
-                    label = if (metrics.isNetCredit) "Credit" else "Debit",
-                    value = "$${fmt2(metrics.netDebitOrCreditPerShare)}"
+            Column(horizontalAlignment = Alignment.End) {
+                TelemetryPill(
+                    text = candidate.edgeTag,
+                    color = colors.profit
                 )
-                MetricMiniColumn(
-                    label = "BPR",
-                    value = "$${fmt0(metrics.buyingPowerRequirement)}"
-                )
-                MetricMiniColumn(
-                    label = "POP",
-                    value = "${fmt0(metrics.popPct)}%"
-                )
-                MetricMiniColumn(
-                    label = "Δ / Θ",
-                    value = "${fmt2(metrics.netDelta)} / $${fmt1(metrics.netThetaPerDay)}"
-                )
+                if (candidate.explainer.warnings.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Filled.Warning,
+                            contentDescription = "Risk warning",
+                            tint = colors.warning,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = "${candidate.explainer.warnings.size} note",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.warning
+                        )
+                    }
+                }
             }
         }
-    }
-}
 
-@Composable
-private fun MetricMiniColumn(label: String, value: String) {
-    Column {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Text(
-            text = value,
-            style = SchwabQuantTheme.numericTypography.tableCell,
-            fontWeight = FontWeight.SemiBold
-        )
+        HorizontalDivider(color = colors.borderSubtle)
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            TerminalMetricTile(
+                label = if (metrics.isNetCredit) "Net Credit" else "Net Debit",
+                value = "$${fmt2(metrics.netDebitOrCreditPerShare)}",
+                modifier = Modifier.weight(1f)
+            )
+            TerminalMetricTile(
+                label = "Max Risk (BPR)",
+                value = "$${fmt0(metrics.buyingPowerRequirement)}",
+                modifier = Modifier.weight(1f)
+            )
+            TerminalMetricTile(
+                label = "Win Odds",
+                value = "${fmt0(metrics.popPct)}%",
+                modifier = Modifier.weight(0.9f)
+            )
+            TerminalMetricTile(
+                label = "Δ / Θ",
+                value = "${fmt2(metrics.netDelta)} / $${fmt1(metrics.netThetaPerDay)}",
+                modifier = Modifier.weight(1.1f)
+            )
+        }
     }
 }
 
