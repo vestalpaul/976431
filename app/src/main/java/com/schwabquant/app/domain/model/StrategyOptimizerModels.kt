@@ -216,7 +216,10 @@ data class StrategyOptimizationResult(
     val regimeFit: OptimizerRegimeFit,
     val rankingExplanation: String,
     val noValidSetupReason: String?
-)
+) {
+    val allCandidates: List<OptimizedStrategyCandidate>
+        get() = listOfNotNull(optimalCandidate) + runnerUpCandidates
+}
 
 data class SingleTickerOptimizationReport(
     val symbol: String,

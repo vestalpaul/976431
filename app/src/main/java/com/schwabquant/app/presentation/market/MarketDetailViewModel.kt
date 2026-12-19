@@ -905,7 +905,7 @@ class MarketDetailViewModel(
                 return@launch
             }
             val reportMatches = cur.optimizationReport?.rankedStrategies?.any {
-                it.optimalCandidate == candidate
+                candidate in it.allCandidates
             } == true
             val chain = latestParsedChain?.takeIf { matchesSymbol(it.symbol, cur.symbol) }
             val legsInActiveChain = chain != null && candidate.legs.isNotEmpty() && candidate.legs.all { leg ->

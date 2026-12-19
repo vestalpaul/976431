@@ -47,28 +47,42 @@ class AnalyzeSingleTickerStrategiesUseCaseTest {
         // Valid setups must appear before unavailable ones and stay descending by compositeScore
         var seenUnavailable = false
         var prevScore = Double.POSITIVE_INFINITY
+        var strategiesWithRunnerUps = 0
         report.rankedStrategies.forEach { res ->
             assertTrue(res.rankingExplanation.isNotBlank())
             val b = res.breakdown
             val pillarSum = b.deltaDteScore + b.structuralEdgeScore + b.liquidityScore + b.regimeCapitalScore
             assertEquals(pillarSum, res.compositeScore, 0.05)
 
+            val expectedAllCandidates = listOfNotNull(res.optimalCandidate) + res.runnerUpCandidates
+            assertEquals(expectedAllCandidates, res.allCandidates)
+            if (res.optimalCandidate != null) {
+                assertEquals(res.optimalCandidate, res.allCandidates.firstOrNull())
+            }
+            if (res.runnerUpCandidates.isNotEmpty()) {
+                strategiesWithRunnerUps++
+            }
+
             val cand = res.optimalCandidate
             if (cand == null) {
                 seenUnavailable = true
                 assertEquals(0.0, res.compositeScore, 1e-6)
                 assertFalseOrNullCheck(res.noValidSetupReason)
+                assertTrue(res.allCandidates.isEmpty())
             } else {
                 assertTrue(!seenUnavailable, "Valid candidate cannot appear after an unavailable strategy")
                 assertTrue(res.compositeScore <= prevScore + 1e-9)
                 assertTrue(cand.legRationaleBullets.size == 3)
                 prevScore = res.compositeScore
 
-                // Schwab Order Payload & Live Ticket compatibility
-                val ticket = cand.toOrderDraft().toOrderTicket("HASH123", ExecutionMode.LIVE)
-                payloadBuilder.build(ticket)
+                // Schwab Order Payload & Live Ticket compatibility across optimal + all runner-ups
+                res.allCandidates.forEach { candidate ->
+                    val ticket = candidate.toOrderDraft().toOrderTicket("HASH123", ExecutionMode.LIVE)
+                    payloadBuilder.build(ticket)
+                }
             }
         }
+        assertTrue(strategiesWithRunnerUps > 0, "Expected at least one SPY demo strategy with non-empty runnerUpCandidates")
 
         // Deep Analysis Markdown verifies all 7 ranks + explanations are included
         val packet = deepFormatter.formatFullSevenStrategyPacket(report, 2.15, 0.37)

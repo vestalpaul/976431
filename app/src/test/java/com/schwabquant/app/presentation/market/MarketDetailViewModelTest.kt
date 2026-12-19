@@ -3276,6 +3276,229 @@ class MarketDetailViewModelTest {
         io.mockk.coVerify(exactly = 0) { ledgerRepo.getClosedRollCreditsByLongSymbol(any()) }
     }
 
+    @Test
+    fun `L-1 SHADOW runner-up optimizer variants Alt 2 and Alt 3 stage clean order drafts`() = runTest {
+        val harness = createHarness(
+            symbol = "NVDA",
+            authStatus = OAuthStatus.NOT_CONFIGURED,
+            chainResult = Result.failure(RuntimeException("offline")),
+            initialExecutionMode = ExecutionMode.SHADOW
+        )
+        awaitInitialLoad(harness.viewModel)
+
+        val report = harness.viewModel.uiState.value.optimizationReport
+        assertNotNull(report)
+        val strategyWithRunnerUps = report!!.rankedStrategies.firstOrNull { it.runnerUpCandidates.isNotEmpty() }
+        assertNotNull(strategyWithRunnerUps, "Expected NVDA demo chain to produce at least one strategy with runnerUpCandidates")
+
+        strategyWithRunnerUps!!.runnerUpCandidates.forEach { alt ->
+            harness.stagedOrderHolder.clear()
+            harness.viewModel.stageOptimizerCandidate(alt)
+            testScheduler.runCurrent()
+
+            val draft = harness.stagedOrderHolder.activeOrderDraft.value
+            assertNotNull(draft, "Expected runner-up ${alt.id} to stage an OrderDraft")
+            assertEquals(
+                alt.legs.map { it.occSymbol },
+                draft!!.legs.map { it.symbol }
+            )
+            assertEquals(
+                alt.legs.map { it.toOrderLeg(alt.underlyingSymbol).side },
+                draft.legs.map { it.side }
+            )
+            assertEquals(alt.strategyType.orderStrategyCategory, draft.strategyCategory)
+            assertEquals(alt.orderType, draft.orderType)
+            assertNotNull(draft.limitPrice)
+            assertEquals(2, draft.limitPrice!!.scale())
+            assertTrue(draft.limitPrice!! > java.math.BigDecimal.ZERO)
+            assertFalse(
+                harness.viewModel.uiState.value.snackbarMessage?.contains("Stale", ignoreCase = true) == true,
+                "Did not expect Stale snackbar for valid runner-up ${alt.id}"
+            )
+        }
+    }
+
+    @Test
+    fun `L-1 LIVE runner-up optimizer variant stages cleanly when authenticated with live chain`() = runTest {
+        val liveAccount = AccountSummary(
+            accountHash = "LIVE_HASH_123",
+            maskedAccountNumber = "••••1234",
+            executionMode = ExecutionMode.LIVE,
+            netLiquidationValue = java.math.BigDecimal("100000"),
+            cashBalance = java.math.BigDecimal("50000"),
+            buyingPower = java.math.BigDecimal("50000"),
+            optionBuyingPower = java.math.BigDecimal("50000"),
+            dayPnl = java.math.BigDecimal.ZERO,
+            dayPnlPercent = 0.0,
+            portfolioSpyBetaWeightedDelta = 0.0,
+            updatedAtEpochMs = 1L
+        )
+        val liveMultiStrikeChain = multiStrikeLiveNvdaChainDto()
+        val harness = createHarness(
+            symbol = "NVDA",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            accountSummary = liveAccount,
+            chainResult = Result.success(liveMultiStrikeChain),
+            initialExecutionMode = ExecutionMode.LIVE
+        )
+        awaitInitialLoad(harness.viewModel)
+
+        val state = harness.viewModel.uiState.value
+        assertTrue(state.isLiveMarketData)
+        val report = state.optimizationReport
+        assertNotNull(report)
+        assertFalse(report!!.isDemoData)
+        val strategyWithRunnerUps = report.rankedStrategies.firstOrNull {
+            it.optimalCandidate != null && it.runnerUpCandidates.isNotEmpty()
+        }
+        assertNotNull(strategyWithRunnerUps, "Expected live multi-strike chain to produce optimal + runner-up candidates")
+
+        val alt = strategyWithRunnerUps!!.runnerUpCandidates.first()
+        harness.viewModel.stageOptimizerCandidate(alt)
+        testScheduler.runCurrent()
+
+        val draft = harness.stagedOrderHolder.activeOrderDraft.value
+        assertNotNull(draft, "Expected LIVE runner-up ${alt.id} to stage an OrderDraft")
+        assertEquals(alt.legs.map { it.occSymbol }, draft!!.legs.map { it.symbol })
+        assertEquals(alt.legs.map { it.toOrderLeg(alt.underlyingSymbol).side }, draft.legs.map { it.side })
+        assertEquals(alt.strategyType.orderStrategyCategory, draft.strategyCategory)
+        assertEquals(alt.orderType, draft.orderType)
+        assertNotNull(draft.limitPrice)
+        assertEquals(2, draft.limitPrice!!.scale())
+        assertTrue(draft.limitPrice!! > java.math.BigDecimal.ZERO)
+        assertFalse(
+            harness.viewModel.uiState.value.snackbarMessage?.contains("Stale", ignoreCase = true) == true
+        )
+    }
+
+    @Test
+    fun `L-1 fail-closed runner-up guards reject tampered, stale-profile, and SHADOW-to-LIVE candidates`() = runTest {
+        val harness = createHarness(
+            symbol = "NVDA",
+            authStatus = OAuthStatus.AUTHENTICATED,
+            chainResult = Result.failure(RuntimeException("offline")),
+            initialExecutionMode = ExecutionMode.SHADOW
+        )
+        awaitInitialLoad(harness.viewModel)
+
+        val initialReport = harness.viewModel.uiState.value.optimizationReport!!
+        val alt = initialReport.rankedStrategies
+            .first { it.runnerUpCandidates.isNotEmpty() }
+            .runnerUpCandidates
+            .first()
+
+        // 1. Tampered runner-up (modified OCC symbol and netDebitOrCreditPerShare)
+        val tamperedOcc = alt.copy(
+            legs = alt.legs.mapIndexed { idx, leg ->
+                if (idx == 0) leg.copy(occSymbol = "NVDA  261225C00999000") else leg
+            }
+        )
+        harness.viewModel.stageOptimizerCandidate(tamperedOcc)
+        testScheduler.runCurrent()
+        assertNull(harness.stagedOrderHolder.activeOrderDraft.value)
+        assertTrue(harness.viewModel.uiState.value.snackbarMessage?.contains("Stale", ignoreCase = true) == true)
+
+        harness.viewModel.consumeSnackbar()
+        val tamperedPrice = alt.copy(netDebitOrCreditPerShare = alt.netDebitOrCreditPerShare + 0.50)
+        harness.viewModel.stageOptimizerCandidate(tamperedPrice)
+        testScheduler.runCurrent()
+        assertNull(harness.stagedOrderHolder.activeOrderDraft.value)
+        assertTrue(harness.viewModel.uiState.value.snackbarMessage?.contains("Stale", ignoreCase = true) == true)
+
+        // 2. Stale runner-up captured before switchTicker(...) changes the report
+        harness.viewModel.consumeSnackbar()
+        harness.viewModel.switchTicker("AAPL")
+        awaitInitialLoad(harness.viewModel)
+        harness.viewModel.stageOptimizerCandidate(alt)
+        testScheduler.runCurrent()
+        assertNull(harness.stagedOrderHolder.activeOrderDraft.value)
+        assertTrue(harness.viewModel.uiState.value.snackbarMessage?.contains("Stale", ignoreCase = true) == true)
+
+        // 3. Demo runner-up captured in SHADOW is rejected after switching to LIVE
+        harness.viewModel.consumeSnackbar()
+        val aaplAlt = harness.viewModel.uiState.value.optimizationReport!!
+            .rankedStrategies
+            .first { it.runnerUpCandidates.isNotEmpty() }
+            .runnerUpCandidates
+            .first()
+        harness.executionModeFlow.value = ExecutionMode.LIVE
+        testScheduler.runCurrent()
+        awaitInitialLoad(harness.viewModel)
+        harness.viewModel.stageOptimizerCandidate(aaplAlt)
+        testScheduler.runCurrent()
+        assertNull(harness.stagedOrderHolder.activeOrderDraft.value)
+    }
+
+    private fun multiStrikeLiveNvdaChainDto(): com.schwabquant.app.data.remote.dto.OptionChainResponseDto {
+        fun callDto(exp: String, dte: Double, strike: Double, bid: Double, ask: Double, delta: Double, occ: String) =
+            com.schwabquant.app.data.remote.dto.OptionContractDto(
+                putCall = "CALL",
+                symbol = occ,
+                bid = bid,
+                ask = ask,
+                mark = (bid + ask) / 2.0,
+                openInterest = 1800.0,
+                totalVolume = 420.0,
+                volatility = 40.0,
+                delta = delta,
+                gamma = 0.02,
+                theta = -0.12,
+                vega = 0.20,
+                strikePrice = strike,
+                daysToExpiration = dte
+            )
+        fun putDto(exp: String, dte: Double, strike: Double, bid: Double, ask: Double, delta: Double, occ: String) =
+            com.schwabquant.app.data.remote.dto.OptionContractDto(
+                putCall = "PUT",
+                symbol = occ,
+                bid = bid,
+                ask = ask,
+                mark = (bid + ask) / 2.0,
+                openInterest = 1800.0,
+                totalVolume = 420.0,
+                volatility = 40.0,
+                delta = delta,
+                gamma = 0.02,
+                theta = -0.12,
+                vega = 0.20,
+                strikePrice = strike,
+                daysToExpiration = dte
+            )
+        return com.schwabquant.app.data.remote.dto.OptionChainResponseDto(
+            symbol = "NVDA",
+            status = "SUCCESS",
+            underlyingPrice = 150.0,
+            volatility = 40.0,
+            interestRate = 4.5,
+            callExpDateMap = mapOf(
+                "2026-12-25:30" to mapOf(
+                    "155.0" to listOf(callDto("2026-12-25", 30.0, 155.0, 6.20, 6.40, 0.42, "NVDA  261225C00155000")),
+                    "160.0" to listOf(callDto("2026-12-25", 30.0, 160.0, 4.30, 4.50, 0.30, "NVDA  261225C00160000")),
+                    "165.0" to listOf(callDto("2026-12-25", 30.0, 165.0, 2.90, 3.10, 0.22, "NVDA  261225C00165000")),
+                    "170.0" to listOf(callDto("2026-12-25", 30.0, 170.0, 1.85, 2.05, 0.16, "NVDA  261225C00170000"))
+                ),
+                "2027-01-15:51" to mapOf(
+                    "155.0" to listOf(callDto("2027-01-15", 51.0, 155.0, 8.10, 8.30, 0.44, "NVDA  270115C00155000")),
+                    "160.0" to listOf(callDto("2027-01-15", 51.0, 160.0, 5.90, 6.10, 0.33, "NVDA  270115C00160000")),
+                    "165.0" to listOf(callDto("2027-01-15", 51.0, 165.0, 4.20, 4.40, 0.25, "NVDA  270115C00165000"))
+                )
+            ),
+            putExpDateMap = mapOf(
+                "2026-12-25:30" to mapOf(
+                    "130.0" to listOf(putDto("2026-12-25", 30.0, 130.0, 1.90, 2.10, -0.17, "NVDA  261225P00130000")),
+                    "135.0" to listOf(putDto("2026-12-25", 30.0, 135.0, 2.90, 3.10, -0.23, "NVDA  261225P00135000")),
+                    "140.0" to listOf(putDto("2026-12-25", 30.0, 140.0, 4.30, 4.50, -0.31, "NVDA  261225P00140000")),
+                    "145.0" to listOf(putDto("2026-12-25", 30.0, 145.0, 6.10, 6.30, -0.41, "NVDA  261225P00145000"))
+                ),
+                "2027-01-15:51" to mapOf(
+                    "135.0" to listOf(putDto("2027-01-15", 51.0, 135.0, 4.10, 4.30, -0.24, "NVDA  270115P00135000")),
+                    "140.0" to listOf(putDto("2027-01-15", 51.0, 140.0, 5.80, 6.00, -0.32, "NVDA  270115P00140000")),
+                    "145.0" to listOf(putDto("2027-01-15", 51.0, 145.0, 7.90, 8.10, -0.42, "NVDA  270115P00145000"))
+                )
+            )
+        )
+    }
+
     private fun TestScope.awaitInitialLoad(viewModel: MarketDetailViewModel) {
         testScheduler.advanceUntilIdle()
         val state = viewModel.uiState.value

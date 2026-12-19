@@ -1,11 +1,13 @@
-# Architecture Seam Map — SchwabQuantAndroid (`v2.13.0`)
+# Architecture Seam Map — SchwabQuantAndroid (`v2.14.1`)
 Base: `app/src/main/` (unless noted).
 
 ## Market Data
 - `java/com/schwabquant/app/domain/repository/MarketDataRepository.kt` & `java/com/schwabquant/app/data/repository/MarketDataRepositoryImpl.kt` — mode-isolated `getChartCandles`, `getOptionChain`, `getSingleTickerOptionChain`, `getTwoYearDailyBars` (`LIVE` fail-closed, `SHADOW` demo fallback, `IntradayCandleSanitizer`).
 
-## Portfolio & PMCC
+## Portfolio, PMCC & 7-Strategy Optimizer
 - `java/com/schwabquant/app/domain/usecase/PortfolioAnalyticsEngine.kt` (`MIN_LEAPS_DTE = 120`, `LEAPS_MIN_DELTA = 0.65`), `presentation/components/PmccShortCallFinder.kt`, `OptimalShortCallSheet.kt`, `domain/model/OptimalShortCallSheetState.kt`.
+- `java/com/schwabquant/app/domain/model/StrategyOptimizerModels.kt` (`StrategyOptimizationResult.allCandidates`), `domain/usecase/AnalyzeSingleTickerStrategiesUseCase.kt`, `presentation/market/optimizer/StrategyOptimizerTabContent.kt`.
+- Precision Quant Terminal UI: `presentation/components/TerminalPrimitives.kt`, `presentation/components/QuantGlossary.kt` (`QuantHelpButton` / `QuantExplainerSheet`).
 
 ## Chart, Studies & WebView
 - `java/com/schwabquant/app/presentation/market/chart/ChartRenderPipeline.kt` (`render()`, `renderLegendForCrosshair()`), `StudyWorkspaceManager.kt` (cached placement, 3-lower-pane cap).

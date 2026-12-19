@@ -255,21 +255,22 @@ private fun RankedStrategyCard(
     onDeepAnalysis: () -> Unit
 ) {
     val colors = SchwabQuantTheme.colors
-    var selectedVariantIdx by remember(result.optimalCandidate?.id) { mutableIntStateOf(0) }
-    val variants = remember(result) {
-        listOfNotNull(result.optimalCandidate) + result.runnerUpCandidates
-    }
-    val activeCandidate = variants.getOrNull(selectedVariantIdx) ?: result.optimalCandidate
+    val variants = remember(result) { result.allCandidates }
+    val variantIds = remember(variants) { variants.map { it.id } }
+    var selectedVariantIdx by remember(variantIds) { mutableIntStateOf(0) }
+    val effectiveVariantIdx = selectedVariantIdx.coerceIn(0, (variants.size - 1).coerceAtLeast(0))
+    val activeCandidate = variants.getOrNull(effectiveVariantIdx) ?: result.optimalCandidate
 
     val fitColor = when (result.regimeFit) {
         OptimizerRegimeFit.ALIGNED -> colors.profit
         OptimizerRegimeFit.NEUTRAL -> colors.warning
         OptimizerRegimeFit.COUNTER_REGIME_CAUTION -> colors.loss
     }
+    val displayedScore = activeCandidate?.breakdown?.compositeScore ?: result.compositeScore
     val scoreColor = when {
-        result.optimalCandidate == null -> MaterialTheme.colorScheme.onSurfaceVariant
-        result.compositeScore >= 75.0 -> colors.profit
-        result.compositeScore >= 55.0 -> colors.warning
+        activeCandidate == null -> MaterialTheme.colorScheme.onSurfaceVariant
+        displayedScore >= 75.0 -> colors.profit
+        displayedScore >= 55.0 -> colors.warning
         else -> colors.loss
     }
 
@@ -309,7 +310,7 @@ private fun RankedStrategyCard(
             }
 
             TelemetryPill(
-                text = "${fmt1(activeCandidate?.breakdown?.compositeScore ?: result.compositeScore)}/100",
+                text = "${fmt1(displayedScore)}/100",
                 color = scoreColor
             )
         }
@@ -348,7 +349,7 @@ private fun RankedStrategyCard(
                 variants.forEachIndexed { idx, _ ->
                     val label = if (idx == 0) "Optimal #1" else "Alt #${idx + 1}"
                     FilterChip(
-                        selected = selectedVariantIdx == idx,
+                        selected = effectiveVariantIdx == idx,
                         onClick = { selectedVariantIdx = idx },
                         label = { Text(label) }
                     )
