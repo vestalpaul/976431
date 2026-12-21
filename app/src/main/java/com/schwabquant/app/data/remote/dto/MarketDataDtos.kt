@@ -293,10 +293,25 @@ object SchwabSymbolNormalizer {
     private val SHARE_CLASS_DOT_REGEX = Regex("^([A-Z]{1,5})\\.([A-Z])$")
     private val SHARE_CLASS_SLASH_REGEX = Regex("^([A-Z]{1,5})/([A-Z])$")
     private val DENSE_INDEX_ETFS = setOf("SPY", "QQQ", "IWM")
+    private val SIGNED_INTERNAL_SYMBOLS = setOf(
+        "\$TICK",
+        "\$TICK/Q",
+        "\$ADD",
+        "\$VOLD",
+        "NYSE_TICK",
+        "TICK"
+    )
+    private val VIX_INDEX_SYMBOLS = setOf(
+        "\$VIX",
+        "\$VIX.X",
+        "VIX",
+        "\$VIX3M",
+        "\$VXN"
+    )
 
     /**
      * Schwab Market Data endpoints expect `/` for share classes (`BRK.B` -> `BRK/B`),
-     * while preserving 21-character OCC option symbols and index symbols (`$VIX`, `$VIX3M`).
+     * while preserving 21-character OCC option symbols and index symbols (`$VIX`, `$VIX3M`, `$TICK`).
      */
     fun toSchwabMarketDataSymbol(symbol: String): String {
         if (symbol.length == 21 && (symbol[12] == 'C' || symbol[12] == 'P')) {
@@ -318,6 +333,20 @@ object SchwabSymbolNormalizer {
         val cleaned = symbol.trim().uppercase()
         return SHARE_CLASS_SLASH_REGEX.replace(cleaned, "$1.$2")
     }
+
+    /**
+     * Returns true for signed market breadth/internal symbols whose OHLC readings legitimately
+     * oscillate across negative, zero, and positive values (e.g., `$TICK`, `$ADD`, `$VOLD`).
+     */
+    fun isSignedInternalSymbol(symbol: String): Boolean =
+        symbol.trim().uppercase() in SIGNED_INTERNAL_SYMBOLS
+
+    /**
+     * Returns true for CBOE volatility index symbols (`$VIX`, `$VIX.X`, `$VIX3M`, `$VXN`) whose
+     * Schwab intraday feeds emit zero share volume.
+     */
+    fun isVixIndexSymbol(symbol: String): Boolean =
+        symbol.trim().uppercase() in VIX_INDEX_SYMBOLS
 
     /**
      * Dynamic strikeCount ensuring dense $1-spaced ETF chains cover both 0.16-0.20 delta

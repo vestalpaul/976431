@@ -36,9 +36,11 @@ You are the **Primary Orchestrator** for `SchwabQuantAndroid`. Execute the reque
 3. If `@verifier` returns `[rejected]`, route the exact `path:line` fixes back to the owning `@implementer` track and re-run Phase 3. Proceed only on `[accepted]`.
 
 ## Phase 4: Gate B Trading & Security Audit (`@schwab-safety-auditor`)
-1. Immediately after `@verifier [accepted]`, invoke `@schwab-safety-auditor` (strictly read-only, `commandExecutionPolicy: off`) in the mode reported by `@verifier` (`Mode A: Full Audit` or `Mode B: Micro-Audit` + exact target file list; always `Mode A` if any Protected Critical-Path File or frozen schema `1.json`–`7.json` was modified).
-2. If `@schwab-safety-auditor` returns `FAIL`, remediate all `CRITICAL`, `HIGH`, and blocking `MEDIUM` findings, re-verify via `@verifier` (Gate A), and re-audit (Gate B) until `Gate B Verdict: PASS`.
+1. Immediately after `@verifier [accepted]`, invoke `@schwab-safety-auditor` (`commandExecutionPolicy: off`, zero source edits, zero shell/git commands) in the mode reported by `@verifier` (`Mode A: Full Audit` or `Mode B: Micro-Audit` + exact target file list; always `Mode A` if any Protected Critical-Path File or frozen schema `1.json`–`7.json` was modified).
+2. Require `@schwab-safety-auditor` to overwrite `.agents/brain/handoff.md` with its findings, `LOW` Non-Blocking Backlog, Verified Controls/Closure Table, verdict, and a concise **Gate C/D `activeContext.md` Fact Sheet**.
+3. If `@schwab-safety-auditor` returns `FAIL`, remediate all `CRITICAL`, `HIGH`, and blocking `MEDIUM` findings using `.agents/brain/handoff.md`, re-verify via `@verifier` (Gate A), and re-audit (Gate B) until `Gate B Verdict: PASS`.
 
 ## Phase 5: Gate C / D Release Hold
-1. Once Gate A (`[accepted]`) and Gate B (`PASS`) are both green, **STOP and report the summary** (`path:line` changes, Gate A test/lint/AST results, and Gate B verdict).
-2. **NEVER** run `bumpVersion`, `:app:assembleDebug`, `:app:assembleRelease`, `.\scripts\smoke-test.ps1`, or `git commit`/`push` until the user explicitly replies `"yes"` in chat.
+1. Once Gate A (`[accepted]`) and Gate B (`PASS`) are both green, **STOP and report the summary** (`path:line` changes, Gate A test/lint/AST results, Gate B verdict, and `.agents/brain/handoff.md` path).
+2. **NEVER** run `bumpVersion`, `:app:assembleDebug`, `:app:assembleRelease`, or `.\scripts\smoke-test.ps1` until the user explicitly replies `"yes"` in chat. When approved, read `.agents/brain/handoff.md` to accurately update `.agents/brain/activeContext.md`.
+3. **Separate Git Checkpoint:** `git commit` and `git push` are **NOT** part of Gate B or Gate C/D — run them only in a separate, explicitly user-approved standalone step/prompt.

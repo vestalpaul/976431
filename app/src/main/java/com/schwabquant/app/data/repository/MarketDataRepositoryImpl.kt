@@ -510,6 +510,7 @@ class MarketDataRepositoryImpl(
         minDemoBars: Int
     ): Result<ChartCandlesResult> {
         val displaySym = SchwabSymbolNormalizer.toDisplaySymbol(symbol)
+        val isSignedInternal = SchwabSymbolNormalizer.isSignedInternalSymbol(displaySym)
         val now = nowProvider()
         val query = ChartTimeframeMapper.toSchwabQuery(
             symbol = symbol,
@@ -597,8 +598,11 @@ class MarketDataRepositoryImpl(
                     primaryAttempt.getOrThrow()
                 }
 
-                val normalized = ChartTimeframeMapper.normalizeCandles(fresh.candles)
-                val sanitized = if (timeframe.isIntraday) {
+                val normalized = ChartTimeframeMapper.normalizeCandles(
+                    dtos = fresh.candles,
+                    allowSignedPrices = isSignedInternal
+                )
+                val sanitized = if (timeframe.isIntraday && !isSignedInternal) {
                     IntradayCandleSanitizer.sanitizeChartCandles(normalized).candles
                 } else {
                     normalized
@@ -657,7 +661,7 @@ class MarketDataRepositoryImpl(
                 nowEpochMs = now
             )
         }
-        val sanitizedDemo = if (timeframe.isIntraday) {
+        val sanitizedDemo = if (timeframe.isIntraday && !isSignedInternal) {
             IntradayCandleSanitizer.sanitizeChartCandles(rawDemo).candles
         } else {
             rawDemo

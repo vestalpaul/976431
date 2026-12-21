@@ -54,21 +54,28 @@ The user switches models and effort levels between gates. Emit only the prompts 
   4. **Planner Gate A Sign-Off & Hold:** Audit `path:line` changes + last 20 lines of Gate A output, overwrite `.agents/brain/gateBHandoff.md` (`<= 25` lines), print the Gate B Handoff Summary, and **STOP before Gate B / Gate C**.
 - **If `/swarm` (Run in Normal IDE Mode):** Start with `/swarm`, add an explicit **`## Orchestrator Override (Gate A Stop-Point)`** running `.agents/workflows/swarm.md` Phases 1–3 ONLY (`model: inherit`; run IDE chat in **Normal Mode**), specify disjoint tracks (`owns`, `must not touch`, ground-truth test targets, `<15`-line `@verifier [done]` handoffs, zero Gradle/ADB/Git in workers), keep Protected Critical-Path Files strictly out of parallel tracks (`Phase 2B: NONE` or explicit sequential allow-list on Primary Orchestrator), require `@verifier` Gate A `[accepted]` + Gate B mode echo + `.agents/brain/gateBHandoff.md` overwrite (`<= 25` lines), and **STOP before Phase 4 (Gate B) and Phase 5 (Gate C/D)**.
 
-### Prompt 2 — Gate B Read-Only Safety Audit (`/schwab-safety-auditor` in Normal Mode)
-- Start with `/schwab-safety-auditor`. Run in **Normal Mode** strictly read-only (`commandExecutionPolicy: off`, `model: inherit`). Instruct `@schwab-safety-auditor` to read `.agents/brain/gateBHandoff.md` first (if present) for exact `path:line` targets, active Gate B mode, and prior finding IDs.
-- **Tool Rule:** NEVER instruct `@schwab-safety-auditor` to run shell, PowerShell, `git`, Gradle, or ADB commands — native `read_file` / `grep_search` / `find_by_name` / `list_dir` ONLY.
+### Prompt 2 — Gate B Safety Audit (`/schwab-safety-auditor` in Normal Mode)
+- Start with `/schwab-safety-auditor`. Run in **Normal Mode** (`commandExecutionPolicy: off`, `model: inherit`, zero source/config/build edits). Instruct `@schwab-safety-auditor` to read `.agents/brain/gateBHandoff.md` first (if present) for exact `path:line` targets, active Gate B mode, and prior finding IDs.
+- **Tool Rule:** NEVER instruct `@schwab-safety-auditor` to run shell, PowerShell, `git` (`git commit`/`git push` are strictly separated into Prompt 4), Gradle, or ADB commands — native `read_file` / `grep_search` / `find_by_name` / `list_dir` ONLY, plus `write_file` strictly to overwrite `.agents/brain/handoff.md`.
 - **Right-size Gate B Mode to conserve tokens:**
   - **`Mode B: Fast Micro-Audit`** (strict 2–3 target files + 1-hop max): small non-protected fixes, localized UI/quant passes, or targeted re-audits (no WebView/`@Serializable`/Shadow-firewall changes).
   - **`Mode A: Full Audit`** (all 5 Focus Areas): mandatory whenever Protected Critical-Path Files, `chart_host.html`/WebView, Shadow/Live firewalls, `@Serializable`/R8 models, or wide multi-subsystem refactors are touched.
 - Enforce V3.1 Stop-Rule (`FAIL` only on verified `CRITICAL`, `HIGH`, or Blocking `MEDIUM`; isolate `LOW` under **Non-Blocking Backlog**; include **Verified Clean Controls** / **Closure Table**; end with `Gate B Verdict: PASS/FAIL` + **Phase 5 Release Hold**).
+- **Mandatory Handoff Output:** Require Gate B to overwrite `.agents/brain/handoff.md` with its verdict, blocking findings (`path:line`, root cause, minimal fix hint), `LOW` Non-Blocking Backlog, Verified Controls/Closure Table, and a concise **Gate C/D `activeContext.md` Fact Sheet** so any fresh remediation agent or the Gate C/D agent can consume it directly.
 
 ### Prompt 3 — Gate C & Gate D Release Checkpoint (Emit Only Post-Gate B `PASS` / When Requested)
 - Run in **Normal Single-Agent Mode**; open with explicit `"yes — I explicitly approve Gate C and Gate D..."` (Phase 5 Release Hold).
-- Sequential Primary Orchestrator ONLY (no source edits, no `LOW` churn):
+- Instruct the agent to read `.agents/brain/handoff.md` first (for Gate B verdict, blocking counts, `LOW` backlog, and the `activeContext.md` Fact Sheet).
+- Sequential Primary Orchestrator ONLY (no source edits, no `LOW` churn, **NO `git commit`/`tag`/`push`**):
   1. `powershell -ExecutionPolicy Bypass -File .\scripts\gradlew-fast.ps1 bumpVersion --console=plain` (cite exact `old -> new` version/build from `version.properties`).
   2. `powershell -ExecutionPolicy Bypass -File .\scripts\gradlew-fast.ps1 printVersion :app:assembleDebug :app:assembleRelease --console=plain` (verify R8 `missing_rules.txt` gate + APKs in `.\releases\`).
   3. `powershell -ExecutionPolicy Bypass -File .\scripts\smoke-test.ps1` (Wireless ADB `adb install -r`, Room DB + Tink preserved, clean `logcat -b crash`).
-  4. Update `.agents/brain/activeContext.md`, then **STOP before `git commit`/`tag`/`push`** with a targeted 3-point manual phone verification checklist (strictly **SHADOW-ONLY** for execution changes; cancel `BiometricPrompt` without submitting).
+  4. Update `.agents/brain/activeContext.md` directly from `.agents/brain/handoff.md`'s Fact Sheet + new version/build stamp, then **STOP with a targeted 3-point manual phone verification checklist** (strictly **SHADOW-ONLY** for execution changes; cancel `BiometricPrompt` without submitting). Do **NOT** run `git commit`, `git tag`, or `git push` here — emit Prompt 4 separately.
+
+### Prompt 4 — Git Commit & Push Checkpoint (Separate Standalone Prompt, Only After Explicit User Approval)
+- Run in **Normal Single-Agent Mode** (`Hydrogen (Low)` — zero ambiguity mechanical chore).
+- **Strictly decoupled from Gate B and Gate C/D:** Open with explicit `"yes — I explicitly approve staging, committing, and pushing..."`.
+- Instruct the agent to check `git status` and `git diff --stat`, confirm no secrets/keystores/credentials (`.env*`, `keystore.properties`, `*.jks`, `*.keystore`) are staged, stage only the intended files (explicitly verify whether `.agents/brain/handoff.md` and `.agents/brain/activeContext.md` should be included or left untracked), commit with a concise message grounded in `.agents/brain/handoff.md` / version bump, and push to the current remote branch (never force-push or switch branches without explicit approval).
 
 ## 4. Model & Reasoning Level Matrix (Respect `swarm.md` `<= high`)
 Always include a compact recommendation table naming **IDE Mode**, **Orchestrator / Planner** (when using Orchestrator Mode), and **Executor / Solo Model**:
@@ -83,6 +90,7 @@ Always include a compact recommendation table naming **IDE Mode**, **Orchestrato
 | Gate B `Mode B: Fast Micro-Audit` (2–3 non-protected files) | Normal (`/schwab-safety-auditor`) | — | `Hydrogen (High)` *(or `Neon (High)` if Shadow/Live or concurrency)* |
 | Gate B `Mode A: Full Audit` | Normal (`/schwab-safety-auditor`) | — | `Neon (High)` *(always)* |
 | Gate C & Gate D Release Checkpoint | Normal Single-Agent | — | `Hydrogen (Medium)` |
+| Git Commit & Push Checkpoint (Prompt 4) | Normal Single-Agent | — | `Hydrogen (Low)` |
 
 ## 5. Non-Negotiable SchwabQuantAndroid Invariants
 Bake every relevant constraint into generated prompts:

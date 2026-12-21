@@ -1,4 +1,4 @@
-# Architecture Seam Map — SchwabQuantAndroid (`v2.14.1`)
+# Architecture Seam Map — SchwabQuantAndroid (`v2.15`)
 Base: `app/src/main/` (unless noted).
 
 ## Market Data
@@ -24,6 +24,10 @@ Base: `app/src/main/` (unless noted).
 ## 24/5 Sentinel Daemon
 - `java/com/schwabquant/app/service/SentinelSessionController.kt`, `SentinelPlatformAdapter.kt`, `ShadowReplaySimulator.kt`.
 - Thin `SentinelForegroundService.kt`, `SentinelRuntimeCoordinator.kt` (`SentinelChandelierSink`), `SentinelChandelierCoordinator.kt`, `domain/usecase/SentinelExecutionStateMachine.kt`.
+
+## Institutional Short-DTE Options Engine
+- `java/com/schwabquant/app/core/quant/shortdte/` — `ShortDteStrategyEvaluator.kt`, `ShortDteLayer1RegimeEngine.kt`, `ShortDteLayer2SignalEngine.kt`, `ShortDteLayer3ExecutionEngine.kt`, `ShortDtePositionLifecycleEngine.kt` (`ShortDteOrderDraftBuilder`, `ShortDteOccRootValidator`), `InstitutionalShortDteConfig.kt`, `ShortDtePresetCatalog.kt`, `ShortDteTradingCalendar.kt`.
+- `java/com/schwabquant/app/domain/repository/ShortDteConfigRepository.kt` & `data/repository/ShortDteConfigRepositoryImpl.kt` — atomic `filesDir/short_dte_strategy_profiles.json` persistence (2 MB cap, `.tmp` + `fd.sync()` + `ATOMIC_MOVE`).
 
 ## Retired / Deleted Legacy Classes (Do Not Search For)
 - `ChartIndicatorCalculator` / `ChartIndicatorBundle` -> `ToSStudyEngine` + `QuickToggleStudies`.

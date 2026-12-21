@@ -91,3 +91,6 @@
 
 # V2.7 Sandboxed thinkScript Custom Study Engine @Serializable models & serializers
 -keep,includedescriptorclasses class com.schwabquant.app.core.quant.thinkscript.** { *; }
+
+# V2.15 3-Layer Institutional Short-DTE Options Engine @Serializable models & serializers
+-keep,includedescriptorclasses class com.schwabquant.app.core.quant.shortdte.** { *; }

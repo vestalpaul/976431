@@ -34,6 +34,22 @@ class DemoChartCandleProvider @Inject constructor(
         nowEpochMs: Long = DEFAULT_AS_OF_EPOCH_MS
     ): List<ChartCandle> {
         val displaySym = SchwabSymbolNormalizer.toDisplaySymbol(symbol)
+        if (SchwabSymbolNormalizer.isSignedInternalSymbol(displaySym)) {
+            return buildSignedInternalDemoCandles(
+                symbol = displaySym,
+                timeframe = timeframe,
+                anchorEndEpochSeconds = null,
+                minBars = 0
+            )
+        }
+        if (SchwabSymbolNormalizer.isVixIndexSymbol(displaySym)) {
+            return buildVixIndexDemoCandles(
+                symbol = displaySym,
+                timeframe = timeframe,
+                anchorEndEpochSeconds = null,
+                minBars = 0
+            )
+        }
         val demoData = demoOptionChainProvider.buildDemoData(displaySym, nowEpochMs = nowEpochMs)
         val targetSpot = demoData.chain.underlyingPrice.coerceAtLeast(1.0)
         val atmIv = (demoData.chain.atm30DayIv ?: 0.25).coerceIn(0.12, 0.90)
@@ -83,6 +99,22 @@ class DemoChartCandleProvider @Inject constructor(
         nowEpochMs: Long = DEFAULT_AS_OF_EPOCH_MS
     ): List<ChartCandle> {
         val displaySym = SchwabSymbolNormalizer.toDisplaySymbol(symbol)
+        if (SchwabSymbolNormalizer.isSignedInternalSymbol(displaySym)) {
+            return buildSignedInternalDemoCandles(
+                symbol = displaySym,
+                timeframe = timeframe,
+                anchorEndEpochSeconds = anchorEndEpochSeconds,
+                minBars = minBars
+            )
+        }
+        if (SchwabSymbolNormalizer.isVixIndexSymbol(displaySym)) {
+            return buildVixIndexDemoCandles(
+                symbol = displaySym,
+                timeframe = timeframe,
+                anchorEndEpochSeconds = anchorEndEpochSeconds,
+                minBars = minBars
+            )
+        }
         val demoData = demoOptionChainProvider.buildDemoData(displaySym, nowEpochMs = nowEpochMs)
         val targetSpot = demoData.chain.underlyingPrice.coerceAtLeast(1.0)
         val atmIv = (demoData.chain.atm30DayIv ?: 0.25).coerceIn(0.12, 0.90)
@@ -235,10 +267,226 @@ class DemoChartCandleProvider @Inject constructor(
         return candles
     }
 
+    private fun buildSignedInternalDemoCandles(
+        symbol: String,
+        timeframe: ChartTimeframe,
+        anchorEndEpochSeconds: Long?,
+        minBars: Int
+    ): List<ChartCandle> {
+        if (timeframe == ChartTimeframe.H1) {
+            val thirtyMinCount = maxOf(240, minBars * 2 + 2)
+            val thirtyMinBars = buildSignedInternalSeries(
+                symbol = symbol,
+                timeframe = ChartTimeframe.M30,
+                count = thirtyMinCount,
+                anchorEndEpochSeconds = anchorEndEpochSeconds
+            )
+            return ChartTimeframeMapper.aggregateToHourlyCandles(thirtyMinBars)
+        }
+        val count = maxOf(defaultCountForTimeframe(timeframe), minBars)
+        return buildSignedInternalSeries(
+            symbol = symbol,
+            timeframe = timeframe,
+            count = count,
+            anchorEndEpochSeconds = anchorEndEpochSeconds
+        )
+    }
+
+    private fun buildVixIndexDemoCandles(
+        symbol: String,
+        timeframe: ChartTimeframe,
+        anchorEndEpochSeconds: Long?,
+        minBars: Int
+    ): List<ChartCandle> {
+        if (timeframe == ChartTimeframe.H1) {
+            val thirtyMinCount = maxOf(240, minBars * 2 + 2)
+            val thirtyMinBars = buildVixIndexSeries(
+                symbol = symbol,
+                timeframe = ChartTimeframe.M30,
+                count = thirtyMinCount,
+                anchorEndEpochSeconds = anchorEndEpochSeconds
+            )
+            return ChartTimeframeMapper.aggregateToHourlyCandles(thirtyMinBars)
+        }
+        val count = maxOf(defaultCountForTimeframe(timeframe), minBars)
+        return buildVixIndexSeries(
+            symbol = symbol,
+            timeframe = timeframe,
+            count = count,
+            anchorEndEpochSeconds = anchorEndEpochSeconds
+        )
+    }
+
+    private fun buildSignedInternalSeries(
+        symbol: String,
+        timeframe: ChartTimeframe,
+        count: Int,
+        anchorEndEpochSeconds: Long?
+    ): List<ChartCandle> {
+        val epochs = buildRthWeekdayTimestamps(
+            timeframe = timeframe,
+            count = count,
+            anchorEndEpochSeconds = anchorEndEpochSeconds
+        )
+        val phaseOffset = (abs(symbol.hashCode()) % 17) * 0.13
+        val candles = ArrayList<ChartCandle>(count)
+        for (i in 0 until count) {
+            val t = i * 0.24 + phaseOffset
+            val rawClose = 35.0 + 490.0 * sin(t) + 55.0 * sin(t * 2.3 + 0.5)
+            val close = round2(rawClose.coerceIn(-520.0, 585.0))
+            val open = if (i == 0) {
+                round2((rawClose - 25.0).coerceIn(-520.0, 585.0))
+            } else {
+                candles[i - 1].close
+            }
+            val wickPad = round2(18.0 + 17.0 * abs(sin(i * 0.71 + phaseOffset)))
+            val high = round2((max(open, close) + wickPad).coerceAtMost(620.0))
+            val low = round2((min(open, close) - wickPad).coerceAtLeast(-550.0))
+            candles.add(
+                ChartCandle(
+                    epochSeconds = epochs[i],
+                    open = open,
+                    high = maxOf(high, open, close),
+                    low = minOf(low, open, close),
+                    close = close,
+                    volume = 0L
+                )
+            )
+        }
+        return candles
+    }
+
+    private fun buildVixIndexSeries(
+        symbol: String,
+        timeframe: ChartTimeframe,
+        count: Int,
+        anchorEndEpochSeconds: Long?
+    ): List<ChartCandle> {
+        val epochs = buildRthWeekdayTimestamps(
+            timeframe = timeframe,
+            count = count,
+            anchorEndEpochSeconds = anchorEndEpochSeconds
+        )
+        val phaseOffset = (abs(symbol.hashCode()) % 17) * 0.19
+        val candles = ArrayList<ChartCandle>(count)
+        for (i in 0 until count) {
+            val rawClose = 18.75 + 2.25 * sin(i * 0.14 + phaseOffset) + 0.55 * sin(i * 0.37 + phaseOffset * 0.7)
+            val close = round2(rawClose.coerceIn(15.80, 21.70))
+            val open = if (i == 0) {
+                round2((rawClose - 0.12).coerceIn(15.80, 21.70))
+            } else {
+                candles[i - 1].close
+            }
+            val wickPad = round2(0.08 + 0.18 * abs(sin(i * 0.63 + phaseOffset)))
+            val high = round2((max(open, close) + wickPad).coerceAtMost(22.0))
+            val low = round2((min(open, close) - wickPad).coerceAtLeast(15.5))
+            candles.add(
+                ChartCandle(
+                    epochSeconds = epochs[i],
+                    open = open,
+                    high = maxOf(high, open, close),
+                    low = minOf(low, open, close),
+                    close = close,
+                    volume = 0L
+                )
+            )
+        }
+        return candles
+    }
+
+    private fun buildRthWeekdayTimestamps(
+        timeframe: ChartTimeframe,
+        count: Int,
+        anchorEndEpochSeconds: Long?
+    ): LongArray {
+        val nyZone = ChartTimeframeMapper.NEW_YORK_ZONE
+        val anchorZdt = if (anchorEndEpochSeconds != null) {
+            Instant.ofEpochSecond(anchorEndEpochSeconds).atZone(nyZone)
+        } else {
+            ZonedDateTime.of(2026, 11, 19, 16, 0, 0, 0, nyZone)
+        }
+        val epochs = LongArray(count)
+        if (timeframe.isIntraday) {
+            val stepSeconds = when (timeframe) {
+                ChartTimeframe.M1 -> 60L
+                ChartTimeframe.M5 -> 300L
+                ChartTimeframe.M15 -> 900L
+                ChartTimeframe.M30, ChartTimeframe.H1 -> 1_800L
+                else -> 300L
+            }
+            val barsPerDay = (RTH_DURATION_SECONDS / stepSeconds).toInt().coerceAtLeast(1)
+            var currentDate = anchorZdt.toLocalDate()
+            var lastSlot: Int
+            if (isWeekend(currentDate)) {
+                currentDate = rollBackToWeekday(currentDate)
+                lastSlot = barsPerDay - 1
+            } else {
+                val dayOpenEpoch = currentDate.atTime(9, 30).atZone(nyZone).toEpochSecond()
+                val anchorEpoch = anchorZdt.toEpochSecond()
+                if (anchorEpoch < dayOpenEpoch) {
+                    currentDate = previousWeekday(currentDate)
+                    lastSlot = barsPerDay - 1
+                } else {
+                    lastSlot = ((anchorEpoch - dayOpenEpoch) / stepSeconds).toInt().coerceIn(0, barsPerDay - 1)
+                }
+            }
+            var currentDayOpen = currentDate.atTime(9, 30).atZone(nyZone).toEpochSecond()
+            var slot = lastSlot
+            for (idx in (count - 1) downTo 0) {
+                epochs[idx] = currentDayOpen + slot * stepSeconds
+                slot--
+                if (slot < 0) {
+                    currentDate = previousWeekday(currentDate)
+                    currentDayOpen = currentDate.atTime(9, 30).atZone(nyZone).toEpochSecond()
+                    slot = barsPerDay - 1
+                }
+            }
+            return epochs
+        }
+
+        var cursor = rollBackToWeekday(anchorZdt.toLocalDate())
+        for (idx in (count - 1) downTo 0) {
+            epochs[idx] = cursor.atTime(16, 0).atZone(nyZone).toEpochSecond()
+            cursor = when (timeframe) {
+                ChartTimeframe.D1 -> previousWeekday(cursor)
+                ChartTimeframe.W1 -> rollBackToWeekday(cursor.minusWeeks(1))
+                ChartTimeframe.MO1 -> rollBackToWeekday(cursor.minusMonths(1))
+                else -> previousWeekday(cursor)
+            }
+        }
+        return epochs
+    }
+
+    private fun defaultCountForTimeframe(timeframe: ChartTimeframe): Int = when (timeframe) {
+        ChartTimeframe.M1 -> 240
+        ChartTimeframe.M5 -> 240
+        ChartTimeframe.M15 -> 220
+        ChartTimeframe.M30 -> 200
+        ChartTimeframe.H1 -> 240
+        ChartTimeframe.D1 -> 756
+        ChartTimeframe.W1 -> 520
+        ChartTimeframe.MO1 -> 180
+    }
+
+    private fun isWeekend(date: LocalDate): Boolean =
+        date.dayOfWeek == DayOfWeek.SATURDAY || date.dayOfWeek == DayOfWeek.SUNDAY
+
+    private fun rollBackToWeekday(date: LocalDate): LocalDate {
+        var cursor = date
+        while (isWeekend(cursor)) {
+            cursor = cursor.minusDays(1)
+        }
+        return cursor
+    }
+
+    private fun previousWeekday(date: LocalDate): LocalDate =
+        rollBackToWeekday(date.minusDays(1))
+
     private fun round2(v: Double): Double = (v * 100.0).roundToInt() / 100.0
 
     companion object {
         private const val DEFAULT_AS_OF_EPOCH_MS = 1_795_120_000_000L
         private const val TWO_YEAR_TRADING_BARS = 504
+        private const val RTH_DURATION_SECONDS = 23_400L
     }
 }

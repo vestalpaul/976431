@@ -10,6 +10,7 @@ import com.schwabquant.app.data.repository.OrderRepositoryImpl
 import com.schwabquant.app.data.repository.PmccLedgerRepositoryImpl
 import com.schwabquant.app.data.repository.PortfolioRepositoryImpl
 import com.schwabquant.app.data.repository.SentinelRepositoryImpl
+import com.schwabquant.app.data.repository.ShortDteConfigRepositoryImpl
 import com.schwabquant.app.domain.repository.AuthRepository
 import com.schwabquant.app.domain.repository.CustomThinkScriptRepository
 import com.schwabquant.app.domain.repository.MarketDataRepository
@@ -18,6 +19,7 @@ import com.schwabquant.app.domain.repository.OrderRepository
 import com.schwabquant.app.domain.repository.PmccLedgerRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
 import com.schwabquant.app.domain.repository.SentinelRepository
+import com.schwabquant.app.domain.repository.ShortDteConfigRepository
 import dagger.Binds
 import dagger.Module
 import dagger.hilt.InstallIn
@@ -65,4 +67,10 @@ abstract class RepositoryModule {
     abstract fun bindCustomThinkScriptRepository(
         impl: CustomThinkScriptRepositoryImpl
     ): CustomThinkScriptRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindShortDteConfigRepository(
+        impl: ShortDteConfigRepositoryImpl
+    ): ShortDteConfigRepository
 }

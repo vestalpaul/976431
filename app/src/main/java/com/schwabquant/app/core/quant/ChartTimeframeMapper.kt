@@ -161,17 +161,20 @@ object ChartTimeframeMapper {
         ChartTimeframe.H1 -> 120
     }
 
-    fun normalizeCandles(dtos: List<CandleDto>): List<ChartCandle> {
+    fun normalizeCandles(
+        dtos: List<CandleDto>,
+        allowSignedPrices: Boolean = false
+    ): List<ChartCandle> {
         if (dtos.isEmpty()) return emptyList()
         val byTimestamp = LinkedHashMap<Long, ChartCandle>(dtos.size)
         for (dto in dtos) {
             val rawTime = dto.datetime ?: continue
             if (rawTime <= 0L) continue
             val epochSeconds = if (rawTime > 100_000_000_000L) rawTime / 1_000L else rawTime
-            val open = dto.open?.takeIf { it.isFinite() && it > 0.0 } ?: continue
-            val close = dto.close?.takeIf { it.isFinite() && it > 0.0 } ?: continue
-            val rawHigh = dto.high?.takeIf { it.isFinite() && it > 0.0 } ?: maxOf(open, close)
-            val rawLow = dto.low?.takeIf { it.isFinite() && it > 0.0 } ?: minOf(open, close)
+            val open = dto.open?.takeIf { isValidPrice(it, allowSignedPrices) } ?: continue
+            val close = dto.close?.takeIf { isValidPrice(it, allowSignedPrices) } ?: continue
+            val rawHigh = dto.high?.takeIf { isValidPrice(it, allowSignedPrices) } ?: maxOf(open, close)
+            val rawLow = dto.low?.takeIf { isValidPrice(it, allowSignedPrices) } ?: minOf(open, close)
             val high = maxOf(rawHigh, rawLow, open, close)
             val low = minOf(rawHigh, rawLow, open, close)
             val volume = dto.volume?.takeIf { it.isFinite() && it >= 0.0 }?.toLong() ?: 0L
@@ -187,6 +190,9 @@ object ChartTimeframeMapper {
         }
         return byTimestamp.values.sortedBy { it.epochSeconds }
     }
+
+    private fun isValidPrice(value: Double, allowSignedPrices: Boolean): Boolean =
+        if (allowSignedPrices) value.isFinite() else value.isFinite() && value > 0.0
 
     fun aggregateToHourlyCandles(
         thirtyMinuteCandles: List<ChartCandle>,

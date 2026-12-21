@@ -1,17 +1,17 @@
 # Active Context — SchwabQuantAndroid
 
 ## Repo & Git State
-- **Branch:** `main` (`V2.14.1` / `Build 47` on top of `1e6138c` `V2.14` / `Build 46` and local tag `v2.13.0` / `Build 45`)
-- **Version (`version.properties`):** `V2.14.1` (`VERSION_MAJOR=2`, `VERSION_MINOR=14`, `VERSION_PATCH=1`, `VERSION_CODE=47`, `versionName=2.14.1`)
-- **Gate Verification (`V2.14.1` / `Build 47` — `L-1` Optimizer Runner-Up Staging & Comprehensive `README.md`):**
-  - **Gate A:** `PASS` (`:app:compileDebugKotlin`, `:app:testDebugUnitTest` 93 suites / 666 tests / 0 failures / 0 skipped, `:app:lintDebug` PASS; hygiene scan 211 `.kt` files, 0 logging violations).
-  - **Gate B:** `PASS` (`schwab-safety-auditor` Mode B Fast Micro-Audit; `L-1` `CLOSED`, `0 CRITICAL | 0 HIGH | 0 Blocking MEDIUM`).
-  - **Gate C:** `PASS` (`bumpVersion -Pbump=patch` `V2.14` `code 46` -> `V2.14.1` `code 47`; `:app:assembleDebug` + `:app:assembleRelease` succeeded in `3m 53s`; `R8 Gate PASSED: No missing_rules.txt generated.`; `releases/debug/SchwabQuant-V2.14.1-debug.apk` `78.06 MB` / `81,855,215` bytes, `releases/release/SchwabQuant-V2.14.1-release-unsigned.apk` `8.67 MB` / `9,090,567` bytes).
-  - **Gate D:** Pending Wireless ADB device connection (`smoke-test.ps1` reported no authorized device; run `.\scripts\smoke-test.ps1` once Wireless Debugging is enabled).
-- **`V2.14.1` Scope:**
-  - Closed Gate B `L-1`: added `StrategyOptimizationResult.allCandidates` (`StrategyOptimizerModels.kt`), updated `MarketDetailViewModel.stageOptimizerCandidate` to validate `candidate in it.allCandidates` (preserving symbol, active-chain OCC, and Live/Shadow firewall guards), synced `RankedStrategyCard` `FilterChip` variant selection & score pill color (`StrategyOptimizerTabContent.kt`), and added `SHADOW`/`LIVE` + fail-closed runner-up JUnit 5 coverage (`MarketDetailViewModelTest.kt`, `AnalyzeSingleTickerStrategiesUseCaseTest.kt`).
-  - Added full-fledged user guide & project overview in `README.md`.
-- **V2.14 Baseline (`1e6138c`):** Precision Quant Terminal UI redesign (`Shape.kt`, `Type.kt`, `Theme.kt`, `TerminalPrimitives.kt`, `QuantGlossary.kt`, `MainScaffold.kt`, `NavRoutes.kt`, all 5 bottom-nav screens + `MarketDetailScreen.kt`).
-- **Phase 4A & 4B Baseline (`V2.13`):** `ThinkScriptEngine`, `ThinkScriptConstantFolder`, `SecondaryBarSource`, `SentinelSessionController`, `SentinelPlatformAdapter`, `ShadowReplaySimulator`.
+- **Branch:** `main` (`V2.15` / `Build 48` uncommitted on top of `V2.14.1` / `Build 47`, `1e6138c` `V2.14` / `Build 46`, and local tag `v2.13.0` / `Build 45`)
+- **Version (`version.properties`):** `V2.15` (`VERSION_MAJOR=2`, `VERSION_MINOR=15`, `VERSION_PATCH=0`, `VERSION_CODE=48`, `versionName=2.15`)
+- **Gate Verification (`V2.15` / `Build 48` — Milestone 1: 3-Layer Institutional Short-DTE Options Engine):**
+  - **Gate A:** `PASS` (`:app:compileDebugKotlin`, `:app:testDebugUnitTest` 101 suites / 703 tests / 0 failures / 0 errors / 0 skipped [8 new suites, 37 tests], `:app:lintDebug` PASS; 221 `.kt` files scanned / 0 logging violations; 0 Android/AndroidX/`ZoneId.systemDefault()` matches in `core/quant/shortdte`).
+  - **Gate B:** `PASS` (`schwab-safety-auditor` Mode A -> `H-1`, `M-1`, `L-1` closed -> Mode B Fast Micro-Audit `PASS`; `0 CRITICAL | 0 HIGH | 0 Blocking MEDIUM`; non-blocking `LOW` backlog: `L-2`, `L-3`).
+  - **Gate C:** `PASS` (`bumpVersion` `V2.14.1` `code 47` -> `V2.15` `code 48`; `:app:assembleDebug` + `:app:assembleRelease` succeeded in `4m 2s`; `R8 Gate PASSED: No missing_rules.txt generated.`; `releases/debug/SchwabQuant-V2.15-debug.apk` `78.7 MB` / `82,526,955` bytes, `releases/release/SchwabQuant-V2.15-release-unsigned.apk` `9.08 MB` / `9,516,603` bytes).
+  - **Gate D:** `PASS` (`192.168.0.136:33945`: `adb install -r` upgraded `V2.14.1` `code 47` -> `V2.15` `code 48`; cold-start PID `7224`, `0 fatal crashes`).
+- **`V2.15` Scope (Milestone 1):**
+  - Added pure-JVM 3-Layer Institutional Short-DTE Options Engine (`core/quant/shortdte/`: `InstitutionalShortDteConfig`, `ShortDtePresetCatalog` w/ 1:1 `CONFIG9_TIER13` & `BASELINE_DEFAULT`, NYSE holiday-aware `ShortDteTradingCalendar`, `ShortDteLayer1RegimeEngine`, `ShortDteLayer2SignalEngine` + `ShortDteSetupStateMachine`, `ShortDteLayer3ExecutionEngine` + `IncrementalVolumeProfile`, `ShortDtePositionLifecycleEngine` + `ShortDteSessionRiskTracker` + `ShortDteOccRootValidator` + `ShortDteOrderDraftBuilder`, `ShortDteStrategyEvaluator`), hardened with 3-layer OCC/vehicle firewall (`H-1`), post-fill scale-out/runner-lock transitions (`M-1`), and vertical symmetry check (`L-1`).
+  - Added signed market-internals (`$TICK`, `$TICK/Q`, `$ADD`, `$VOLD`, `NYSE_TICK`) & zero-volume `$VIX` candle support (`SchwabSymbolNormalizer`, `ChartTimeframeMapper.normalizeCandles(allowSignedPrices)`, `MarketDataRepositoryImpl.getChartCandles` w/ strict `LIVE` fail-closed isolation, `DemoChartCandleProvider`).
+  - Added atomic `Mutex`-guarded `ShortDteConfigRepository` / `ShortDteConfigRepositoryImpl` (`filesDir/short_dte_strategy_profiles.json`, 2 MB cap, `.tmp` + `fd.sync()` + `ATOMIC_MOVE`), Hilt binding (`RepositoryModule`), and R8 keep rule (`app/proguard-rules.pro:95-96`).
+- **Prior Baselines:** `V2.14.1` (`Build 47` — `L-1` optimizer runner-up staging & `README.md`); `V2.14` (`1e6138c` — Precision Quant Terminal UI redesign); `V2.13` (Phase 4A/4B `ThinkScriptEngine` & `SentinelSessionController`).
 - **Room Schema Lock:** Frozen at `version = 7` (`1.json`–`7.json` exported; 0 schema changes).
-- **Next Actions:** Enable Wireless Debugging on phone and run `.\scripts\smoke-test.ps1` to complete Gate D for `V2.14.1` (`code 47`).
+- **Next Actions:** Complete 3-point manual `SHADOW`-only phone check on `V2.15` (`code 48`); `git commit`/`git tag`/`git push` remain held pending explicit `"yes"`.
