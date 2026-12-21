@@ -92,6 +92,7 @@ import com.schwabquant.app.presentation.components.DeepAnalysisButton
 import com.schwabquant.app.presentation.components.OptimalShortCallModalSheet
 import com.schwabquant.app.presentation.components.QuantConcept
 import com.schwabquant.app.presentation.components.TelemetryPill
+import com.schwabquant.app.presentation.components.ShortDteLaunchCard
 import com.schwabquant.app.presentation.components.TerminalCard
 import com.schwabquant.app.presentation.components.TerminalExpandableHeader
 import com.schwabquant.app.presentation.components.TerminalMetricTile
@@ -106,6 +107,7 @@ import kotlin.math.abs
 @Composable
 fun DashboardScreen(
     onOpenMarketDetail: (String) -> Unit = {},
+    onOpenShortDteDesk: () -> Unit = {},
     viewModel: DashboardViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -175,6 +177,14 @@ fun DashboardScreen(
                             )
                         }
                     }
+                }
+
+                item(key = "short_dte_launch_card") {
+                    ShortDteLaunchCard(
+                        profile = state.activeShortDteProfile,
+                        executionMode = state.executionMode,
+                        onOpenShortDteDesk = onOpenShortDteDesk
+                    )
                 }
 
                 val snapshot = state.snapshot

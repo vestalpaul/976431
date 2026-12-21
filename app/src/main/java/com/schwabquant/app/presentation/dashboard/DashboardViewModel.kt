@@ -7,6 +7,8 @@ import com.schwabquant.app.core.quant.PortfolioStressCalculator
 import com.schwabquant.app.core.quant.StressIvMode
 import com.schwabquant.app.core.quant.StressMatrixSummary
 import com.schwabquant.app.core.quant.StressScenarioResult
+import com.schwabquant.app.core.quant.shortdte.ShortDtePresetCatalog
+import com.schwabquant.app.core.quant.shortdte.ShortDteStrategyProfile
 import com.schwabquant.app.data.local.entity.AuditLogEntity
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
 import com.schwabquant.app.data.remote.dto.SchwabSymbolNormalizer
@@ -26,6 +28,7 @@ import com.schwabquant.app.domain.model.WorkingOrder
 import com.schwabquant.app.domain.repository.OrderRepository
 import com.schwabquant.app.domain.repository.PmccLedgerRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
+import com.schwabquant.app.domain.repository.ShortDteConfigRepository
 import com.schwabquant.app.domain.usecase.EvaluateExDivRadarUseCase
 import com.schwabquant.app.domain.usecase.ExDivRadarAlert
 import com.schwabquant.app.domain.usecase.ExecutionDomainFirewall
@@ -59,6 +62,7 @@ import javax.inject.Inject
 data class DashboardUiState(
     val executionMode: ExecutionMode = ExecutionMode.SHADOW,
     val selectedSource: PortfolioDataSource = PortfolioDataSource.SHADOW_PAPER_LEDGER,
+    val activeShortDteProfile: ShortDteStrategyProfile = ShortDtePresetCatalog.defaultSeededProfiles().first(),
     val snapshot: PortfolioSnapshot? = null,
     val stressMatrix: List<StressScenarioResult> = emptyList(),
     val stressSummary: StressMatrixSummary? = null,
@@ -94,7 +98,8 @@ class DashboardViewModel @Inject constructor(
     private val generatePortfolioAdviceUseCase: GeneratePortfolioAdviceUseCase,
     private val geminiHandoffManager: GeminiHandoffManager,
     private val regimeStateHolder: RegimeStateHolder,
-    private val stagedOrderHolder: StagedOrderHolder
+    private val stagedOrderHolder: StagedOrderHolder,
+    private val shortDteConfigRepository: ShortDteConfigRepository
 ) : ViewModel() {
 
     internal var nowProvider: () -> Long = System::currentTimeMillis
@@ -308,8 +313,9 @@ class DashboardViewModel @Inject constructor(
         coreFlow,
         orderAndUiFlow,
         chromeFlow,
-        analyticsFlow
-    ) { core, orderUi, chrome, analytics ->
+        analyticsFlow,
+        shortDteConfigRepository.activeProfile
+    ) { core, orderUi, chrome, analytics, activeShortDteProfile ->
         val rawFinder = chrome.shortCallFinder
         val effectiveFinder = when {
             rawFinder == null -> null
@@ -324,6 +330,7 @@ class DashboardViewModel @Inject constructor(
         DashboardUiState(
             executionMode = core.mode,
             selectedSource = core.source,
+            activeShortDteProfile = activeShortDteProfile,
             snapshot = core.snapshot,
             stressMatrix = analytics.stressSummary?.scenarios.orEmpty(),
             stressSummary = analytics.stressSummary,

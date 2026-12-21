@@ -69,6 +69,7 @@ import com.schwabquant.app.presentation.sentinel.OrderTicketViewModel
 import com.schwabquant.app.presentation.sentinel.SentinelScreen
 import com.schwabquant.app.presentation.settings.SchwabAuthSetupScreen
 import com.schwabquant.app.presentation.settings.SettingsScreen
+import com.schwabquant.app.presentation.shortdte.ShortDteDeskScreen
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
 
 @Composable
@@ -86,6 +87,7 @@ fun MainScaffold(
     val currentDestination = backStackEntry?.destination
     val isAuthSetupScreen = currentDestination?.route == NavRoutes.SCHWAB_AUTH_SETUP
     val isMarketDetailScreen = currentDestination?.route == NavRoutes.MARKET_DETAIL_ROUTE
+    val isShortDteDeskScreen = currentDestination?.route == NavRoutes.SHORT_DTE_DESK
     val ticketState by orderTicketViewModel.uiState.collectAsStateWithLifecycle()
     val globalSnackbarHostState = remember { SnackbarHostState() }
     var showTickerPicker by rememberSaveable { mutableStateOf(false) }
@@ -102,6 +104,12 @@ fun MainScaffold(
 
     val openMarketDetail: (String) -> Unit = { rawSymbol ->
         navController.navigate(NavRoutes.marketDetail(rawSymbol)) {
+            launchSingleTop = true
+        }
+    }
+
+    val openShortDteDesk: () -> Unit = {
+        navController.navigate(NavRoutes.SHORT_DTE_DESK) {
             launchSingleTop = true
         }
     }
@@ -148,7 +156,7 @@ fun MainScaffold(
             }
         },
         bottomBar = {
-            if (!isAuthSetupScreen && !isMarketDetailScreen && !isChartFullscreen) {
+            if (!isAuthSetupScreen && !isMarketDetailScreen && !isShortDteDeskScreen && !isChartFullscreen) {
                 TerminalBottomBar(
                     currentDestination = currentDestination,
                     onNavigate = { route ->
@@ -172,13 +180,18 @@ fun MainScaffold(
                 .padding(innerPadding)
         ) {
             composable(NavRoutes.DASHBOARD) {
-                DashboardScreen(onOpenMarketDetail = openMarketDetail)
+                DashboardScreen(
+                    onOpenMarketDetail = openMarketDetail,
+                    onOpenShortDteDesk = openShortDteDesk
+                )
             }
             composable(NavRoutes.SCANNER) {
                 ScannerScreen(onOpenMarketDetail = openMarketDetail)
             }
             composable(NavRoutes.REGIME) { RegimeChecklistScreen() }
-            composable(NavRoutes.SENTINEL) { SentinelScreen() }
+            composable(NavRoutes.SENTINEL) {
+                SentinelScreen(onOpenShortDteDesk = openShortDteDesk)
+            }
             composable(NavRoutes.SETTINGS) {
                 SettingsScreen(
                     onOpenAuthSetup = {
@@ -191,6 +204,12 @@ fun MainScaffold(
             composable(NavRoutes.SCHWAB_AUTH_SETUP) {
                 SchwabAuthSetupScreen(
                     onNavigateBack = { navController.popBackStack() }
+                )
+            }
+            composable(NavRoutes.SHORT_DTE_DESK) {
+                ShortDteDeskScreen(
+                    onNavigateBack = { navController.popBackStack() },
+                    onOpenMarketDetail = openMarketDetail
                 )
             }
             composable(

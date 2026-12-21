@@ -77,6 +77,7 @@ import com.schwabquant.app.domain.model.SentinelTrailingMode
 import com.schwabquant.app.domain.usecase.MarketSessionWindow
 import com.schwabquant.app.presentation.components.QuantConcept
 import com.schwabquant.app.presentation.components.TelemetryPill
+import com.schwabquant.app.presentation.components.ShortDteLaunchCard
 import com.schwabquant.app.presentation.components.TerminalCard
 import com.schwabquant.app.presentation.components.TerminalMetricTile
 import com.schwabquant.app.presentation.components.TerminalSectionHeader
@@ -90,6 +91,7 @@ import kotlin.math.abs
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SentinelScreen(
+    onOpenShortDteDesk: () -> Unit = {},
     viewModel: SentinelViewModel = hiltViewModel()
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -170,6 +172,14 @@ fun SentinelScreen(
                     Text("New Order")
                 }
             }
+        }
+
+        item(key = "short_dte_launch_card") {
+            ShortDteLaunchCard(
+                profile = state.activeShortDteProfile,
+                executionMode = state.executionMode,
+                onOpenShortDteDesk = onOpenShortDteDesk
+            )
         }
 
         // Feedback Banner

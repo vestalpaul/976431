@@ -8,6 +8,7 @@ import com.schwabquant.app.core.quant.BlackScholesEngine
 import com.schwabquant.app.core.quant.OptionChainParser
 import com.schwabquant.app.core.quant.PortfolioStressCalculator
 import com.schwabquant.app.core.quant.StressIvMode
+import com.schwabquant.app.core.quant.shortdte.ShortDtePresetCatalog
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
 import com.schwabquant.app.data.remote.dto.OptionChainResponseDto
 import com.schwabquant.app.data.remote.dto.OptionContractDto
@@ -38,6 +39,7 @@ import com.schwabquant.app.domain.repository.MarketDataRepository
 import com.schwabquant.app.domain.repository.OrderRepository
 import com.schwabquant.app.domain.repository.PmccLedgerRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
+import com.schwabquant.app.domain.repository.ShortDteConfigRepository
 import com.schwabquant.app.domain.usecase.EvaluateExDivRadarUseCase
 import com.schwabquant.app.domain.usecase.EvaluateOptimalShortCallsUseCase
 import com.schwabquant.app.domain.usecase.GeneratePortfolioAdviceUseCase
@@ -84,6 +86,7 @@ class DashboardViewModelTest {
     private val selectedSourceFlow = MutableStateFlow(PortfolioDataSource.SHADOW_PAPER_LEDGER)
     private val shadowSnapshotFlow = MutableStateFlow<PortfolioSnapshot?>(null)
     private val liveSnapshotFlow = MutableStateFlow<PortfolioSnapshot?>(null)
+    private val activeShortDteProfileFlow = MutableStateFlow(ShortDtePresetCatalog.defaultSeededProfiles().first())
     private val ledgerFlowsByHash = mutableMapOf<String, MutableStateFlow<PmccLedgerSummary>>()
 
     private fun emptyLedgerSummary(hash: String) = PmccLedgerSummary(
@@ -98,6 +101,7 @@ class DashboardViewModelTest {
     )
 
     private lateinit var preferences: AppPreferencesDataStore
+    private lateinit var shortDteConfigRepository: ShortDteConfigRepository
     private lateinit var portfolioRepository: PortfolioRepository
     private lateinit var orderRepository: OrderRepository
     private lateinit var pmccLedgerRepository: PmccLedgerRepository
@@ -138,6 +142,7 @@ class DashboardViewModelTest {
     fun setUp() {
         Dispatchers.setMain(mainDispatcher)
         preferences = mockk(relaxed = true)
+        shortDteConfigRepository = mockk(relaxed = true)
         portfolioRepository = mockk(relaxed = true)
         orderRepository = mockk(relaxed = true)
         pmccLedgerRepository = mockk(relaxed = true)
@@ -149,6 +154,7 @@ class DashboardViewModelTest {
         ledgerFlowsByHash.clear()
         every { preferences.executionMode } returns executionModeFlow
         every { preferences.selectedPortfolioSource } returns selectedSourceFlow
+        every { shortDteConfigRepository.activeProfile } returns activeShortDteProfileFlow
         every { portfolioRepository.observePortfolioSnapshot(PortfolioDataSource.SHADOW_PAPER_LEDGER) } returns shadowSnapshotFlow
         every { portfolioRepository.observePortfolioSnapshot(PortfolioDataSource.LIVE_SCHWAB_READ_ONLY) } returns liveSnapshotFlow
         every { orderRepository.observeWorkingOrders() } returns flowOf(emptyList())
@@ -1058,7 +1064,8 @@ class DashboardViewModelTest {
             generatePortfolioAdviceUseCase = generatePortfolioAdviceUseCase,
             geminiHandoffManager = geminiHandoffManager,
             regimeStateHolder = RegimeStateHolder(),
-            stagedOrderHolder = stagedOrderHolder
+            stagedOrderHolder = stagedOrderHolder,
+            shortDteConfigRepository = shortDteConfigRepository
         )
     }
 

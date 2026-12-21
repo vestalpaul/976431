@@ -23,6 +23,7 @@ object NavRoutes {
     const val SENTINEL = "sentinel"
     const val SETTINGS = "settings"
     const val SCHWAB_AUTH_SETUP = "schwab_auth_setup"
+    const val SHORT_DTE_DESK = "short_dte_desk"
     const val MARKET_DETAIL_ARG_SYMBOL = "symbol"
     const val MARKET_DETAIL_ROUTE = "market/{$MARKET_DETAIL_ARG_SYMBOL}"
 
@@ -37,7 +38,8 @@ object NavRoutes {
         REGIME,
         SENTINEL,
         SETTINGS,
-        SCHWAB_AUTH_SETUP
+        SCHWAB_AUTH_SETUP,
+        SHORT_DTE_DESK
     )
 }
 

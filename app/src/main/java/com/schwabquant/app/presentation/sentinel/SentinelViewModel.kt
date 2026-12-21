@@ -7,6 +7,8 @@ import com.schwabquant.app.core.quant.chandelier.ChandelierAnchorMode
 import com.schwabquant.app.core.quant.chandelier.ChandelierExitEngine
 import com.schwabquant.app.core.quant.chandelier.ChandelierPhase
 import com.schwabquant.app.core.quant.chandelier.ChandelierTriggerMode
+import com.schwabquant.app.core.quant.shortdte.ShortDtePresetCatalog
+import com.schwabquant.app.core.quant.shortdte.ShortDteStrategyProfile
 import com.schwabquant.app.core.security.DeepLinkIntentSanitizer
 import com.schwabquant.app.data.local.entity.AuditLogEntity
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
@@ -30,6 +32,7 @@ import com.schwabquant.app.domain.model.WorkingOrder
 import com.schwabquant.app.domain.repository.OrderRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
 import com.schwabquant.app.domain.repository.SentinelRepository
+import com.schwabquant.app.domain.repository.ShortDteConfigRepository
 import com.schwabquant.app.domain.usecase.MarketSessionResolver
 import com.schwabquant.app.domain.usecase.MarketSessionWindow
 import com.schwabquant.app.domain.usecase.OvernightAlertBuilder
@@ -78,6 +81,7 @@ data class NewSentinelRuleInput(
 
 data class SentinelUiState(
     val executionMode: ExecutionMode = ExecutionMode.SHADOW,
+    val activeShortDteProfile: ShortDteStrategyProfile = ShortDtePresetCatalog.defaultSeededProfiles().first(),
     val serviceStatus: SentinelServiceStatus = SentinelServiceStatus(),
     val connectionState: StreamerConnectionState = StreamerConnectionState.DISCONNECTED,
     val activeSession: MarketSessionWindow = MarketSessionWindow.OVERNIGHT_EXTO,
@@ -104,7 +108,8 @@ class SentinelViewModel @Inject constructor(
     private val orderRepository: OrderRepository,
     private val portfolioRepository: PortfolioRepository,
     private val stagedOrderHolder: StagedOrderHolder,
-    private val shadowReplaySimulator: ShadowReplaySimulator
+    private val shadowReplaySimulator: ShadowReplaySimulator,
+    private val shortDteConfigRepository: ShortDteConfigRepository
 ) : ViewModel() {
 
     private val feedbackState = MutableStateFlow<Pair<String, Boolean>?>(null)
@@ -141,13 +146,15 @@ class SentinelViewModel @Inject constructor(
         sentinelRepository.observeRules(),
         runtimeCoordinator.ruleTelemetry,
         streamerClient.liveQuotesSnapshot,
-        heldPositionsFlow
-    ) { rules, telemetry, quotes, positions ->
+        heldPositionsFlow,
+        shortDteConfigRepository.activeProfile
+    ) { rules, telemetry, quotes, positions, activeShortDteProfile ->
         RulesAndQuotesBundle(
             rules = rules,
             telemetry = telemetry,
             quotes = quotes,
-            heldEquityPositions = positions.filter { it.category == AssetCategory.EQUITY }
+            heldEquityPositions = positions.filter { it.category == AssetCategory.EQUITY },
+            activeShortDteProfile = activeShortDteProfile
         )
     }
 
@@ -160,6 +167,7 @@ class SentinelViewModel @Inject constructor(
     ) { statusBundle, rqBundle, orders, logs, feedback ->
         SentinelUiState(
             executionMode = statusBundle.mode,
+            activeShortDteProfile = rqBundle.activeShortDteProfile,
             serviceStatus = statusBundle.serviceStatus,
             connectionState = statusBundle.connectionState,
             activeSession = statusBundle.activeSession,
@@ -639,6 +647,7 @@ class SentinelViewModel @Inject constructor(
         val rules: List<SentinelRule>,
         val telemetry: Map<Long, RuleRuntimeTelemetry>,
         val quotes: Map<String, LiveEquityQuote>,
-        val heldEquityPositions: List<Position>
+        val heldEquityPositions: List<Position>,
+        val activeShortDteProfile: ShortDteStrategyProfile
     )
 }

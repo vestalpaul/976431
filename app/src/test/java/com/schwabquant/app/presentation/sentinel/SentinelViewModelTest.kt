@@ -6,6 +6,7 @@ import com.schwabquant.app.core.quant.chandelier.ChandelierExitEngine
 import com.schwabquant.app.core.quant.chandelier.ChandelierPhase
 import com.schwabquant.app.core.quant.chandelier.ChandelierState
 import com.schwabquant.app.core.quant.chandelier.PositionSide
+import com.schwabquant.app.core.quant.shortdte.ShortDtePresetCatalog
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
 import com.schwabquant.app.data.remote.streamer.SchwabStreamerClient
 import com.schwabquant.app.domain.model.AssetCategory
@@ -19,6 +20,7 @@ import com.schwabquant.app.domain.model.StagedOrderHolder
 import com.schwabquant.app.domain.repository.OrderRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
 import com.schwabquant.app.domain.repository.SentinelRepository
+import com.schwabquant.app.domain.repository.ShortDteConfigRepository
 import com.schwabquant.app.domain.usecase.AntiStopHuntEvaluator
 import com.schwabquant.app.domain.usecase.MarketSessionResolver
 import com.schwabquant.app.domain.usecase.OvernightAlertBuilder
@@ -64,6 +66,10 @@ class SentinelViewModelTest {
         Dispatchers.resetMain()
     }
 
+    private fun stubShortDteConfigRepository(): ShortDteConfigRepository = mockk(relaxed = true) {
+        every { activeProfile } returns MutableStateFlow(ShortDtePresetCatalog.defaultSeededProfiles().first())
+    }
+
     @Test
     fun `MEDIUM-1 addRule rejects sub-half-cent trigger prices that round to 0_00 and scientific notation DoS`() = runTest(mainDispatcher) {
         val sentinelRepo = mockk<SentinelRepository>(relaxed = true) {
@@ -99,7 +105,8 @@ class SentinelViewModelTest {
             orderRepository = orderRepo,
             portfolioRepository = portfolioRepo,
             stagedOrderHolder = StagedOrderHolder(),
-            shadowReplaySimulator = mockk(relaxed = true)
+            shadowReplaySimulator = mockk(relaxed = true),
+            shortDteConfigRepository = stubShortDteConfigRepository()
         )
         val ctx = mockk<Context>(relaxed = true)
 
@@ -175,7 +182,8 @@ class SentinelViewModelTest {
             orderRepository = orderRepo,
             portfolioRepository = portfolioRepo,
             stagedOrderHolder = StagedOrderHolder(),
-            shadowReplaySimulator = mockk(relaxed = true)
+            shadowReplaySimulator = mockk(relaxed = true),
+            shortDteConfigRepository = stubShortDteConfigRepository()
         )
         val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
         val ctx = mockk<Context>(relaxed = true)
@@ -255,7 +263,8 @@ class SentinelViewModelTest {
             orderRepository = orderRepo,
             portfolioRepository = portfolioRepo,
             stagedOrderHolder = StagedOrderHolder(),
-            shadowReplaySimulator = mockk(relaxed = true)
+            shadowReplaySimulator = mockk(relaxed = true),
+            shortDteConfigRepository = stubShortDteConfigRepository()
         )
         val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
         val ctx = mockk<Context>(relaxed = true)
@@ -372,7 +381,8 @@ class SentinelViewModelTest {
             orderRepository = orderRepo,
             portfolioRepository = portfolioRepo,
             stagedOrderHolder = StagedOrderHolder(),
-            shadowReplaySimulator = mockk(relaxed = true)
+            shadowReplaySimulator = mockk(relaxed = true),
+            shortDteConfigRepository = stubShortDteConfigRepository()
         )
         val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
         val ctx = mockk<Context>(relaxed = true)
@@ -576,7 +586,8 @@ class SentinelViewModelTest {
             orderRepository = orderRepo,
             portfolioRepository = portfolioRepo,
             stagedOrderHolder = stagedOrderHolder,
-            shadowReplaySimulator = mockk(relaxed = true)
+            shadowReplaySimulator = mockk(relaxed = true),
+            shortDteConfigRepository = stubShortDteConfigRepository()
         )
         val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
         val ctx = mockk<Context>(relaxed = true)
@@ -672,7 +683,8 @@ class SentinelViewModelTest {
             orderRepository = orderRepo,
             portfolioRepository = portfolioRepo,
             stagedOrderHolder = StagedOrderHolder(),
-            shadowReplaySimulator = mockk(relaxed = true)
+            shadowReplaySimulator = mockk(relaxed = true),
+            shortDteConfigRepository = stubShortDteConfigRepository()
         )
         val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
         val ctx = mockk<Context>(relaxed = true)
@@ -921,7 +933,8 @@ class SentinelViewModelTest {
             orderRepository = orderRepo,
             portfolioRepository = portfolioRepo,
             stagedOrderHolder = StagedOrderHolder(),
-            shadowReplaySimulator = mockk(relaxed = true)
+            shadowReplaySimulator = mockk(relaxed = true),
+            shortDteConfigRepository = stubShortDteConfigRepository()
         )
         val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
         val ctx = mockk<Context>(relaxed = true)
@@ -1004,7 +1017,8 @@ class SentinelViewModelTest {
             orderRepository = orderRepo,
             portfolioRepository = portfolioRepo,
             stagedOrderHolder = StagedOrderHolder(),
-            shadowReplaySimulator = simulator
+            shadowReplaySimulator = simulator,
+            shortDteConfigRepository = stubShortDteConfigRepository()
         )
         val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
         val rule = SentinelRule(

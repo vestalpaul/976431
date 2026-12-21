@@ -1,4 +1,4 @@
-# Architecture Seam Map — SchwabQuantAndroid (`v2.15`)
+# Architecture Seam Map — SchwabQuantAndroid (`v2.16`)
 Base: `app/src/main/` (unless noted).
 
 ## Market Data
@@ -28,6 +28,7 @@ Base: `app/src/main/` (unless noted).
 ## Institutional Short-DTE Options Engine
 - `java/com/schwabquant/app/core/quant/shortdte/` — `ShortDteStrategyEvaluator.kt`, `ShortDteLayer1RegimeEngine.kt`, `ShortDteLayer2SignalEngine.kt`, `ShortDteLayer3ExecutionEngine.kt`, `ShortDtePositionLifecycleEngine.kt` (`ShortDteOrderDraftBuilder`, `ShortDteOccRootValidator`), `InstitutionalShortDteConfig.kt`, `ShortDtePresetCatalog.kt`, `ShortDteTradingCalendar.kt`.
 - `java/com/schwabquant/app/domain/repository/ShortDteConfigRepository.kt` & `data/repository/ShortDteConfigRepositoryImpl.kt` — atomic `filesDir/short_dte_strategy_profiles.json` persistence (2 MB cap, `.tmp` + `fd.sync()` + `ATOMIC_MOVE`).
+- `java/com/schwabquant/app/presentation/shortdte/ShortDteDeskViewModel.kt`, `ShortDteDeskScreen.kt`, `ShortDteConfigLabContent.kt`, `ShortDteGuidedFormState.kt`, `ShortDteDeskUiState.kt`, `presentation/components/ShortDteLaunchCard.kt` — mode-isolated 3-tab Short-DTE Strategy Desk (Live Desk, Runners & Risk, Config & JSON Lab) wired via `NavRoutes.SHORT_DTE_DESK` in `MainScaffold.kt` with fail-closed `LIVE` staging into global `OrderTicketSheet`.
 
 ## Retired / Deleted Legacy Classes (Do Not Search For)
 - `ChartIndicatorCalculator` / `ChartIndicatorBundle` -> `ToSStudyEngine` + `QuickToggleStudies`.
