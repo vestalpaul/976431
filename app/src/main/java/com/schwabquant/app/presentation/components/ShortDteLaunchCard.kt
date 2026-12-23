@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import com.schwabquant.app.core.quant.shortdte.ShortDteStrategyProfile
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
+import com.schwabquant.app.service.ShortDteArmingStatus
 import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -31,11 +32,22 @@ fun ShortDteLaunchCard(
     profile: ShortDteStrategyProfile,
     executionMode: ExecutionMode,
     onOpenShortDteDesk: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    armingStatus: ShortDteArmingStatus = ShortDteArmingStatus.DISARMED
 ) {
     val colors = SchwabQuantTheme.colors
     val modeColor = if (executionMode == ExecutionMode.LIVE) colors.loss else colors.warning
-    val modeLabel = if (executionMode == ExecutionMode.LIVE) "LIVE ARMED" else "SHADOW PAPER"
+    val armingColor = when (armingStatus) {
+        ShortDteArmingStatus.DISARMED -> MaterialTheme.colorScheme.onSurfaceVariant
+        ShortDteArmingStatus.SHADOW_AUTO -> colors.warning
+        ShortDteArmingStatus.LIVE_LEASED -> colors.loss
+    }
+    val armingLabel = when (armingStatus) {
+        ShortDteArmingStatus.DISARMED -> "DISARMED"
+        ShortDteArmingStatus.SHADOW_AUTO -> "SHADOW AUTO"
+        ShortDteArmingStatus.LIVE_LEASED -> "LIVE LEASED"
+    }
+    val modeLabel = if (executionMode == ExecutionMode.LIVE) "LIVE" else "SHADOW"
     val config = profile.config
     val symbolsSummary = config.primarySymbols.joinToString("/")
     val putPct = formatAllocationPct(config.risk.putAllocPct)
@@ -59,11 +71,17 @@ fun ShortDteLaunchCard(
                 modifier = Modifier.weight(1f)
             )
             Spacer(modifier = Modifier.width(8.dp))
-            TelemetryPill(
-                text = modeLabel,
-                color = modeColor,
-                showDot = true
-            )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                TelemetryPill(
+                    text = modeLabel,
+                    color = modeColor
+                )
+                TelemetryPill(
+                    text = armingLabel,
+                    color = armingColor,
+                    showDot = armingStatus != ShortDteArmingStatus.DISARMED
+                )
+            }
         }
 
         Text(

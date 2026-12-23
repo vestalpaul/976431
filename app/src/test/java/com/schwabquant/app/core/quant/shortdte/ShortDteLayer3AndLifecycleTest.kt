@@ -999,4 +999,205 @@ class ShortDteLayer3AndLifecycleTest {
         assertEquals(OrderSide.BUY_TO_CLOSE, flattenDraft.legs[1].side)
         assertEquals(shortOcc, flattenDraft.legs[1].symbol)
     }
+
+    @Test
+    fun `always_use_debit_spread forces spread at low IV and fails closed when short leg unavailable`() {
+        val fri = LocalDate.of(2026, 6, 5)
+        val mon = LocalDate.of(2026, 6, 8)
+        val asOfSec = ShortDteTradingCalendar.toEpochSeconds(fri, LocalTime.of(10, 5, 0))
+        val forcedCfg = ShortDtePresetCatalog.CONFIG9_TIER13.copy(
+            layer3 = ShortDtePresetCatalog.CONFIG9_TIER13.layer3.copy(alwaysUseDebitSpread = true)
+        )
+        val spreadChain = ParsedOptionChain(
+            symbol = "SPY",
+            underlyingPrice = 600.0,
+            chainVolatility = 0.14,
+            riskFreeRate = 0.045,
+            contracts = listOf(
+                opt(isCall = false, strike = 602.0, exp = mon, dte = 3, bid = 5.18, ask = 5.22, delta = -0.60),
+                opt(isCall = false, strike = 595.0, exp = mon, dte = 3, bid = 1.79, ask = 1.81, delta = -0.30)
+            ),
+            atm30DayIv = 0.14,
+            fetchedAtEpochMs = asOfSec * 1000L
+        )
+        // Low VIX (14.0) + low IV rank (15.0) -> still forces DEBIT_SPREAD
+        val forcedRes = layer3.selectOptionContractWithReason(
+            symbol = "SPY",
+            direction = TradeDirection.PUT,
+            chain = spreadChain,
+            asOfEpochSeconds = asOfSec,
+            config = forcedCfg,
+            vixValue = 14.0,
+            entryIvRank = 15.0
+        )
+        assertNotNull(forcedRes.plan)
+        assertTrue(forcedRes.plan!!.isSpreadSubstitution)
+        assertEquals(OptionStructure.DEBIT_SPREAD, forcedRes.plan!!.positionSpec.structure)
+
+        // Single-leg only chain -> fails closed with DEBIT_SPREAD_LEG_UNAVAILABLE
+        val singleLegChain = spreadChain.copy(contracts = listOf(spreadChain.contracts.first()))
+        val missingShort = layer3.selectOptionContractWithReason(
+            symbol = "SPY",
+            direction = TradeDirection.PUT,
+            chain = singleLegChain,
+            asOfEpochSeconds = asOfSec,
+            config = forcedCfg,
+            vixValue = 14.0,
+            entryIvRank = 15.0
+        )
+        assertNull(missingShort.plan)
+        assertEquals("DEBIT_SPREAD_LEG_UNAVAILABLE", missingShort.rejectReason)
+    }
+
+    @Test
+    fun `D-6 optionBuyingPower clamps sizing and fails closed when non-positive`() {
+        val cfg = ShortDtePresetCatalog.CONFIG9_TIER13
+        // Unclamped: $50k * 2% = $1000 -> floor(1000/400) = 2
+        val clamped = layer3.computeAsymmetricPositionSize(
+            accountEquity = 50_000.0,
+            direction = TradeDirection.PUT,
+            gexRegime = GexRegimeLabel.NEGATIVE_GEX,
+            entryLimitPrice = 4.00,
+            config = cfg,
+            hasGexWallMagnet = true,
+            availableOptionBuyingPowerUsd = 500.0
+        )
+        assertTrue(clamped.accepted)
+        assertEquals(1, clamped.contracts)
+        assertEquals(500.0, clamped.maxDebitUsd, 1e-9)
+
+        val zeroBp = layer3.computeAsymmetricPositionSize(
+            accountEquity = 50_000.0,
+            direction = TradeDirection.PUT,
+            gexRegime = GexRegimeLabel.NEGATIVE_GEX,
+            entryLimitPrice = 4.00,
+            config = cfg,
+            availableOptionBuyingPowerUsd = 0.0
+        )
+        assertFalse(zeroBp.accepted)
+        assertEquals("INSUFFICIENT_OPTION_BUYING_POWER", zeroBp.reason)
+    }
+
+    @Test
+    fun `D-7 D-8 evaluator replays intraday Phase-1 breakdown, ignores prior-day TICK, and guards mid-bar ratchet`() {
+        val dPrev = LocalDate.of(2026, 6, 9)
+        val dCur = LocalDate.of(2026, 6, 10)
+        val expThu = LocalDate.of(2026, 6, 11)
+        val asOfSec = ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(10, 5, 0))
+        val cfg = ShortDtePresetCatalog.CONFIG9_TIER13
+
+        // 1. Intraday replay recovers Phase-1 breakdown of PDL (595.0) at 09:50 (rvol=1.40) and fires PUT_SETUP_B at 09:55 retest
+        val spyBars = mutableListOf<ChartCandle>()
+        for (dayOff in 1L..5L) {
+            val d = dPrev.minusDays(dayOff)
+            spyBars.add(ChartCandle(ShortDteTradingCalendar.toEpochSeconds(d, LocalTime.of(9, 50)), 600.0, 601.0, 599.0, 600.0, 1000L))
+        }
+        spyBars.add(ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dPrev, LocalTime.of(9, 30)), 602.0, 605.0, 595.0, 600.0, 1000L))
+        spyBars.add(ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(9, 30)), 597.0, 597.5, 595.5, 596.0, 1000L))
+        spyBars.add(ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(9, 50)), 595.2, 595.4, 594.0, 594.3, 1400L)) // Phase-1 break < PDL 595.0
+        spyBars.add(ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(9, 55)), 594.4, 594.9, 593.5, 593.8, 1100L)) // Retest & reject
+
+        val qqqBars = listOf(
+            ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(9, 30)), 520.0, 521.0, 519.0, 520.0, 1000L),
+            ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(9, 55)), 519.0, 519.5, 517.0, 517.5, 1200L)
+        )
+        val vixBars = listOf(
+            ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(9, 30)), 18.2, 18.5, 18.0, 18.2, 0L),
+            ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(9, 50)), 18.5, 19.0, 18.4, 18.8, 0L),
+            ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(9, 55)), 19.0, 19.8, 18.9, 19.5, 0L)
+        )
+        val chain = ParsedOptionChain(
+            symbol = "SPY",
+            underlyingPrice = 593.8,
+            chainVolatility = 0.22,
+            riskFreeRate = 0.045,
+            contracts = listOf(opt(isCall = false, strike = 594.0, exp = expThu, dte = 1, bid = 3.98, ask = 4.02, delta = -0.52)),
+            atm30DayIv = 0.22,
+            fetchedAtEpochMs = asOfSec * 1000L
+        )
+        val replayEval = evaluator.evaluateCycle(
+            ShortDteCycleInput(
+                config = cfg,
+                symbol = "SPY",
+                asOfEpochSeconds = asOfSec,
+                accountEquity = 50_000.0,
+                candles5m = spyBars,
+                pairedCandles5m = qqqBars,
+                vixCandles5m = vixBars,
+                optionChain = chain
+            )
+        )
+        assertTrue(
+            replayEval.emittedSignals.any { it.setupType == SetupType.PUT_SETUP_B },
+            "Expected replayed PUT_SETUP_B, got ${replayEval.emittedSignals}"
+        )
+
+        // 2. Prior-day $TICK >= +400 does NOT bleed into today's CALL alignment gate
+        val callBars = listOf(
+            ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dPrev, LocalTime.of(9, 30)), 596.0, 602.0, 595.0, 600.0, 1000L),
+            ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(9, 30)), 599.0, 600.5, 598.8, 600.0, 1000L),
+            ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(9, 50)), 600.0, 600.8, 599.6, 600.2, 1000L),
+            ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(9, 55)), 600.1, 601.5, 599.95, 601.2, 1200L)
+        )
+        val staleTickBars = listOf(
+            ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dPrev, LocalTime.of(15, 55)), 500.0, 600.0, 450.0, 550.0, 0L)
+        )
+        val callEval = evaluator.evaluateCycle(
+            ShortDteCycleInput(
+                config = cfg,
+                symbol = "SPY",
+                asOfEpochSeconds = asOfSec,
+                accountEquity = 50_000.0,
+                candles5m = callBars,
+                pairedCandles5m = listOf(
+                    ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(9, 30)), 520.0, 521.0, 519.0, 520.0, 1000L),
+                    ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(9, 55)), 521.0, 523.0, 520.5, 522.5, 1200L)
+                ),
+                vixCandles5m = listOf(
+                    ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(9, 30)), 18.0, 18.2, 17.8, 18.0, 0L),
+                    ChartCandle(ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(9, 55)), 17.4, 17.6, 17.1, 17.2, 0L)
+                ),
+                tickCandles5m = staleTickBars,
+                optionChain = chain
+            )
+        )
+        assertTrue(callEval.emittedSignals.none { it.direction == TradeDirection.CALL })
+
+        // 3. Mid-bar (isClosed5mBar = false) does NOT arm profit ratchet
+        val openPos = OpenShortDtePosition(
+            tradeId = "RATCHET_MIDBAR",
+            symbol = "SPY",
+            vehicle = "SPY",
+            direction = TradeDirection.PUT,
+            entryTimestampEpochSeconds = ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(9, 35)),
+            dteAtEntry = 1,
+            isCall = false,
+            longStrike = 594.0,
+            longOptionSymbol = occ.format("SPY", expThu, false, BigDecimal.valueOf(594.0)),
+            expiration = expThu,
+            entryFillPrice = 4.00,
+            initialContracts = 1,
+            remainingContracts = 1,
+            chartInvalidationLevel = 602.0,
+            t1Price = 592.0,
+            t2Price = 589.0,
+            maxHoldMinutes = 360,
+            dteTradingAtEntry = 1
+        )
+        evaluator.evaluateCycle(
+            ShortDteCycleInput(
+                config = cfg,
+                symbol = "SPY",
+                asOfEpochSeconds = asOfSec,
+                accountEquity = 50_000.0,
+                candles5m = spyBars,
+                optionChain = chain,
+                openPosition = openPos,
+                currentPositionMarkMid = 5.80, // +45% > +40% ratchet arm threshold
+                currentPositionBid = 5.75,
+                isClosed5mBar = false
+            )
+        )
+        assertFalse(openPos.profitRatchetActive)
+    }
 }

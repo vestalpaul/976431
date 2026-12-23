@@ -24,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
@@ -48,7 +49,8 @@ class SentinelSessionController(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val nowProvider: () -> Long = { System.currentTimeMillis() },
     private val watchdogIntervalMs: Long = WATCHDOG_INTERVAL_MS,
-    private val inFlightDrainTimeoutMs: Long = IN_FLIGHT_DRAIN_TIMEOUT_MS
+    private val inFlightDrainTimeoutMs: Long = IN_FLIGHT_DRAIN_TIMEOUT_MS,
+    private val shortDteCoordinator: ShortDteSentinelCoordinator? = null
 ) {
 
     private val sessionScope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -99,9 +101,10 @@ class SentinelSessionController(
         latestStartId.set(startId)
 
         // Always satisfy Android 14+ startForeground() contract immediately on entry
+        val shortDteArmedInitial = shortDteCoordinator?.daemonState?.value?.armedCountForMode(currentExecutionMode) ?: 0
         val initialState = SentinelOngoingNotificationState(
             connectionState = streamerClient.connectionState.value,
-            armedCount = currentActiveRules.count { it.status == SentinelRuleStatus.ARMED },
+            armedCount = currentActiveRules.count { it.status == SentinelRuleStatus.ARMED } + shortDteArmedInitial,
             sessionLabel = marketSessionResolver.resolve().shortLabel,
             executionMode = currentExecutionMode
         )
@@ -117,6 +120,8 @@ class SentinelSessionController(
                 currentActiveLiveSymbols = emptySet()
                 cancelAllJobsLocked(includeEventsAndShutdown = true)
                 chandelierCoordinator.stopPolling()
+                shortDteCoordinator?.stopPolling()
+                shortDteCoordinator?.revokeLiveLease("Sentinel failed to enter foreground")
                 synchronized(lockSync) {
                     hasActiveModeArmedRules = false
                     platformAdapter.releaseLocks()
@@ -149,6 +154,8 @@ class SentinelSessionController(
                     currentActiveLiveSymbols = emptySet()
                     cancelAllJobsLocked(includeEventsAndShutdown = false)
                     chandelierCoordinator.stopPolling()
+                    shortDteCoordinator?.stopPolling()
+                    shortDteCoordinator?.revokeLiveLease("Disarmed from notification / user action")
                     synchronized(lockSync) { hasActiveModeArmedRules = false }
                     shutdownJob?.cancel()
                     shutdownJob = sessionScope.launch {
@@ -240,6 +247,8 @@ class SentinelSessionController(
             currentActiveLiveSymbols = emptySet()
             cancelAllJobsLocked(includeEventsAndShutdown = true)
             chandelierCoordinator.stopPolling()
+            shortDteCoordinator?.stopPolling()
+            shortDteCoordinator?.revokeLiveLease("Sentinel Foreground Service destroyed")
         }
         streamerClient.disconnect()
         synchronized(lockSync) {
@@ -280,7 +289,8 @@ class SentinelSessionController(
         val allActive: List<SentinelRule>,
         val mode: ExecutionMode,
         val execCount: Int,
-        val authSnapshot: StoredAuthSnapshot
+        val authSnapshot: StoredAuthSnapshot,
+        val shortDteState: ShortDteDaemonState
     )
 
     private fun startMonitoringLoopsLocked(expectedSessionId: Long) {
@@ -367,19 +377,33 @@ class SentinelSessionController(
     private fun launchPostRecoveryLoopsLocked(expectedSessionId: Long) {
         if (monitoringJob?.isActive == true) return
 
-        // 1. C-1 + H-5 Safeguard: Observe active rules, mode, activeExecutionCount, & Keystore auth state
+        // 1. C-1 + H-5 Safeguard: Observe active rules, mode, total activeExecutionCount, Keystore auth state, & Short-DTE daemon state
+        val totalExecCountFlow = if (shortDteCoordinator != null) {
+            combine(
+                runtimeCoordinator.activeExecutionCount,
+                shortDteCoordinator.activeExecutionCount
+            ) { legacyCount, shortDteCount ->
+                legacyCount + shortDteCount
+            }
+        } else {
+            runtimeCoordinator.activeExecutionCount
+        }
+        val shortDteStateFlow = shortDteCoordinator?.daemonState ?: flowOf(ShortDteDaemonState())
         monitoringJob = sessionScope.launch {
             combine(
                 sentinelRepository.observeActiveRules(),
                 preferences.executionMode,
-                runtimeCoordinator.activeExecutionCount,
-                credentialVault.authSnapshotFlow
-            ) { allActive, mode, execCount, authSnapshot ->
-                MonitoringSnapshot(allActive, mode, execCount, authSnapshot)
-            }.collect { (allActive, mode, execCount, authSnapshot) ->
+                totalExecCountFlow,
+                credentialVault.authSnapshotFlow,
+                shortDteStateFlow
+            ) { allActive, mode, execCount, authSnapshot, shortDteState ->
+                MonitoringSnapshot(allActive, mode, execCount, authSnapshot, shortDteState)
+            }.collect { (allActive, mode, execCount, authSnapshot, shortDteState) ->
                 if (isShuttingDown || serviceSessionId.get() != expectedSessionId) return@collect
                 val activeInMode = allActive.filter { it.executionMode == mode }
-                val hasActiveWork = activeInMode.isNotEmpty() || execCount > 0
+                val hasActiveWork = activeInMode.isNotEmpty() ||
+                    shortDteState.hasMonitoringWorkForMode(mode) ||
+                    execCount > 0
                 currentActiveRules = activeInMode
                 currentExecutionMode = mode
                 synchronized(lockSync) {
@@ -390,7 +414,8 @@ class SentinelSessionController(
                     hadArmedRulesInSession = true
                     acquireLocksIfNeeded()
 
-                    val symbols = activeInMode.map { it.symbol }.toSet()
+                    val symbols = activeInMode.map { it.symbol }.toSet() +
+                        shortDteState.monitoredSymbolsForMode(mode)
                     val hasOAuthToken = !credentialVault.getAccessToken().isNullOrBlank()
                     val mustRemainLive = mode == ExecutionMode.LIVE ||
                         authSnapshot.hasRefreshToken ||
@@ -407,7 +432,7 @@ class SentinelSessionController(
                                 conn == StreamerConnectionState.ERROR)
                         ) {
                             streamerClient.connectLive(sessionScope, symbols)
-                        } else if (activeInMode.isNotEmpty()) {
+                        } else if (symbols.isNotEmpty()) {
                             streamerClient.syncEquitySubscriptions(symbols)
                         }
                     } else if (mustRemainLive) {
@@ -433,16 +458,27 @@ class SentinelSessionController(
                             executionMode = mode,
                             isShuttingDown = { isShuttingDown || pendingShutdown }
                         )
+                        shortDteCoordinator?.syncPollingLoop(
+                            scope = sessionScope,
+                            activeMode = mode,
+                            platformAdapter = platformAdapter,
+                            isShuttingDown = { isShuttingDown || pendingShutdown }
+                        )
                     }
                 } else {
                     chandelierCoordinator.stopPolling()
+                    shortDteCoordinator?.stopPolling()
                     currentMustRemainLive = false
                     currentActiveLiveSymbols = emptySet()
                     releaseLocks()
                     isLiveStreamingActive = false
                     disconnectGracefullyBestEffort()
                     if (isShuttingDown || serviceSessionId.get() != expectedSessionId) return@collect
-                    if (hadArmedRulesInSession && allActive.isEmpty() && execCount == 0) {
+                    if (hadArmedRulesInSession &&
+                        allActive.isEmpty() &&
+                        !shortDteState.hasAnyMonitoringWork() &&
+                        execCount == 0
+                    ) {
                         shutdownAndStop(
                             expectedSessionId = expectedSessionId,
                             stopStartId = latestStartId.get()
@@ -464,6 +500,11 @@ class SentinelSessionController(
                         quote = quote,
                         scope = sessionScope
                     )
+                    shortDteCoordinator?.onIncomingEquityQuote(
+                        quote = quote,
+                        scope = sessionScope,
+                        platformAdapter = platformAdapter
+                    )
                 }
             }
         }
@@ -481,13 +522,15 @@ class SentinelSessionController(
                     val automatedRules = currentActiveRules.filter {
                         it.status == SentinelRuleStatus.ARMED && it.isAutomatedExitRule
                     }
+                    val shortDteArmed = shortDteCoordinator?.daemonState?.value?.armedCountForMode(currentExecutionMode) ?: 0
+                    val totalAutomatedCount = automatedRules.size + shortDteArmed
                     val alarm = disconnectWatchdog.evaluate(
-                        hasArmedAutomatedRules = automatedRules.isNotEmpty(),
+                        hasArmedAutomatedRules = totalAutomatedCount > 0,
                         isLiveStreamingActive = isLiveStreamingActive,
                         connectionState = streamerClient.connectionState.value,
                         lastHeartbeatEpochMs = streamerClient.lastHeartbeatEpochMs.value,
                         nowEpochMs = now,
-                        armedAutomatedRuleCount = automatedRules.size
+                        armedAutomatedRuleCount = totalAutomatedCount
                     )
                     if (alarm != null) {
                         platformAdapter.postDisconnectAlarm(alarm.reason)
@@ -567,6 +610,8 @@ class SentinelSessionController(
             isShuttingDown = true
             cancelAllJobsLocked(includeEventsAndShutdown = false)
             chandelierCoordinator.stopPolling()
+            shortDteCoordinator?.stopPolling()
+            shortDteCoordinator?.revokeLiveLease("Sentinel Foreground Service stopped")
             synchronized(lockSync) { hasActiveModeArmedRules = false }
 
             shutdownJob?.cancel()
@@ -628,10 +673,21 @@ class SentinelSessionController(
     }
 
     private suspend fun awaitActiveExecutionsDrain(): Boolean {
-        val activeExecutions = runtimeCoordinator.activeExecutionCount
-        if (activeExecutions.value <= 0) return true
+        val totalExecutions = if (shortDteCoordinator != null) {
+            combine(
+                runtimeCoordinator.activeExecutionCount,
+                shortDteCoordinator.activeExecutionCount
+            ) { legacyCount, shortDteCount ->
+                legacyCount + shortDteCount
+            }
+        } else {
+            runtimeCoordinator.activeExecutionCount
+        }
+        val currentTotal = runtimeCoordinator.activeExecutionCount.value +
+            (shortDteCoordinator?.activeExecutionCount?.value ?: 0)
+        if (currentTotal <= 0) return true
         val drained = withTimeoutOrNull(inFlightDrainTimeoutMs.coerceAtLeast(0L)) {
-            activeExecutions.first { it <= 0 }
+            totalExecutions.first { it <= 0 }
             true
         }
         return drained == true
@@ -648,7 +704,8 @@ class SentinelSessionController(
             val session = marketSessionResolver.resolve()
             val heartbeat = streamerClient.lastHeartbeatEpochMs.value.takeIf { it > 0L }
             val activeRulesSnapshot = currentActiveRules
-            val armedCount = activeRulesSnapshot.count { it.status == SentinelRuleStatus.ARMED }
+            val shortDteArmed = shortDteCoordinator?.daemonState?.value?.armedCountForMode(currentExecutionMode) ?: 0
+            val armedCount = activeRulesSnapshot.count { it.status == SentinelRuleStatus.ARMED } + shortDteArmed
 
             runtimeCoordinator.updateServiceStatus {
                 it.copy(

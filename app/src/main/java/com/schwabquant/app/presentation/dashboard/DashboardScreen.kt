@@ -183,7 +183,8 @@ fun DashboardScreen(
                     ShortDteLaunchCard(
                         profile = state.activeShortDteProfile,
                         executionMode = state.executionMode,
-                        onOpenShortDteDesk = onOpenShortDteDesk
+                        onOpenShortDteDesk = onOpenShortDteDesk,
+                        armingStatus = state.shortDteArmingStatus
                     )
                 }
 

@@ -773,11 +773,18 @@ class ShortDteSetupStateMachine(
     private val recentSweeps = LinkedHashMap<Pair<String, String>, RecentSweep>()
     private val vwapPullbackFiredSession = HashMap<String, String>()
 
+    var activeSessionDateEt: LocalDate? = null
+        private set
+    var lastEvaluatedBarTimestampEpochSeconds: Long? = null
+        private set
+
     fun resetSession(symbol: String? = null) {
         if (symbol == null) {
             pendingBreakdowns.clear()
             recentSweeps.clear()
             vwapPullbackFiredSession.clear()
+            activeSessionDateEt = null
+            lastEvaluatedBarTimestampEpochSeconds = null
             return
         }
         val sym = symbol.trim().uppercase()
@@ -796,6 +803,17 @@ class ShortDteSetupStateMachine(
 
     fun evaluateBar(ctx: ClosedBarContext): List<SetupSignal> {
         if (!ctx.isClosedBar) return emptyList()
+
+        val barDateEt = ShortDteTradingCalendar.toEtZonedDateTime(ctx.barTimestampEpochSeconds).toLocalDate()
+        if (activeSessionDateEt != null && activeSessionDateEt != barDateEt) {
+            resetSession()
+        }
+        val lastTs = lastEvaluatedBarTimestampEpochSeconds
+        if (lastTs != null && ctx.barTimestampEpochSeconds <= lastTs) {
+            return emptyList()
+        }
+        activeSessionDateEt = barDateEt
+        lastEvaluatedBarTimestampEpochSeconds = ctx.barTimestampEpochSeconds
 
         val sym = ctx.symbol.trim().uppercase()
         val signals = mutableListOf<SetupSignal>()

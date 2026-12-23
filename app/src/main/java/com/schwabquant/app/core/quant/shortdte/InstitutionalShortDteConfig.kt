@@ -55,6 +55,15 @@ enum class EodUnlockedFlattenMode {
 }
 
 @Serializable
+enum class ShortDteSizingMode {
+    @SerialName("MAX_TRADE_DOLLARS")
+    MAX_TRADE_DOLLARS,
+
+    @SerialName("LIVE_BROKERAGE_NLV")
+    LIVE_BROKERAGE_NLV
+}
+
+@Serializable
 data class AnchorPivot(
     @SerialName("date")
     val date: String,
@@ -416,7 +425,9 @@ data class Layer3Config(
     @SerialName("iv_rank_min_periods")
     val ivRankMinPeriods: Int = 20,
     @SerialName("max_implied_chart_stop_pct")
-    val maxImpliedChartStopPct: Double? = null
+    val maxImpliedChartStopPct: Double? = null,
+    @SerialName("always_use_debit_spread")
+    val alwaysUseDebitSpread: Boolean = false
 ) {
     fun validate(): List<String> {
         val errors = mutableListOf<String>()
@@ -612,8 +623,18 @@ data class RiskLimitsConfig(
     @SerialName("eod_unlocked_morning_hold_min")
     val eodUnlockedMorningHoldMin: Double = 180.0,
     @SerialName("selective_trend_require_wall_magnet")
-    val selectiveTrendRequireWallMagnet: Boolean = false
+    val selectiveTrendRequireWallMagnet: Boolean = false,
+    @SerialName("sizing_mode")
+    val sizingMode: ShortDteSizingMode = ShortDteSizingMode.MAX_TRADE_DOLLARS,
+    @SerialName("max_base_trade_dollars")
+    val maxBaseTradeDollars: Double? = null
 ) {
+    fun effectiveMaxBaseTradeDollars(accountEquity: Double): Double =
+        maxBaseTradeDollars ?: (accountEquity * maxOf(putAllocPct, callAllocPct))
+
+    fun impliedStrategyEquity(accountEquity: Double): Double =
+        effectiveMaxBaseTradeDollars(accountEquity) / maxOf(1e-9, maxOf(putAllocPct, callAllocPct))
+
     fun validate(): List<String> {
         val errors = mutableListOf<String>()
         if (!putAllocPct.isFinite() || !putAllocMinPct.isFinite() || !putAllocMaxPct.isFinite() ||
@@ -680,6 +701,11 @@ data class RiskLimitsConfig(
         if (!eodUnlockedMorningHoldMin.isFinite() || eodUnlockedMorningHoldMin < 0.0) {
             errors.add(
                 "risk.eod_unlocked_morning_hold_min must be finite and >= 0, got $eodUnlockedMorningHoldMin"
+            )
+        }
+        if (maxBaseTradeDollars != null && (!maxBaseTradeDollars.isFinite() || maxBaseTradeDollars <= 0.0)) {
+            errors.add(
+                "risk.max_base_trade_dollars must be finite and > 0 when set, got $maxBaseTradeDollars"
             )
         }
         val timeFields = listOf(
@@ -904,7 +930,40 @@ fun defaultMacroCatalysts(): List<MacroCatalyst> = listOf(
         timestampEt = "2026-12-17T08:30:00-05:00",
         name = "Jobless Claims / Housing Starts / Philly Fed",
         blockOvernightHolds = true
-    )
+    ),
+    // 2027 BLS Employment Situation (NFP) & CPI (08:30:00 ET) + FOMC (14:00:00 ET)
+    MacroCatalyst("2027-01-08T08:30:00-05:00", "BLS Employment Situation (NFP)", true),
+    MacroCatalyst("2027-01-13T08:30:00-05:00", "BLS Consumer Price Index (CPI)", true),
+    MacroCatalyst("2027-01-27T14:00:00-05:00", "FOMC Rate Decision", true),
+    MacroCatalyst("2027-02-05T08:30:00-05:00", "BLS Employment Situation (NFP)", true),
+    MacroCatalyst("2027-02-11T08:30:00-05:00", "BLS Consumer Price Index (CPI)", true),
+    MacroCatalyst("2027-03-05T08:30:00-05:00", "BLS Employment Situation (NFP)", true),
+    MacroCatalyst("2027-03-10T08:30:00-05:00", "BLS Consumer Price Index (CPI)", true),
+    MacroCatalyst("2027-03-17T14:00:00-04:00", "FOMC Rate Decision & SEP", true),
+    MacroCatalyst("2027-04-02T08:30:00-04:00", "BLS Employment Situation (NFP)", true),
+    MacroCatalyst("2027-04-13T08:30:00-04:00", "BLS Consumer Price Index (CPI)", true),
+    MacroCatalyst("2027-04-28T14:00:00-04:00", "FOMC Rate Decision", true),
+    MacroCatalyst("2027-05-07T08:30:00-04:00", "BLS Employment Situation (NFP)", true),
+    MacroCatalyst("2027-05-12T08:30:00-04:00", "BLS Consumer Price Index (CPI)", true),
+    MacroCatalyst("2027-06-04T08:30:00-04:00", "BLS Employment Situation (NFP)", true),
+    MacroCatalyst("2027-06-09T14:00:00-04:00", "FOMC Rate Decision & SEP", true),
+    MacroCatalyst("2027-06-10T08:30:00-04:00", "BLS Consumer Price Index (CPI)", true),
+    MacroCatalyst("2027-07-02T08:30:00-04:00", "BLS Employment Situation (NFP)", true),
+    MacroCatalyst("2027-07-14T08:30:00-04:00", "BLS Consumer Price Index (CPI)", true),
+    MacroCatalyst("2027-07-28T14:00:00-04:00", "FOMC Rate Decision", true),
+    MacroCatalyst("2027-08-06T08:30:00-04:00", "BLS Employment Situation (NFP)", true),
+    MacroCatalyst("2027-08-11T08:30:00-04:00", "BLS Consumer Price Index (CPI)", true),
+    MacroCatalyst("2027-09-03T08:30:00-04:00", "BLS Employment Situation (NFP)", true),
+    MacroCatalyst("2027-09-14T08:30:00-04:00", "BLS Consumer Price Index (CPI)", true),
+    MacroCatalyst("2027-09-15T14:00:00-04:00", "FOMC Rate Decision & SEP", true),
+    MacroCatalyst("2027-10-08T08:30:00-04:00", "BLS Employment Situation (NFP)", true),
+    MacroCatalyst("2027-10-14T08:30:00-04:00", "BLS Consumer Price Index (CPI)", true),
+    MacroCatalyst("2027-10-27T14:00:00-04:00", "FOMC Policy Statement", true),
+    MacroCatalyst("2027-11-05T08:30:00-04:00", "BLS Employment Situation (NFP)", true),
+    MacroCatalyst("2027-11-10T08:30:00-05:00", "BLS Consumer Price Index (CPI)", true),
+    MacroCatalyst("2027-11-17T14:00:00-05:00", "FOMC Rate Decision & SEP", true),
+    MacroCatalyst("2027-12-03T08:30:00-05:00", "BLS Employment Situation (NFP)", true),
+    MacroCatalyst("2027-12-10T08:30:00-05:00", "BLS Consumer Price Index (CPI)", true)
 )
 
 private fun isValidHhMmSs(raw: String): Boolean {

@@ -1,5 +1,6 @@
 package com.schwabquant.app.presentation.shortdte
 
+import androidx.fragment.app.FragmentActivity
 import com.schwabquant.app.core.quant.ChartCandle
 import com.schwabquant.app.core.quant.ChartTimeframe
 import com.schwabquant.app.core.quant.OccSymbolFormatter
@@ -9,26 +10,47 @@ import com.schwabquant.app.core.quant.shortdte.DailyTrendBias
 import com.schwabquant.app.core.quant.shortdte.MacroCatalyst
 import com.schwabquant.app.core.quant.shortdte.OpenShortDtePosition
 import com.schwabquant.app.core.quant.shortdte.ShortDteJsonCodec
+import com.schwabquant.app.core.quant.shortdte.ShortDteLayer1RegimeEngine
+import com.schwabquant.app.core.quant.shortdte.ShortDteLayer3ExecutionEngine
 import com.schwabquant.app.core.quant.shortdte.ShortDteOrderDraftBuilder
 import com.schwabquant.app.core.quant.shortdte.ShortDtePositionLifecycleEngine
 import com.schwabquant.app.core.quant.shortdte.ShortDtePresetCatalog
+import com.schwabquant.app.core.quant.shortdte.ShortDteSizingMode
 import com.schwabquant.app.core.quant.shortdte.ShortDteStrategyEvaluator
 import com.schwabquant.app.core.quant.shortdte.ShortDteStrategyProfile
 import com.schwabquant.app.core.quant.shortdte.ShortDteTradingCalendar
 import com.schwabquant.app.core.quant.shortdte.StopLayer
 import com.schwabquant.app.core.quant.shortdte.TradeDirection
+import com.schwabquant.app.core.security.BiometricAuthResult
+import com.schwabquant.app.core.security.BiometricGate
 import com.schwabquant.app.core.security.CredentialVault
+import com.schwabquant.app.core.security.ShortDteLiveLeaseManager
+import com.schwabquant.app.core.security.StoredAuthSnapshot
 import com.schwabquant.app.data.local.prefs.AppPreferencesDataStore
 import com.schwabquant.app.data.repository.ShortDteConfigRepositoryImpl
+import com.schwabquant.app.data.repository.ShortDteRuntimeStore
+import com.schwabquant.app.domain.model.AccountSummary
+import com.schwabquant.app.domain.model.AssetCategory
 import com.schwabquant.app.domain.model.ChartCandlesResult
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.MarketDataOrigin
 import com.schwabquant.app.domain.model.OptionChainResult
+import com.schwabquant.app.domain.model.OrderDraft
+import com.schwabquant.app.domain.model.OrderLeg
+import com.schwabquant.app.domain.model.OrderSide
 import com.schwabquant.app.domain.model.OrderStrategyCategory
 import com.schwabquant.app.domain.model.OrderType
 import com.schwabquant.app.domain.model.StagedOrderHolder
 import com.schwabquant.app.domain.repository.MarketDataRepository
+import com.schwabquant.app.domain.repository.OrderRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
+import com.schwabquant.app.domain.repository.SentinelRepository
+import com.schwabquant.app.service.PendingShortDteEscalation
+import com.schwabquant.app.service.SentinelActionableNotificationCategory
+import com.schwabquant.app.service.SentinelOngoingNotificationState
+import com.schwabquant.app.service.SentinelPlatformAdapter
+import com.schwabquant.app.service.ShortDteArmingStatus
+import com.schwabquant.app.service.ShortDteSentinelCoordinator
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -76,33 +98,100 @@ class ShortDteDeskViewModelTest {
     private val asOfSec = ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(10, 0))
 
     private lateinit var executionModeFlow: MutableStateFlow<ExecutionMode>
+    private lateinit var isLiveModeFlow: MutableStateFlow<Boolean>
+    private lateinit var authSnapshotFlow: MutableStateFlow<StoredAuthSnapshot>
     private lateinit var preferences: AppPreferencesDataStore
     private lateinit var marketDataRepository: MarketDataRepository
     private lateinit var portfolioRepository: PortfolioRepository
+    private lateinit var orderRepository: OrderRepository
+    private lateinit var sentinelRepository: SentinelRepository
     private lateinit var credentialVault: CredentialVault
     private lateinit var stagedOrderHolder: StagedOrderHolder
     private lateinit var configRepository: ShortDteConfigRepositoryImpl
+    private lateinit var runtimeStore: ShortDteRuntimeStore
+    private lateinit var liveLeaseManager: ShortDteLiveLeaseManager
+    private lateinit var shortDteCoordinator: ShortDteSentinelCoordinator
+    private lateinit var biometricGate: BiometricGate
     private lateinit var viewModel: ShortDteDeskViewModel
+    private var clockMs: Long = 0L
 
     @BeforeEach
     fun setUp() {
         Dispatchers.setMain(testDispatcher)
+        clockMs = asOfSec * 1_000L
         executionModeFlow = MutableStateFlow(ExecutionMode.SHADOW)
+        isLiveModeFlow = MutableStateFlow(false)
+        authSnapshotFlow = MutableStateFlow(
+            StoredAuthSnapshot(
+                hasAppCredentials = true,
+                hasAccessToken = true,
+                hasRefreshToken = true,
+                accessTokenExpiresAtEpochMs = clockMs + 3_600_000L,
+                refreshTokenIssuedAtEpochMs = clockMs,
+                primaryAccountHash = null,
+                maskedAccountNumber = null,
+                callbackUrl = CredentialVault.DEFAULT_CALLBACK_URL
+            )
+        )
         preferences = mockk(relaxed = true) {
             every { executionMode } returns executionModeFlow
+            every { isLiveMode } returns isLiveModeFlow
         }
-        marketDataRepository = mockk(relaxed = true)
+        marketDataRepository = mockk(relaxed = true) {
+            coEvery {
+                getChartCandles(any(), ChartTimeframe.D1, any(), any(), any(), any(), any())
+            } returns Result.failure(IllegalStateException("D1 candles not stubbed"))
+        }
         portfolioRepository = mockk(relaxed = true) {
             every { observeAccountSummary(any()) } returns flowOf(null)
         }
+        orderRepository = mockk(relaxed = true) {
+            coEvery { getWorkingOrders(any()) } returns Result.success(emptyList())
+        }
+        sentinelRepository = mockk(relaxed = true)
         credentialVault = mockk(relaxed = true) {
+            every { authSnapshotFlow } returns this@ShortDteDeskViewModelTest.authSnapshotFlow
             every { getPrimaryAccountHash() } returns null
+        }
+        biometricGate = mockk(relaxed = true) {
+            every { canAuthenticate() } returns true
+            coEvery { authenticate(any(), any(), any()) } returns BiometricAuthResult.Succeeded
         }
         stagedOrderHolder = StagedOrderHolder()
         configRepository = ShortDteConfigRepositoryImpl(
             storageFile = File(tempDir.toFile(), "profiles.json"),
             ioDispatcher = testDispatcher,
-            nowEpochMsProvider = { asOfSec * 1_000L }
+            nowEpochMsProvider = { clockMs }
+        )
+        runtimeStore = ShortDteRuntimeStore(
+            storageFile = File(tempDir.toFile(), "runtime.json"),
+            ioDispatcher = testDispatcher
+        )
+        liveLeaseManager = ShortDteLiveLeaseManager(nowEpochMsProvider = { clockMs })
+        shortDteCoordinator = ShortDteSentinelCoordinator(
+            preferences = preferences,
+            shortDteConfigRepository = configRepository,
+            marketDataRepository = marketDataRepository,
+            portfolioRepository = portfolioRepository,
+            orderRepository = orderRepository,
+            sentinelRepository = sentinelRepository,
+            credentialVault = credentialVault,
+            liveLeaseManager = liveLeaseManager,
+            runtimeStore = runtimeStore,
+            evaluator = ShortDteStrategyEvaluator(),
+            layer1Engine = ShortDteLayer1RegimeEngine(),
+            layer3Engine = ShortDteLayer3ExecutionEngine(),
+            lifecycleEngine = ShortDtePositionLifecycleEngine(),
+            orderDraftBuilder = ShortDteOrderDraftBuilder(),
+            ioDispatcher = testDispatcher,
+            computeDispatcher = testDispatcher,
+            nowEpochMsProvider = { clockMs },
+            cancelConfirmTimeoutMs = 50L,
+            cancelPollIntervalMs = 5L,
+            exitFillTimeoutMs = 50L,
+            exitFillPollIntervalMs = 5L,
+            quoteEvalDebounceMs = 0L,
+            autoStartWatchers = true
         )
         viewModel = ShortDteDeskViewModel(
             preferences = preferences,
@@ -110,18 +199,20 @@ class ShortDteDeskViewModelTest {
             marketDataRepository = marketDataRepository,
             portfolioRepository = portfolioRepository,
             evaluator = ShortDteStrategyEvaluator(),
-            lifecycleEngine = ShortDtePositionLifecycleEngine(),
-            orderDraftBuilder = ShortDteOrderDraftBuilder(),
             stagedOrderHolder = stagedOrderHolder,
-            credentialVault = credentialVault
+            credentialVault = credentialVault,
+            shortDteCoordinator = shortDteCoordinator,
+            liveLeaseManager = liveLeaseManager,
+            biometricGate = biometricGate
         ).apply {
-            nowEpochMsProvider = { asOfSec * 1_000L }
+            nowEpochMsProvider = { clockMs }
             computeDispatcher = testDispatcher
         }
     }
 
     @AfterEach
     fun tearDown() {
+        shortDteCoordinator.stopWatchers()
         Dispatchers.resetMain()
     }
 
@@ -218,6 +309,21 @@ class ShortDteDeskViewModelTest {
         runTest(testDispatcher) {
             val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
             executionModeFlow.value = ExecutionMode.LIVE
+            every { portfolioRepository.observeAccountSummary(ExecutionMode.LIVE) } returns flowOf(
+                AccountSummary(
+                    accountHash = "LIVE_HASH_777",
+                    maskedAccountNumber = "****777",
+                    executionMode = ExecutionMode.LIVE,
+                    netLiquidationValue = BigDecimal("100000.00"),
+                    cashBalance = BigDecimal("50000.00"),
+                    buyingPower = BigDecimal("100000.00"),
+                    optionBuyingPower = BigDecimal("25000.00"),
+                    dayPnl = BigDecimal.ZERO,
+                    dayPnlPercent = 0.0,
+                    portfolioSpyBetaWeightedDelta = 0.0,
+                    updatedAtEpochMs = clockMs
+                )
+            )
             stubMarketFeeds(origin = MarketDataOrigin.LIVE)
             advanceUntilIdle()
 
@@ -459,12 +565,13 @@ class ShortDteDeskViewModelTest {
             assertEquals(0.0, tracked.stopDecision!!.exitLimitPrice, 1e-9)
 
             // Default exitPricePerShare = null must ignore non-triggered exitLimitPrice=0.0, use latestBid=2.34,
-            // and include lockedShortCreditPerShare=2.10: (2.34 + 2.10 - 2.00) * 2 * 100 = 488.0
+            // include lockedShortCreditPerShare=2.10, and deduct $0.65 * 2 legs * 2 contracts = $2.60 commission:
+            // (2.34 + 2.10 - 2.00) * 2 * 100 - 2.60 = 485.40
             assertTrue(viewModel.closeTrackedPosition("RUNNER_LOCKED_1"))
             advanceUntilIdle()
 
             assertTrue(viewModel.uiState.value.openPositions.isEmpty())
-            assertEquals(488.0, viewModel.uiState.value.sessionRisk.dailyRealizedPnlUsd, 1e-6)
+            assertEquals(485.40, viewModel.uiState.value.sessionRisk.dailyRealizedPnlUsd, 1e-6)
             collectJob.cancel()
         }
 
@@ -473,6 +580,7 @@ class ShortDteDeskViewModelTest {
         runTest(testDispatcher) {
             val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
             val preCatSec = ShortDteTradingCalendar.toEpochSeconds(dCur, LocalTime.of(15, 46))
+            clockMs = preCatSec * 1_000L
             viewModel.nowEpochMsProvider = { preCatSec * 1_000L }
 
             val baseConfig = ShortDtePresetCatalog.CONFIG9_TIER13
@@ -533,6 +641,381 @@ class ShortDteDeskViewModelTest {
             assertTrue(tracked.stopDecision!!.triggered)
             assertEquals(StopLayer.PRE_CATALYST_FLATTEN, tracked.stopDecision!!.layer)
             assertNotNull(tracked.flattenDraft)
+            collectJob.cancel()
+        }
+
+    @Test
+    fun `SHADOW arming and disarming updates daemon armingStatus and persists cleanly`() =
+        runTest(testDispatcher) {
+            val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
+            advanceUntilIdle()
+            assertEquals(ShortDteArmingStatus.DISARMED, viewModel.uiState.value.armingStatus)
+
+            var serviceStarts = 0
+            viewModel.armShadowAutoExecution {
+                serviceStarts++
+                Result.success(Unit)
+            }
+            advanceUntilIdle()
+            assertEquals(1, serviceStarts)
+            assertEquals(ShortDteArmingStatus.SHADOW_AUTO, viewModel.uiState.value.armingStatus)
+
+            viewModel.disarmAutoExecution()
+            advanceUntilIdle()
+            assertEquals(ShortDteArmingStatus.DISARMED, viewModel.uiState.value.armingStatus)
+            collectJob.cancel()
+        }
+
+    @Test
+    fun `LIVE Soft-Gate BiometricPrompt Cancelled fails closed while Succeeded mints RAM lease and config edit revokes`() =
+        runTest(testDispatcher) {
+            val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
+            executionModeFlow.value = ExecutionMode.LIVE
+            isLiveModeFlow.value = true
+            authSnapshotFlow.value = authSnapshotFlow.value.copy(primaryAccountHash = "LIVE_HASH_777")
+            every { credentialVault.getPrimaryAccountHash() } returns "LIVE_HASH_777"
+            advanceUntilIdle()
+
+            // Open Soft-Gate dialog
+            viewModel.requestLiveAutoExecutionArm()
+            advanceUntilIdle()
+            assertTrue(viewModel.uiState.value.showLiveArmRiskDialog)
+
+            val activity = mockk<FragmentActivity>(relaxed = true)
+
+            // 1. Cancel BiometricPrompt -> strictly DISARMED, no RAM lease
+            coEvery { biometricGate.authenticate(any(), any(), any()) } returns BiometricAuthResult.Cancelled
+            var serviceStarts = 0
+            viewModel.confirmLiveAutoExecutionWithBiometric(activity) {
+                serviceStarts++
+                Result.success(Unit)
+            }
+            advanceUntilIdle()
+            assertFalse(viewModel.uiState.value.showLiveArmRiskDialog)
+            assertEquals(0, serviceStarts)
+            assertNull(liveLeaseManager.activeLease.value)
+            assertEquals(ShortDteArmingStatus.DISARMED, viewModel.uiState.value.armingStatus)
+
+            // 2. Succeed BiometricPrompt -> RAM lease minted, LIVE_LEASED
+            coEvery { biometricGate.authenticate(any(), any(), any()) } returns BiometricAuthResult.Succeeded
+            viewModel.requestLiveAutoExecutionArm()
+            viewModel.confirmLiveAutoExecutionWithBiometric(activity) {
+                serviceStarts++
+                Result.success(Unit)
+            }
+            advanceUntilIdle()
+            assertEquals(1, serviceStarts)
+            assertNotNull(liveLeaseManager.activeLease.value)
+            assertEquals(ShortDteArmingStatus.LIVE_LEASED, viewModel.uiState.value.armingStatus)
+
+            // 3. Config edit revokes RAM lease immediately
+            viewModel.updateCustomProfileName("Edited After Lease")
+            viewModel.updateGuidedForm { it.copy(putAllocPct = "0.021") }
+            viewModel.saveGuidedForm()
+            advanceUntilIdle()
+            assertNull(liveLeaseManager.activeLease.value)
+            assertEquals(ShortDteArmingStatus.DISARMED, viewModel.uiState.value.armingStatus)
+            collectJob.cancel()
+        }
+
+    @Test
+    fun `stageEscalatedOrder succeeds without snapshot when mode and hash match and blocks on mismatch`() =
+        runTest(testDispatcher) {
+            val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
+            executionModeFlow.value = ExecutionMode.LIVE
+            isLiveModeFlow.value = true
+            authSnapshotFlow.value = authSnapshotFlow.value.copy(primaryAccountHash = "LIVE_HASH_777")
+            every { credentialVault.getPrimaryAccountHash() } returns "LIVE_HASH_777"
+            advanceUntilIdle()
+
+            // Seed open LIVE position with NO lease and trigger HARD_PREMIUM_STOP via coordinator
+            val pos = sampleOpenPosition("ESC_LIVE_1")
+            shortDteCoordinator.trackManualOpenPosition(ExecutionMode.LIVE, pos)
+            val crashedChain = ParsedOptionChain(
+                symbol = "SPY",
+                underlyingPrice = 599.4,
+                chainVolatility = 0.22,
+                riskFreeRate = 0.045,
+                contracts = listOf(
+                    opt(isCall = false, strike = 599.0, exp = expThu, dte = 1, bid = 1.00, ask = 1.04, delta = -0.52)
+                ),
+                atm30DayIv = 0.22,
+                fetchedAtEpochMs = clockMs
+            )
+            stubMarketFeeds(origin = MarketDataOrigin.LIVE, chainOverride = crashedChain)
+            val noOpAdapter = object : SentinelPlatformAdapter {
+                override fun enterForeground(state: SentinelOngoingNotificationState): Boolean = true
+                override fun updateOngoingNotification(state: SentinelOngoingNotificationState) {}
+                override fun postDisconnectAlarm(reason: String) {}
+                override fun postExecutionFillNotification(ruleId: Long, symbol: String, body: String) {}
+                override fun postActionableOrderNotification(
+                    category: SentinelActionableNotificationCategory,
+                    ruleId: Long,
+                    title: String,
+                    body: String,
+                    actionLabel: String,
+                    draft: OrderDraft,
+                    executionMode: ExecutionMode
+                ) {}
+                override fun acquireOrRenewLocks(nowEpochMs: Long, wakeLockTimeoutMs: Long, wakeLockRenewalIntervalMs: Long) {}
+                override fun releaseLocks() {}
+                override fun stopForegroundAndRemoveNotification() {}
+                override fun stopSelfWithStartId(startId: Int) {}
+            }
+            shortDteCoordinator.evaluateSymbolOnce("SPY", ExecutionMode.LIVE, noOpAdapter, triggerClosedBarEntry = false)
+            advanceUntilIdle()
+
+            assertNull(viewModel.uiState.value.snapshot)
+            val escList = viewModel.uiState.value.pendingEscalations
+            assertEquals(1, escList.size)
+            val escId = escList.single().escalationId
+
+            // Blocked when vault hash missing
+            every { credentialVault.getPrimaryAccountHash() } returns null
+            assertFalse(viewModel.stageEscalatedOrder(escId))
+            assertNull(stagedOrderHolder.activeOrderDraft.value)
+
+            // Allowed when LIVE hash valid even though snapshot == null
+            every { credentialVault.getPrimaryAccountHash() } returns "LIVE_HASH_777"
+            assertTrue(viewModel.stageEscalatedOrder(escId))
+            assertNotNull(stagedOrderHolder.activeOrderDraft.value)
+            assertEquals("SPY", stagedOrderHolder.activeOrderDraft.value!!.underlyingSymbol)
+            assertTrue(stagedOrderHolder.activeOrderDraft.value!!.isEscalatedReprice)
+            collectJob.cancel()
+        }
+
+    @Test
+    fun `stageEscalatedOrder preserves domain-aligned replacePriorOrderId and isEscalatedReprice`() =
+        runTest(testDispatcher) {
+            val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
+            executionModeFlow.value = ExecutionMode.LIVE
+            isLiveModeFlow.value = true
+            authSnapshotFlow.value = authSnapshotFlow.value.copy(primaryAccountHash = "LIVE_HASH_777")
+            every { credentialVault.getPrimaryAccountHash() } returns "LIVE_HASH_777"
+            advanceUntilIdle()
+
+            val lease = liveLeaseManager.grantLiveLease(
+                rawAccountHash = "LIVE_HASH_777",
+                profile = configRepository.activeProfile.value,
+                nowEpochMs = clockMs
+            ).getOrThrow()
+            assertTrue(shortDteCoordinator.armLiveWithLease(lease.leaseId).isSuccess)
+
+            val pos = sampleOpenPosition("ESC_LIVE_PRIOR_77")
+            shortDteCoordinator.trackManualOpenPosition(ExecutionMode.LIVE, pos)
+            val crashedChain = ParsedOptionChain(
+                symbol = "SPY",
+                underlyingPrice = 599.4,
+                chainVolatility = 0.22,
+                riskFreeRate = 0.045,
+                contracts = listOf(
+                    opt(isCall = false, strike = 599.0, exp = expThu, dte = 1, bid = 1.00, ask = 1.04, delta = -0.52)
+                ),
+                atm30DayIv = 0.22,
+                fetchedAtEpochMs = clockMs
+            )
+            stubMarketFeeds(origin = MarketDataOrigin.LIVE, chainOverride = crashedChain)
+            coEvery { orderRepository.getWorkingOrders(true) } returns Result.success(emptyList())
+            coEvery { orderRepository.submitOrder(any(), true, any(), false) } returns Result.success(
+                com.schwabquant.app.domain.model.OrderSubmissionResult(
+                    orderId = "LIVE-ORD-77",
+                    executionMode = ExecutionMode.LIVE,
+                    status = "SUBMITTED",
+                    message = "Submitted",
+                    submittedAtEpochMs = clockMs,
+                    fillPrice = null
+                )
+            )
+            coEvery { orderRepository.getOrderStatus("LIVE_HASH_777", "LIVE-ORD-77") } returns Result.success(
+                com.schwabquant.app.domain.model.OrderStatusSnapshot(
+                    orderId = "LIVE-ORD-77",
+                    status = "WORKING",
+                    filledQuantity = 0.0,
+                    remainingQuantity = 1.0
+                )
+            )
+            val noOpAdapter = object : SentinelPlatformAdapter {
+                override fun enterForeground(state: SentinelOngoingNotificationState): Boolean = true
+                override fun updateOngoingNotification(state: SentinelOngoingNotificationState) {}
+                override fun postDisconnectAlarm(reason: String) {}
+                override fun postExecutionFillNotification(ruleId: Long, symbol: String, body: String) {}
+                override fun postActionableOrderNotification(
+                    category: SentinelActionableNotificationCategory,
+                    ruleId: Long,
+                    title: String,
+                    body: String,
+                    actionLabel: String,
+                    draft: OrderDraft,
+                    executionMode: ExecutionMode
+                ) {}
+                override fun acquireOrRenewLocks(nowEpochMs: Long, wakeLockTimeoutMs: Long, wakeLockRenewalIntervalMs: Long) {}
+                override fun releaseLocks() {}
+                override fun stopForegroundAndRemoveNotification() {}
+                override fun stopSelfWithStartId(startId: Int) {}
+            }
+
+            shortDteCoordinator.evaluateSymbolOnce("SPY", ExecutionMode.LIVE, noOpAdapter, triggerClosedBarEntry = false)
+            advanceUntilIdle()
+
+            val esc = viewModel.uiState.value.pendingEscalations.single()
+            assertEquals("LIVE-ORD-77", esc.priorWorkingOrderId)
+            assertEquals("LIVE-ORD-77", esc.orderDraft.replacePriorOrderId)
+            assertTrue(esc.orderDraft.isEscalatedReprice)
+
+            // Clear staged holder and verify stageEscalatedOrder propagates replacePriorOrderId & isEscalatedReprice
+            stagedOrderHolder.clear()
+            assertTrue(viewModel.stageEscalatedOrder(esc.escalationId))
+            val staged = stagedOrderHolder.activeOrderDraft.value
+            assertNotNull(staged)
+            assertEquals("LIVE-ORD-77", staged!!.replacePriorOrderId)
+            assertTrue(staged.isEscalatedReprice)
+            collectJob.cancel()
+        }
+
+    @Test
+    fun `Milestone 4 guided form round-trips sizing mode, cap, always debit spread, and uiState exposes IVR and catalyst staleness`() =
+        runTest(testDispatcher) {
+            val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
+            // Seed 25 daily $VIX bars strictly before dCur (2026-06-10)
+            val vixDailyBars = (25 downTo 1).map { off ->
+                val d = dCur.minusDays(off.toLong())
+                val close = 15.0 + (25 - off) * 0.4
+                ChartCandle(
+                    epochSeconds = ShortDteTradingCalendar.toEpochSeconds(d, LocalTime.of(16, 0)),
+                    open = close,
+                    high = close + 0.5,
+                    low = close - 0.5,
+                    close = close,
+                    volume = 0L
+                )
+            }
+            coEvery {
+                marketDataRepository.getChartCandles("\$VIX", ChartTimeframe.D1, any(), any(), any(), any(), any())
+            } returns Result.success(ChartCandlesResult("\$VIX", ChartTimeframe.D1, vixDailyBars, MarketDataOrigin.DEMO))
+            stubMarketFeeds(origin = MarketDataOrigin.DEMO)
+            advanceUntilIdle()
+
+            viewModel.evaluateSelectedSymbol(forceRefresh = true)
+            advanceUntilIdle()
+
+            val evalState = viewModel.uiState.value
+            assertEquals("BOOTSTRAP_VIX_D1", evalState.ivRankSource)
+            assertEquals(50_000.0, evalState.resolvedSizingEquity!!, 1e-6)
+            assertNotNull(evalState.daysUntilLatestCatalyst)
+            assertFalse(evalState.isCatalystCalendarStale)
+
+            // Save guided form with custom sizing mode, cap, and alwaysUseDebitSpread
+            viewModel.updateCustomProfileName("M4 Custom")
+            viewModel.updateGuidedForm { form ->
+                form.copy(
+                    sizingMode = ShortDteSizingMode.LIVE_BROKERAGE_NLV,
+                    maxBaseTradeDollars = "1500",
+                    alwaysUseDebitSpread = true
+                )
+            }
+            viewModel.saveGuidedForm()
+            advanceUntilIdle()
+
+            val saved = viewModel.uiState.value.activeProfile.config
+            assertEquals(ShortDteSizingMode.LIVE_BROKERAGE_NLV, saved.risk.sizingMode)
+            assertEquals(1_500.0, saved.risk.maxBaseTradeDollars!!, 1e-9)
+            assertTrue(saved.layer3.alwaysUseDebitSpread)
+            assertEquals(ShortDteSizingMode.LIVE_BROKERAGE_NLV, viewModel.uiState.value.guidedForm.sizingMode)
+            assertEquals("1500", viewModel.uiState.value.guidedForm.maxBaseTradeDollars)
+            assertTrue(viewModel.uiState.value.guidedForm.alwaysUseDebitSpread)
+
+            // LIVE_BROKERAGE_NLV arm request fails closed when AccountSummary is null
+            executionModeFlow.value = ExecutionMode.LIVE
+            isLiveModeFlow.value = true
+            every { credentialVault.getPrimaryAccountHash() } returns "LIVE_HASH_777"
+            advanceUntilIdle()
+            viewModel.requestLiveAutoExecutionArm()
+            advanceUntilIdle()
+            assertFalse(viewModel.uiState.value.showLiveArmRiskDialog)
+            assertTrue(viewModel.uiState.value.errorMessage?.contains("LIVE_BROKERAGE_NLV") == true)
+            collectJob.cancel()
+        }
+
+    @Test
+    fun `M-1 LIVE_BROKERAGE_NLV session risk UI and manual reset fail closed without NLV and latch real NLV when available`() =
+        runTest(testDispatcher) {
+            val liveSummaryFlow = MutableStateFlow<AccountSummary?>(null)
+            every { portfolioRepository.observeAccountSummary(ExecutionMode.LIVE) } returns liveSummaryFlow
+            val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
+            advanceUntilIdle()
+
+            // Save custom LIVE_BROKERAGE_NLV profile (config.accountEquity remains $50,000)
+            viewModel.updateCustomProfileName("M4 NLV Risk Test")
+            viewModel.updateGuidedForm { form ->
+                form.copy(sizingMode = ShortDteSizingMode.LIVE_BROKERAGE_NLV)
+            }
+            viewModel.saveGuidedForm()
+            advanceUntilIdle()
+
+            // Switch to LIVE with AccountSummary = null -> must fail closed (never display $50k / -$750)
+            executionModeFlow.value = ExecutionMode.LIVE
+            isLiveModeFlow.value = true
+            every { credentialVault.getPrimaryAccountHash() } returns "LIVE_HASH_777"
+            advanceUntilIdle()
+
+            val unavailableState = viewModel.uiState.value
+            assertNull(unavailableState.resolvedSizingEquity)
+            assertEquals(0.0, unavailableState.sessionRisk.startOfDayEquity, 1e-9)
+            assertEquals(0.0, unavailableState.sessionRisk.dailyDrawdownLimitUsd, 1e-9)
+            assertTrue(unavailableState.sessionRisk.isPutHalted)
+            assertTrue(unavailableState.sessionRisk.isCallHalted)
+            assertTrue(unavailableState.sessionRisk.haltReason?.contains("LIVE_BROKERAGE_NLV") == true)
+
+            // Reset Session Risk Tracker must fail closed when live NLV is null
+            viewModel.resetSessionRiskTracker()
+            advanceUntilIdle()
+            assertTrue(viewModel.uiState.value.errorMessage?.contains("LIVE_BROKERAGE_NLV") == true)
+            assertNull(shortDteCoordinator.daemonState.value.sessionRiskByMode[ExecutionMode.LIVE])
+
+            // Emit real $15,000 LIVE AccountSummary -> UI & manual reset latch $15,000 (-$225 limit)
+            liveSummaryFlow.value = AccountSummary(
+                accountHash = "LIVE_HASH_777",
+                maskedAccountNumber = "****777",
+                executionMode = ExecutionMode.LIVE,
+                netLiquidationValue = BigDecimal("15000.00"),
+                cashBalance = BigDecimal("10000.00"),
+                buyingPower = BigDecimal("15000.00"),
+                optionBuyingPower = BigDecimal("10000.00"),
+                dayPnl = BigDecimal.ZERO,
+                dayPnlPercent = 0.0,
+                portfolioSpyBetaWeightedDelta = 0.0,
+                updatedAtEpochMs = clockMs
+            )
+            advanceUntilIdle()
+
+            val readyState = viewModel.uiState.value
+            assertEquals(15_000.0, readyState.resolvedSizingEquity!!, 1e-6)
+            assertEquals(15_000.0, readyState.sessionRisk.startOfDayEquity, 1e-6)
+            assertEquals(-225.0, readyState.sessionRisk.dailyDrawdownLimitUsd, 1e-6)
+            assertFalse(readyState.sessionRisk.isPutHalted)
+
+            viewModel.resetSessionRiskTracker()
+            advanceUntilIdle()
+            assertNull(viewModel.uiState.value.errorMessage)
+            assertEquals(
+                15_000.0,
+                shortDteCoordinator.daemonState.value.sessionRiskByMode[ExecutionMode.LIVE]!!.startOfDayEquity,
+                1e-6
+            )
+            assertEquals(-225.0, viewModel.uiState.value.sessionRisk.dailyDrawdownLimitUsd, 1e-6)
+
+            // Manual close of a -$300.65 losing trade must trip the -$225.00 drawdown limit on $15,000 NLV
+            val pos = sampleOpenPosition("LIVE_MANUAL_CLOSE_15K").copy(initialContracts = 1, remainingContracts = 1)
+            viewModel.trackManualOpenPosition(pos)
+            assertTrue(viewModel.closeTrackedPosition("LIVE_MANUAL_CLOSE_15K", exitPricePerShare = 1.00, isFullStop = true))
+            advanceUntilIdle()
+
+            val afterClose = viewModel.uiState.value.sessionRisk
+            assertEquals(15_000.0, afterClose.startOfDayEquity, 1e-6)
+            assertEquals(-300.65, afterClose.dailyRealizedPnlUsd, 1e-6)
+            assertEquals(-225.0, afterClose.dailyDrawdownLimitUsd, 1e-6)
+            assertTrue(afterClose.isPutHalted)
+            assertTrue(afterClose.isCallHalted)
             collectJob.cancel()
         }
 

@@ -3,7 +3,12 @@ package com.schwabquant.app.core.quant
 import com.schwabquant.app.data.remote.dto.OptionChainResponseDto
 import com.schwabquant.app.data.remote.dto.OptionContractDto
 import com.schwabquant.app.data.remote.dto.SchwabSymbolNormalizer
+import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.temporal.ChronoUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
@@ -94,10 +99,12 @@ class OptionChainParser @Inject constructor(
             ?.let { raw -> if (raw > 3.0) raw / 100.0 else raw }
 
         val parsed = ArrayList<ParsedOptionContract>(256)
+        val asOfEt = Instant.ofEpochMilli(fetchedAtEpochMs).atZone(NEW_YORK_ZONE)
 
         parseSide(
             expDateMap = dto.callExpDateMap,
             isCall = true,
+            asOfEt = asOfEt,
             spot = spot,
             riskFreeRate = riskFreeRate,
             divYield = divYield,
@@ -107,6 +114,7 @@ class OptionChainParser @Inject constructor(
         parseSide(
             expDateMap = dto.putExpDateMap,
             isCall = false,
+            asOfEt = asOfEt,
             spot = spot,
             riskFreeRate = riskFreeRate,
             divYield = divYield,
@@ -135,6 +143,7 @@ class OptionChainParser @Inject constructor(
     private fun parseSide(
         expDateMap: Map<String, Map<String, List<OptionContractDto>>>,
         isCall: Boolean,
+        asOfEt: ZonedDateTime,
         spot: Double,
         riskFreeRate: Double,
         divYield: Double,
@@ -151,6 +160,7 @@ class OptionChainParser @Inject constructor(
                     val contract = buildContract(
                         raw = raw,
                         isCall = isCall,
+                        asOfEt = asOfEt,
                         expDate = expDate,
                         keyDte = keyDte,
                         mapStrike = mapStrike,
@@ -170,6 +180,7 @@ class OptionChainParser @Inject constructor(
     private fun buildContract(
         raw: OptionContractDto,
         isCall: Boolean,
+        asOfEt: ZonedDateTime,
         expDate: LocalDate,
         keyDte: Int,
         mapStrike: Double?,
@@ -180,7 +191,7 @@ class OptionChainParser @Inject constructor(
     ): ParsedOptionContract? {
         val strike = sanitizePositive(raw.strikePrice) ?: mapStrike?.takeIf { it > 0.0 } ?: return null
         val dte = raw.daysToExpiration?.takeIf { it.isFinite() }?.toInt() ?: keyDte
-        if (dte <= 0 || strike <= 0.0) return null
+        if (dte < 0 || expDate.isBefore(asOfEt.toLocalDate()) || strike <= 0.0) return null
 
         val bid = sanitizeNonNegative(raw.bid) ?: 0.0
         val ask = sanitizeNonNegative(raw.ask) ?: 0.0
@@ -202,7 +213,13 @@ class OptionChainParser @Inject constructor(
 
         val openInterest = sanitizeNonNegative(raw.openInterest)?.toInt() ?: 0
         val volume = sanitizeNonNegative(raw.totalVolume)?.toInt() ?: 0
-        val timeYears = dte / 365.0
+        val timeYears = if (dte == 0) {
+            val closeEt = ZonedDateTime.of(asOfEt.toLocalDate(), RTH_CLOSE_ET, NEW_YORK_ZONE)
+            val remainingSecTo1600Et = ChronoUnit.SECONDS.between(asOfEt, closeEt).coerceAtLeast(0L).toDouble()
+            max(MIN_0DTE_TIME_YEARS, remainingSecTo1600Et / (365.0 * 86_400.0))
+        } else {
+            dte / 365.0
+        }
 
         // Schwab frequently emits volatility = 0.0 or -999.0 outside regular trading hours;
         // treat <= 0.0 identically to null so BlackScholesEngine solves IV from mid.
@@ -314,6 +331,9 @@ class OptionChainParser @Inject constructor(
         value?.takeIf { it.isFinite() && it >= 0.0 }
 
     companion object {
+        private val NEW_YORK_ZONE: ZoneId = ZoneId.of("America/New_York")
+        private val RTH_CLOSE_ET: LocalTime = LocalTime.of(16, 0, 0)
+        private const val MIN_0DTE_TIME_YEARS: Double = (1.0 / 390.0) / 252.0
         private const val SCHWAB_SENTINEL_CUTOFF = -998.5
         private const val FALLBACK_DEFAULT_IV = 0.25
     }

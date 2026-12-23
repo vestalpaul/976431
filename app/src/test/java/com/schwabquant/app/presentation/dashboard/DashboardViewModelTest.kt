@@ -46,6 +46,8 @@ import com.schwabquant.app.domain.usecase.GeneratePortfolioAdviceUseCase
 import com.schwabquant.app.domain.usecase.PortfolioAnalyticsEngine
 import com.schwabquant.app.domain.usecase.TrackWashSalesUseCase
 import com.schwabquant.app.presentation.components.PmccShortCallFinder
+import com.schwabquant.app.service.ShortDteDaemonState
+import com.schwabquant.app.service.ShortDteSentinelCoordinator
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -1065,7 +1067,11 @@ class DashboardViewModelTest {
             geminiHandoffManager = geminiHandoffManager,
             regimeStateHolder = RegimeStateHolder(),
             stagedOrderHolder = stagedOrderHolder,
-            shortDteConfigRepository = shortDteConfigRepository
+            shortDteConfigRepository = shortDteConfigRepository,
+            shortDteCoordinator = mockk<ShortDteSentinelCoordinator>(relaxed = true) {
+                every { daemonState } returns MutableStateFlow(ShortDteDaemonState())
+                every { activeExecutionCount } returns MutableStateFlow(0)
+            }
         )
     }
 

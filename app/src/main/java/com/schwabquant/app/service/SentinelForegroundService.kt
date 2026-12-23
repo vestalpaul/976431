@@ -51,6 +51,9 @@ class SentinelForegroundService : Service(), SentinelPlatformAdapter {
     lateinit var chandelierCoordinator: SentinelChandelierCoordinator
 
     @Inject
+    lateinit var shortDteCoordinator: ShortDteSentinelCoordinator
+
+    @Inject
     lateinit var marketSessionResolver: MarketSessionResolver
 
     @Inject
@@ -83,7 +86,8 @@ class SentinelForegroundService : Service(), SentinelPlatformAdapter {
             disconnectWatchdog = disconnectWatchdog,
             credentialVault = credentialVault,
             preferences = preferences,
-            platformAdapter = this
+            platformAdapter = this,
+            shortDteCoordinator = shortDteCoordinator
         )
     }
 
@@ -187,6 +191,40 @@ class SentinelForegroundService : Service(), SentinelPlatformAdapter {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setContentIntent(stagePi)
             .addAction(0, actionLabel, stagePi)
+            .setAutoCancel(true)
+            .build()
+        manager.notify(notificationId, notification)
+    }
+
+    override fun postShortDteAlertNotification(
+        title: String,
+        body: String,
+        isCritical: Boolean
+    ) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+        val channelId = if (isCritical) {
+            NotificationChannels.DISCONNECT_ALARM
+        } else {
+            NotificationChannels.EXECUTION_FILL
+        }
+        val notificationId = NOTIFICATION_ID_SHORT_DTE_BASE + ((title.hashCode() and 0x7FFFFFFF) % 100)
+        val openDeskIntent = Intent(this, SentinelDeepLinkActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(MainActivity.EXTRA_NAV_DESTINATION, NavRoutes.SHORT_DTE_DESK)
+        }
+        val openDeskPi = PendingIntent.getActivity(
+            this,
+            notificationId,
+            openDeskIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(if (isCritical) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setContentIntent(openDeskPi)
             .setAutoCancel(true)
             .build()
         manager.notify(notificationId, notification)
@@ -323,6 +361,7 @@ class SentinelForegroundService : Service(), SentinelPlatformAdapter {
         private const val NOTIFICATION_ID_OVERNIGHT_BASE = 4200
         private const val NOTIFICATION_ID_DIP_BASE = 4300
         private const val NOTIFICATION_ID_ESCALATED_BASE = 4400
+        private const val NOTIFICATION_ID_SHORT_DTE_BASE = 4500
 
         const val IN_FLIGHT_DRAIN_TIMEOUT_MS = SentinelSessionController.IN_FLIGHT_DRAIN_TIMEOUT_MS
 

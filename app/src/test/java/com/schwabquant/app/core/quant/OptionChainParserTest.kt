@@ -119,7 +119,11 @@ class OptionChainParserTest {
         """.trimIndent()
 
         val dto = json.decodeFromString<OptionChainResponseDto>(rawJson)
-        val parsed = parser.parse(dto, divYield = 0.012, fetchedAtEpochMs = 123_456L)
+        val asOfNov20Ms = java.time.ZonedDateTime.of(
+            2026, 11, 20, 10, 0, 0, 0,
+            java.time.ZoneId.of("America/New_York")
+        ).toInstant().toEpochMilli()
+        val parsed = parser.parse(dto, divYield = 0.012, fetchedAtEpochMs = asOfNov20Ms)
 
         assertEquals("IWM", parsed.symbol)
         assertEquals(224.0, parsed.underlyingPrice, 1e-6)
@@ -160,5 +164,91 @@ class OptionChainParserTest {
         assertEquals(100, SchwabSymbolNormalizer.strikeCountForSymbol("QQQ"))
         assertEquals(100, SchwabSymbolNormalizer.strikeCountForSymbol("IWM"))
         assertEquals(60, SchwabSymbolNormalizer.strikeCountForSymbol("NVDA"))
+    }
+
+    @Test
+    fun `retains 0DTE contracts with positive sub-day BS timeYears and rejects expired or negative DTE`() {
+        val etZone = java.time.ZoneId.of("America/New_York")
+        // 2026-06-10 10:00:00 ET -> exactly 6 hours (21,600s) until 16:00:00 ET
+        val morningMs = java.time.ZonedDateTime.of(2026, 6, 10, 10, 0, 0, 0, etZone).toInstant().toEpochMilli()
+        // 2026-06-10 16:30:00 ET -> after close, clamps cleanly to floor without NaN/Inf
+        val afterCloseMs = java.time.ZonedDateTime.of(2026, 6, 10, 16, 30, 0, 0, etZone).toInstant().toEpochMilli()
+
+        val raw0DteJson = """
+            {
+              "symbol": "SPY",
+              "status": "SUCCESS",
+              "underlyingPrice": 600.0,
+              "volatility": 18.0,
+              "interestRate": 4.5,
+              "callExpDateMap": {
+                "2026-06-10:0": {
+                  "600.0": [
+                    {
+                      "putCall": "CALL",
+                      "symbol": "SPY   260610C00600000",
+                      "bid": 1.15,
+                      "ask": 1.19,
+                      "mark": 1.17,
+                      "openInterest": 4500.0,
+                      "totalVolume": 1200.0,
+                      "volatility": 0.0,
+                      "delta": -999.0,
+                      "gamma": -999.0,
+                      "theta": -999.0,
+                      "vega": -999.0,
+                      "strikePrice": 600.0,
+                      "daysToExpiration": 0.0
+                    }
+                  ]
+                },
+                "2026-06-09:0": {
+                  "600.0": [
+                    {
+                      "putCall": "CALL",
+                      "symbol": "SPY   260609C00600000",
+                      "bid": 0.50,
+                      "ask": 0.55,
+                      "strikePrice": 600.0,
+                      "daysToExpiration": 0.0
+                    }
+                  ]
+                },
+                "2026-06-09:-1": {
+                  "600.0": [
+                    {
+                      "putCall": "CALL",
+                      "symbol": "NEG_DTE",
+                      "bid": 0.50,
+                      "ask": 0.55,
+                      "strikePrice": 600.0,
+                      "daysToExpiration": -1.0
+                    }
+                  ]
+                }
+              },
+              "putExpDateMap": {}
+            }
+        """.trimIndent()
+
+        val dto = json.decodeFromString<OptionChainResponseDto>(raw0DteJson)
+        val parsedMorning = parser.parse(dto, fetchedAtEpochMs = morningMs)
+        assertEquals(1, parsedMorning.contracts.size)
+        val c0 = parsedMorning.contracts.single()
+        assertEquals(0, c0.dte)
+        assertEquals(LocalDate.of(2026, 6, 10), c0.expirationDate)
+        assertTrue(c0.greeksFromBlackScholesFallback)
+        assertTrue(c0.iv.isFinite() && c0.iv > 0.05 && c0.iv < 1.0)
+        assertTrue(c0.gamma.isFinite() && c0.gamma > 0.0)
+        assertTrue(c0.delta.isFinite() && c0.delta in 0.45..0.55)
+        assertTrue(c0.thetaPerDay.isFinite() && c0.thetaPerDay < 0.0)
+
+        // Independent check: after 16:00 ET, timeYears floor prevents division-by-zero / NaN / Infinity
+        val parsedAfter = parser.parse(dto, fetchedAtEpochMs = afterCloseMs)
+        assertEquals(1, parsedAfter.contracts.size)
+        val cAfter = parsedAfter.contracts.single()
+        assertTrue(cAfter.iv.isFinite() && cAfter.iv > 0.0)
+        assertTrue(cAfter.gamma.isFinite() && cAfter.gamma >= 0.0)
+        assertTrue(cAfter.delta.isFinite() && cAfter.delta in 0.0..1.0)
     }
 }

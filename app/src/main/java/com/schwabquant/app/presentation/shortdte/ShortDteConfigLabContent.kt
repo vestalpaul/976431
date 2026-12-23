@@ -44,6 +44,7 @@ import com.schwabquant.app.core.quant.shortdte.DailyTrendBias
 import com.schwabquant.app.core.quant.shortdte.DteTierName
 import com.schwabquant.app.core.quant.shortdte.EodUnlockedFlattenMode
 import com.schwabquant.app.core.quant.shortdte.ExecutionVehicle
+import com.schwabquant.app.core.quant.shortdte.ShortDteSizingMode
 import com.schwabquant.app.presentation.components.TelemetryPill
 import com.schwabquant.app.presentation.components.TerminalCard
 import com.schwabquant.app.presentation.components.TerminalSectionHeader
@@ -233,6 +234,11 @@ internal fun ShortDteConfigLabContent(
                 checked = form.allowHighIvPutDebitSpread,
                 onCheckedChange = { checked -> onUpdateGuidedForm { it.copy(allowHighIvPutDebitSpread = checked) } }
             )
+            SwitchRow(
+                label = "Always Use Debit Spread (Force Vertical)",
+                checked = form.alwaysUseDebitSpread,
+                onCheckedChange = { checked -> onUpdateGuidedForm { it.copy(alwaysUseDebitSpread = checked) } }
+            )
 
             OutlinedTextField(
                 value = form.maxImpliedChartStopPct,
@@ -313,6 +319,36 @@ internal fun ShortDteConfigLabContent(
             TerminalSectionHeader(
                 eyebrow = "GUIDED FORM · 3/3",
                 title = "Risk & Lifecycle"
+            )
+            Text(
+                "Sizing Mode",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ShortDteSizingMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = form.sizingMode == mode,
+                        onClick = { onUpdateGuidedForm { it.copy(sizingMode = mode) } },
+                        label = {
+                            Text(
+                                if (mode == ShortDteSizingMode.MAX_TRADE_DOLLARS) {
+                                    "Max Trade Cap"
+                                } else {
+                                    "Live Brokerage NLV"
+                                }
+                            )
+                        }
+                    )
+                }
+            }
+            OutlinedTextField(
+                value = form.maxBaseTradeDollars,
+                onValueChange = { v -> onUpdateGuidedForm { it.copy(maxBaseTradeDollars = v) } },
+                label = { Text("Max Base Trade Cap ($ optional; blank = default)") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                modifier = Modifier.fillMaxWidth()
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedTextField(

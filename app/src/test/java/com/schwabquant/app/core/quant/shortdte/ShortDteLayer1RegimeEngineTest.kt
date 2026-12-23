@@ -220,4 +220,71 @@ class ShortDteLayer1RegimeEngineTest {
         val putTowardPin = engine.evaluateEntryRegimeGates(TradeDirection.PUT, 601.00, posGex, 18.0, cfg.layer1)
         assertTrue(putTowardPin.passed)
     }
+
+    @Test
+    fun `D-5 extractChainEmInputs skips 0DTE straddles in favor of 1-DTE straddles`() {
+        val wed = LocalDate.of(2026, 6, 10)
+        val thu = LocalDate.of(2026, 6, 11)
+        val asOfSec = ShortDteTradingCalendar.toEpochSeconds(wed, LocalTime.of(10, 0, 0))
+        val chain = ParsedOptionChain(
+            symbol = "SPY",
+            underlyingPrice = 600.0,
+            chainVolatility = 0.20,
+            riskFreeRate = 0.045,
+            contracts = listOf(
+                contract(isCall = true, strike = 600.0, exp = wed, dte = 0, oi = 5000, gamma = 0.10, iv = 0.48, mid = 0.90),
+                contract(isCall = false, strike = 600.0, exp = wed, dte = 0, oi = 5000, gamma = 0.10, iv = 0.50, mid = 0.90),
+                contract(isCall = true, strike = 600.0, exp = thu, dte = 1, oi = 4000, gamma = 0.05, iv = 0.21, mid = 3.20),
+                contract(isCall = false, strike = 600.0, exp = thu, dte = 1, oi = 4000, gamma = 0.05, iv = 0.23, mid = 3.40)
+            ),
+            atm30DayIv = 0.22,
+            fetchedAtEpochMs = asOfSec * 1000L
+        )
+        val (atmIv, straddles) = engine.extractChainEmInputs(chain, spot = 600.0, asOfDate = wed)
+        assertEquals(0.22, atmIv, 1e-9)
+        assertEquals(6.60, straddles.getValue(1.0), 1e-9)
+    }
+
+    @Test
+    fun `D-4 dynamic holiday-shifted OpEx, 2027 catalysts, and 14-day staleness flag work`() {
+        val cfg = InstitutionalShortDteConfig(opexDates = emptyList())
+        // Juneteenth 2026-06-19 is Friday -> dynamic OpEx shifts to Thursday 2026-06-18
+        val opexDay = ShortDteTradingCalendar.toEpochSeconds(LocalDate.of(2026, 6, 18), LocalTime.of(10, 0, 0))
+        val opexGate = engine.evaluateCalendarGates(opexDay, cfg)
+        assertTrue(opexGate.opexPinGateActive)
+        assertEquals(LocalDate.of(2026, 6, 22), opexGate.minAllowedExpiration)
+
+        // 2027 pre-open CPI catalyst seeded (2027-01-13 08:30 ET) -> overnight hold blocked on 2027-01-12 15:50 ET
+        val preCpi = ShortDteTradingCalendar.toEpochSeconds(LocalDate.of(2027, 1, 12), LocalTime.of(15, 50, 0))
+        val preCpiGate = engine.evaluateCalendarGates(preCpi, cfg)
+        assertTrue(preCpiGate.prohibitOvernight0To2Dte)
+        assertTrue(preCpiGate.activeReasons.any { it.contains("CPI") })
+
+        val postCpi = ShortDteTradingCalendar.toEpochSeconds(LocalDate.of(2027, 1, 13), LocalTime.of(9, 40, 0))
+        val postCpiGate = engine.evaluateCalendarGates(postCpi, cfg)
+        assertTrue(postCpiGate.postCatalystObserveOnly)
+
+        // 2027 FOMC catalyst seeded at 14:00:00 ET
+        assertTrue(cfg.macroCatalystsEt.any { it.timestampEt == "2027-01-27T14:00:00-05:00" && it.name.contains("FOMC") })
+        val preFomc = ShortDteTradingCalendar.toEpochSeconds(LocalDate.of(2027, 1, 26), LocalTime.of(15, 50, 0))
+
+        // Latest default catalyst is 2027-12-10 -> 14d prior (2027-11-26) NOT stale; 13d prior (2027-11-27) STALE
+        val at14d = engine.evaluateCalendarGates(
+            ShortDteTradingCalendar.toEpochSeconds(LocalDate.of(2027, 11, 26), LocalTime.of(10, 0, 0)),
+            cfg
+        )
+        assertEquals(14L, at14d.daysUntilLatestCatalyst)
+        assertFalse(at14d.isCatalystCalendarStale)
+
+        val at13d = engine.evaluateCalendarGates(
+            ShortDteTradingCalendar.toEpochSeconds(LocalDate.of(2027, 11, 27), LocalTime.of(10, 0, 0)),
+            cfg
+        )
+        assertEquals(13L, at13d.daysUntilLatestCatalyst)
+        assertTrue(at13d.isCatalystCalendarStale)
+
+        val emptyCat = engine.evaluateCalendarGates(preFomc, cfg.copy(macroCatalystsEt = emptyList()))
+        assertNull(emptyCat.daysUntilLatestCatalyst)
+        assertTrue(emptyCat.isCatalystCalendarStale)
+    }
 }

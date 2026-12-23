@@ -20,7 +20,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -37,19 +40,25 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.schwabquant.app.core.quant.shortdte.ShortDteSizingMode
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.MarketDataOrigin
 import com.schwabquant.app.presentation.components.TelemetryPill
 import com.schwabquant.app.presentation.components.TerminalCard
 import com.schwabquant.app.presentation.components.TerminalMetricTile
 import com.schwabquant.app.presentation.components.TerminalSectionHeader
+import com.schwabquant.app.presentation.sentinel.findFragmentActivity
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
+import com.schwabquant.app.service.PendingShortDteEscalation
+import com.schwabquant.app.service.SentinelForegroundService
+import com.schwabquant.app.service.ShortDteArmingStatus
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -61,6 +70,8 @@ fun ShortDteDeskScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = SchwabQuantTheme.colors
+    val context = LocalContext.current
+    val activity = context.findFragmentActivity()
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Header bar
@@ -208,6 +219,68 @@ fun ShortDteDeskScreen(
                 }
             }
 
+            if (state.isCatalystCalendarStale) {
+                item(key = "catalyst_calendar_stale_banner") {
+                    val daysRemaining = state.daysUntilLatestCatalyst
+                    val isCritical = daysRemaining == null || daysRemaining <= 0L
+                    val bannerColor = if (isCritical) colors.loss else colors.warning
+                    val daysText = daysRemaining?.let { "${it}d remaining" } ?: "no valid catalysts"
+                    Surface(
+                        shape = MaterialTheme.shapes.medium,
+                        color = bannerColor.copy(alpha = 0.14f),
+                        border = BorderStroke(1.dp, bannerColor),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Warning,
+                                contentDescription = null,
+                                tint = bannerColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Macro Catalyst Calendar Stale / Expiring (<14d) — $daysText. Update FOMC/CPI/NFP dates in Config Lab.",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = bannerColor
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (state.pendingEscalations.isNotEmpty()) {
+                items(
+                    items = state.pendingEscalations,
+                    key = { "esc_${it.escalationId}" }
+                ) { escalation ->
+                    UrgentEscalationBanner(
+                        escalation = escalation,
+                        onStage = { viewModel.stageEscalatedOrder(escalation.escalationId) },
+                        onDismiss = { viewModel.dismissEscalation(escalation.escalationId) }
+                    )
+                }
+            }
+
+            item(key = "auto_execution_control_card") {
+                AutoExecutionControlCard(
+                    state = state,
+                    onArmShadow = {
+                        viewModel.armShadowAutoExecution {
+                            SentinelForegroundService.startSafely(context)
+                        }
+                    },
+                    onRequestLiveArm = viewModel::requestLiveAutoExecutionArm,
+                    onDisarm = viewModel::disarmAutoExecution
+                )
+            }
+
             when (state.selectedTab) {
                 ShortDteDeskTab.LIVE_DESK -> {
                     item(key = "live_desk_content") {
@@ -286,6 +359,236 @@ fun ShortDteDeskScreen(
             }
         }
     }
+
+    if (state.showLiveArmRiskDialog) {
+        val config = state.activeProfile.config
+        val resolvedEquity = state.resolvedSizingEquity?.takeIf { it.isFinite() && it > 0.0 }
+        val isLiveNlvUnavailable = state.executionMode == ExecutionMode.LIVE &&
+            config.risk.sizingMode == ShortDteSizingMode.LIVE_BROKERAGE_NLV &&
+            resolvedEquity == null
+        val equity: Double? = resolvedEquity
+            ?: if (isLiveNlvUnavailable) null else config.risk.impliedStrategyEquity(config.accountEquity)
+        val sizingBasisLabel = if (config.risk.sizingMode == ShortDteSizingMode.MAX_TRADE_DOLLARS) {
+            "Max Trade Cap"
+        } else {
+            "Live Brokerage NLV"
+        }
+        val ddPct = config.risk.globalDailyDrawdownPct * 100.0
+        val optionBpText = state.availableOptionBuyingPowerUsd?.let { "\$${fmt2(it)}" } ?: "UNAVAILABLE (fail-closed)"
+        val symbolsText = config.primarySymbols.joinToString(", ").ifBlank { "SPY, QQQ" }
+        val sizingDetailsText = if (equity == null) {
+            "Profile: ${state.activeProfile.name}\n" +
+                "Symbols: $symbolsText\n" +
+                "Sizing Basis: Live Brokerage NLV: UNAVAILABLE (fail-closed)\n" +
+                "Option Buying Power: $optionBpText\n" +
+                "Max Put Risk / Trade: UNAVAILABLE (${fmt2(config.risk.putAllocPct * 100.0)}%)\n" +
+                "Max Call Risk / Trade: UNAVAILABLE (${fmt2(config.risk.callAllocPct * 100.0)}%)\n" +
+                "0.65x Positive-GEX Put: UNAVAILABLE\n" +
+                "Daily Drawdown Stop: -${fmt2(ddPct)}% (UNAVAILABLE) or ${config.risk.globalMaxConsecutiveStops} consecutive full stops\n" +
+                "Expiry: 16:15:00 ET (RAM-only — cleared on Disarm, mode flip, profile/config edit, OAuth reset, or process death)"
+        } else {
+            val maxPutRiskUsd = equity * config.risk.putAllocPct
+            val maxCallRiskUsd = equity * config.risk.callAllocPct
+            val maxPosGexPutRiskUsd = maxPutRiskUsd * config.layer1.positiveGexSizingMult
+            val dailyStopUsd = -config.risk.globalDailyDrawdownPct * equity
+            "Profile: ${state.activeProfile.name}\n" +
+                "Symbols: $symbolsText\n" +
+                "Sizing Basis: $sizingBasisLabel (\$${fmt2(equity)})\n" +
+                "Option Buying Power: $optionBpText\n" +
+                "Max Put Risk / Trade: \$${fmt2(maxPutRiskUsd)} (${fmt2(config.risk.putAllocPct * 100.0)}%)\n" +
+                "Max Call Risk / Trade: \$${fmt2(maxCallRiskUsd)} (${fmt2(config.risk.callAllocPct * 100.0)}%)\n" +
+                "0.65x Positive-GEX Put: \$${fmt2(maxPosGexPutRiskUsd)}\n" +
+                "Daily Drawdown Stop: -${fmt2(ddPct)}% (\$${fmt2(dailyStopUsd)}) or ${config.risk.globalMaxConsecutiveStops} consecutive full stops\n" +
+                "Expiry: 16:15:00 ET (RAM-only — cleared on Disarm, mode flip, profile/config edit, OAuth reset, or process death)"
+        }
+        AlertDialog(
+            onDismissRequest = viewModel::dismissLiveArmRiskDialog,
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = colors.loss
+                )
+            },
+            title = {
+                Text("Authorize Live Auto-Execution Lease")
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "You are about to authorize hands-free LIVE options auto-execution for the remainder of today's NYSE RTH session.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    Text(
+                        text = sizingDetailsText,
+                        style = SchwabQuantTheme.numericTypography.tableCell.copy(fontFamily = FontFamily.Monospace)
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.confirmLiveAutoExecutionWithBiometric(activity) {
+                            SentinelForegroundService.startSafely(context)
+                        }
+                    },
+                    enabled = !isLiveNlvUnavailable,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.loss)
+                ) {
+                    Text("Authenticate with BiometricPrompt")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissLiveArmRiskDialog) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AutoExecutionControlCard(
+    state: ShortDteDeskUiState,
+    onArmShadow: () -> Unit,
+    onRequestLiveArm: () -> Unit,
+    onDisarm: () -> Unit
+) {
+    val colors = SchwabQuantTheme.colors
+    val isLive = state.executionMode == ExecutionMode.LIVE
+    val badgeColor = when (state.armingStatus) {
+        ShortDteArmingStatus.DISARMED -> MaterialTheme.colorScheme.onSurfaceVariant
+        ShortDteArmingStatus.SHADOW_AUTO -> colors.warning
+        ShortDteArmingStatus.LIVE_LEASED -> colors.loss
+    }
+    val badgeText = when (state.armingStatus) {
+        ShortDteArmingStatus.DISARMED -> "DISARMED"
+        ShortDteArmingStatus.SHADOW_AUTO -> "SHADOW AUTO"
+        ShortDteArmingStatus.LIVE_LEASED -> "LIVE LEASED (until 16:15 ET)"
+    }
+    val isArmed = state.armingStatus != ShortDteArmingStatus.DISARMED
+
+    TerminalCard(accentRailColor = badgeColor) {
+        TerminalSectionHeader(
+            eyebrow = "24/5 SENTINEL DAEMON",
+            title = if (isLive) "Live Biometric Lease" else "Shadow Paper Auto-Exec",
+            trailing = {
+                TelemetryPill(
+                    text = badgeText,
+                    color = badgeColor,
+                    showDot = isArmed
+                )
+            }
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = "Pending entries: ${state.pendingEntryCount}",
+                style = SchwabQuantTheme.numericTypography.greekValue,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            state.lastDaemonCycleSummary?.let { summary ->
+                Text(
+                    text = "· $summary",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        state.lastLeaseRevokeReason?.takeIf { !isArmed && isLive }?.let { reason ->
+            Text(
+                text = "Last revoke: $reason",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.warning
+            )
+        }
+        if (isArmed) {
+            OutlinedButton(
+                onClick = onDisarm,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(if (isLive) "Revoke Live Lease & Disarm" else "Disarm Shadow")
+            }
+        } else {
+            Button(
+                onClick = if (isLive) onRequestLiveArm else onArmShadow,
+                modifier = Modifier.fillMaxWidth(),
+                colors = if (isLive) {
+                    ButtonDefaults.buttonColors(containerColor = colors.loss)
+                } else {
+                    ButtonDefaults.buttonColors()
+                }
+            ) {
+                Text(if (isLive) "Arm Live Auto-Exec (Biometric Lease)" else "Arm Shadow Auto-Exec")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UrgentEscalationBanner(
+    escalation: PendingShortDteEscalation,
+    onStage: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = SchwabQuantTheme.colors
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = colors.loss.copy(alpha = 0.14f),
+        border = BorderStroke(1.5.dp, colors.loss),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = colors.loss,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = escalation.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.loss,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Text(
+                text = escalation.reason,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Button(
+                    onClick = onStage,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.loss)
+                ) {
+                    Text("Stage Escalated Order in Ticket")
+                }
+                OutlinedButton(onClick = onDismiss) {
+                    Text("Dismiss")
+                }
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -323,7 +626,7 @@ private fun LiveDeskContent(
 
         val eval = snapshot.evaluation
 
-        // Origin telemetry pills
+        // Origin & IV-Rank telemetry pills
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -333,6 +636,11 @@ private fun LiveDeskContent(
             snapshot.pairedCandlesOrigin?.let { OriginPill("Paired", it) }
             snapshot.vixCandlesOrigin?.let { OriginPill("VIX", it) }
             snapshot.tickCandlesOrigin?.let { OriginPill("TICK", it) }
+            val ivrSuffix = eval.entryIvRank?.let { " ${fmt0(it)}" }.orEmpty()
+            TelemetryPill(
+                text = "IVR:${state.ivRankSource}$ivrSuffix",
+                color = if (state.ivRankSource == "CHAIN_ATM_IV") colors.profit else colors.warning
+            )
         }
 
         // Layer 1 Regime Card
@@ -472,6 +780,41 @@ private fun LiveDeskContent(
                     )
                 }
             }
+            val activeCfg = state.activeProfile.config
+            val resolvedBasisEquity = state.resolvedSizingEquity?.takeIf { it.isFinite() && it > 0.0 }
+            val isLiveNlvUnavailable = state.executionMode == ExecutionMode.LIVE &&
+                activeCfg.risk.sizingMode == ShortDteSizingMode.LIVE_BROKERAGE_NLV &&
+                resolvedBasisEquity == null
+            val basisEquity: Double? = resolvedBasisEquity
+                ?: if (isLiveNlvUnavailable) null else activeCfg.risk.impliedStrategyEquity(activeCfg.accountEquity)
+            val basisLabel = if (activeCfg.risk.sizingMode == ShortDteSizingMode.MAX_TRADE_DOLLARS) {
+                "Max Trade Cap"
+            } else {
+                "Live Brokerage NLV"
+            }
+            if (basisEquity == null) {
+                Text(
+                    text = "Live Brokerage NLV: UNAVAILABLE (fail-closed)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.loss
+                )
+            } else {
+                val putCapUsd = basisEquity * activeCfg.risk.putAllocPct
+                val callCapUsd = basisEquity * activeCfg.risk.callAllocPct
+                val posGexPutCapUsd = putCapUsd * activeCfg.layer1.positiveGexSizingMult
+                Text(
+                    text = "Sizing Basis: $basisLabel (\$${fmt2(basisEquity)}) · Put \$${fmt2(putCapUsd)} · Call \$${fmt2(callCapUsd)} · Pos-GEX Put \$${fmt2(posGexPutCapUsd)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            state.availableOptionBuyingPowerUsd?.let { bp ->
+                Text(
+                    text = "Option Buying Power: \$${fmt2(bp)}",
+                    style = SchwabQuantTheme.numericTypography.greekValue,
+                    color = if (bp > 0.0) MaterialTheme.colorScheme.onSurfaceVariant else colors.loss
+                )
+            }
             eval.sizingDecision?.let { sizing ->
                 Text(
                     text = "Sizing: ${sizing.contracts} contract(s) · Alloc ${fmt2(sizing.allocPct * 100.0)}% · Max Debit \$${fmt2(sizing.maxDebitUsd)} (${sizing.reason})",
@@ -541,7 +884,7 @@ private fun SessionRiskCard(
             TerminalMetricTile(
                 label = "Daily P&L",
                 value = "\$${fmt2(risk.dailyRealizedPnlUsd)}",
-                hint = "Limit \$${fmt2(risk.dailyDrawdownLimitUsd)}",
+                hint = if (risk.startOfDayEquity > 0.0) "Limit \$${fmt2(risk.dailyDrawdownLimitUsd)}" else "Limit UNAVAILABLE",
                 valueColor = if (risk.dailyRealizedPnlUsd < 0.0) colors.loss else colors.profit,
                 modifier = Modifier.weight(1f)
             )

@@ -7,8 +7,10 @@ import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.Month
 import java.time.OffsetDateTime
+import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.max
@@ -179,6 +181,48 @@ object ShortDteTradingCalendar {
 
     fun isWithinRth(time: LocalTime): Boolean =
         !time.isBefore(RTH_OPEN) && time.isBefore(RTH_CLOSE)
+
+    /**
+     * Monthly equity OpEx date: 3rd Friday of [year]/[month], shifted backward to the immediately
+     * preceding NYSE trading day when that Friday is an NYSE holiday (e.g., Good Friday, Juneteenth).
+     */
+    fun monthlyOpExDate(year: Int, month: Int): LocalDate {
+        require(month in 1..12) { "month must be in 1..12, got $month" }
+        var candidate = LocalDate.of(year, month, 1)
+            .with(TemporalAdjusters.dayOfWeekInMonth(3, DayOfWeek.FRIDAY))
+        while (!isTradingDay(candidate)) {
+            candidate = candidate.minusDays(1)
+        }
+        return candidate
+    }
+
+    /**
+     * Returns dynamic monthly OpEx dates from -1 month through +14 months relative to [asOfDate].
+     */
+    fun dynamicOpExDatesAround(asOfDate: LocalDate): Set<LocalDate> {
+        val base = YearMonth.from(asOfDate)
+        val result = LinkedHashSet<LocalDate>(16)
+        for (offset in -1L..14L) {
+            val ym = base.plusMonths(offset)
+            result.add(monthlyOpExDate(ym.year, ym.monthValue))
+        }
+        return result
+    }
+
+    /**
+     * Returns calendar days from [asOfDate] until the latest scheduled catalyst date, or null
+     * when [catalysts] has no parseable timestamps.
+     */
+    fun daysUntilLatestScheduledCatalyst(
+        asOfDate: LocalDate,
+        catalysts: List<MacroCatalyst>
+    ): Long? {
+        val latestDate = catalysts
+            .mapNotNull { cat -> runCatching { parseEtTimestamp(cat.timestampEt).toLocalDate() }.getOrNull() }
+            .maxOrNull()
+            ?: return null
+        return ChronoUnit.DAYS.between(asOfDate, latestDate)
+    }
 
     private fun minuteOfDay(zdt: ZonedDateTime): Double =
         zdt.hour * 60.0 + zdt.minute + zdt.second / 60.0 + zdt.nano / 60_000_000_000.0

@@ -5,6 +5,7 @@ import com.schwabquant.app.core.quant.shortdte.DteTierName
 import com.schwabquant.app.core.quant.shortdte.EodUnlockedFlattenMode
 import com.schwabquant.app.core.quant.shortdte.ExecutionVehicle
 import com.schwabquant.app.core.quant.shortdte.InstitutionalShortDteConfig
+import com.schwabquant.app.core.quant.shortdte.ShortDteSizingMode
 import java.math.BigDecimal
 import java.util.Locale
 
@@ -20,6 +21,7 @@ data class ShortDteGuidedFormState(
     val primarySymbolsCsv: String = "SPY, QQQ",
     val defaultDteTier: DteTierName = DteTierName.TIER_1_2_DTE,
     val allowHighIvPutDebitSpread: Boolean = true,
+    val alwaysUseDebitSpread: Boolean = false,
     val maxImpliedChartStopPct: String = "0.28",
     // Layer 1 & 2 Gates
     val blockPositiveGexEntries: Boolean = false,
@@ -30,6 +32,8 @@ data class ShortDteGuidedFormState(
     val putSetupAMinRvol: String = "1",
     val callTickMin: String = "400",
     // Risk & Lifecycle
+    val sizingMode: ShortDteSizingMode = ShortDteSizingMode.MAX_TRADE_DOLLARS,
+    val maxBaseTradeDollars: String = "",
     val putAllocPct: String = "0.02",
     val callAllocPct: String = "0.0125",
     val globalMaxConsecutiveStops: String = "2",
@@ -73,6 +77,16 @@ data class ShortDteGuidedFormState(
         val parsedPutSetupAMinRvol = parseFiniteDouble(putSetupAMinRvol, "layer2.put_setup_a_min_rvol", errors)
             ?.also { if (it < 0.0) errors.add("layer2.put_setup_a_min_rvol must be >= 0, got $it") }
         val parsedCallTickMin = parseFiniteDouble(callTickMin, "layer2.call_tick_min", errors)
+
+        val parsedMaxBaseTradeDollars = parseOptionalFiniteDouble(
+            maxBaseTradeDollars,
+            "risk.max_base_trade_dollars",
+            errors
+        )?.also {
+            if (it <= 0.0) {
+                errors.add("risk.max_base_trade_dollars must be > 0, got $it")
+            }
+        }
 
         val parsedPutAlloc = parseFiniteDouble(putAllocPct, "risk.put_alloc_pct", errors)
             ?.also {
@@ -143,9 +157,12 @@ data class ShortDteGuidedFormState(
             layer3 = baseConfig.layer3.copy(
                 defaultDteTier = defaultDteTier,
                 allowHighIvPutDebitSpread = allowHighIvPutDebitSpread,
+                alwaysUseDebitSpread = alwaysUseDebitSpread,
                 maxImpliedChartStopPct = parsedMaxImpliedChartStopPct
             ),
             risk = baseConfig.risk.copy(
+                sizingMode = sizingMode,
+                maxBaseTradeDollars = parsedMaxBaseTradeDollars,
                 putAllocPct = finalPutAlloc,
                 putAllocMinPct = minOf(baseConfig.risk.putAllocMinPct, finalPutAlloc),
                 putAllocMaxPct = maxOf(baseConfig.risk.putAllocMaxPct, finalPutAlloc),
@@ -205,6 +222,7 @@ data class ShortDteGuidedFormState(
                 primarySymbolsCsv = config.primarySymbols.joinToString(", "),
                 defaultDteTier = config.layer3.defaultDteTier,
                 allowHighIvPutDebitSpread = config.layer3.allowHighIvPutDebitSpread,
+                alwaysUseDebitSpread = config.layer3.alwaysUseDebitSpread,
                 maxImpliedChartStopPct = config.layer3.maxImpliedChartStopPct?.let(::formatDouble).orEmpty(),
                 blockPositiveGexEntries = config.layer1.blockPositiveGexEntries,
                 requirePositiveGexPinAlignment = config.layer1.requirePositiveGexPinAlignment,
@@ -213,6 +231,8 @@ data class ShortDteGuidedFormState(
                 minVixEntryCall = config.layer1.minVixEntryCall?.let(::formatDouble).orEmpty(),
                 putSetupAMinRvol = formatDouble(config.layer2.putSetupAMinRvol),
                 callTickMin = formatDouble(config.layer2.callTickMin),
+                sizingMode = config.risk.sizingMode,
+                maxBaseTradeDollars = config.risk.maxBaseTradeDollars?.let(::formatDouble).orEmpty(),
                 putAllocPct = formatDouble(config.risk.putAllocPct),
                 callAllocPct = formatDouble(config.risk.callAllocPct),
                 globalMaxConsecutiveStops = config.risk.globalMaxConsecutiveStops.toString(),

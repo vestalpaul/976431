@@ -752,7 +752,8 @@ class ShortDteLayer3ExecutionEngine @Inject constructor(
             (vixValue != null && vixValue.isFinite() && vixValue >= l3.highVixSpreadThreshold) ||
             (l3.highAtmIvSpreadThreshold != null && atmIv != null && atmIv.isFinite() &&
                 atmIv >= l3.highAtmIvSpreadThreshold)
-        val shouldUseSpread = highIv && (direction == TradeDirection.CALL || l3.allowHighIvPutDebitSpread)
+        val shouldUseSpread = l3.alwaysUseDebitSpread ||
+            (highIv && (direction == TradeDirection.CALL || l3.allowHighIvPutDebitSpread))
 
         if (shouldUseSpread) {
             val longRng = if (direction == TradeDirection.CALL) {
@@ -828,11 +829,18 @@ class ShortDteLayer3ExecutionEngine @Inject constructor(
                         entryLimitPrice = limitPx,
                         maxRiskPerContractUsd = limitPx * risk.contractMultiplier.toDouble(),
                         isSpreadSubstitution = true,
-                        selectionReason = "High-IV $direction debit spread ${longLeg.strike}/${shortLeg.strike}",
+                        selectionReason = if (l3.alwaysUseDebitSpread) {
+                            "Mandatory $direction debit spread ${longLeg.strike}/${shortLeg.strike}"
+                        } else {
+                            "High-IV $direction debit spread ${longLeg.strike}/${shortLeg.strike}"
+                        },
                         dteTradingSessions = tradingDte
                     ),
                     rejectReason = ""
                 )
+            }
+            if (l3.alwaysUseDebitSpread) {
+                return ContractSelectionResult(null, "DEBIT_SPREAD_LEG_UNAVAILABLE")
             }
         }
 
@@ -1067,7 +1075,8 @@ class ShortDteLayer3ExecutionEngine @Inject constructor(
         gexRegime: GexRegimeLabel,
         entryLimitPrice: Double,
         config: InstitutionalShortDteConfig,
-        hasGexWallMagnet: Boolean = true
+        hasGexWallMagnet: Boolean = true,
+        availableOptionBuyingPowerUsd: Double? = null
     ): SizingDecision {
         val risk = config.risk
         val baseAlloc = if (direction == TradeDirection.PUT) risk.putAllocPct else risk.callAllocPct
@@ -1086,31 +1095,52 @@ class ShortDteLayer3ExecutionEngine @Inject constructor(
         }
         val effAlloc = baseAlloc * mult
         val maxDebitUsd = accountEquity * effAlloc
+        if (availableOptionBuyingPowerUsd != null &&
+            (!availableOptionBuyingPowerUsd.isFinite() || availableOptionBuyingPowerUsd <= 0.0)
+        ) {
+            return SizingDecision(
+                accepted = false,
+                contracts = 0,
+                allocPct = effAlloc,
+                maxDebitUsd = 0.0,
+                reason = "INSUFFICIENT_OPTION_BUYING_POWER"
+            )
+        }
+        val effectiveMaxDebitUsd = if (availableOptionBuyingPowerUsd != null) {
+            min(maxDebitUsd, availableOptionBuyingPowerUsd)
+        } else {
+            maxDebitUsd
+        }
         val contractCost = entryLimitPrice * risk.contractMultiplier.toDouble()
         if (!contractCost.isFinite() || contractCost <= 0.0) {
             return SizingDecision(
                 accepted = false,
                 contracts = 0,
                 allocPct = effAlloc,
-                maxDebitUsd = maxDebitUsd,
+                maxDebitUsd = effectiveMaxDebitUsd,
                 reason = "Invalid non-positive entry_limit_price"
             )
         }
-        val contracts = floor(maxDebitUsd / contractCost).toInt()
+        val contracts = floor(effectiveMaxDebitUsd / contractCost).toInt()
         if (contracts < 1) {
+            val reason = if (availableOptionBuyingPowerUsd != null && availableOptionBuyingPowerUsd < maxDebitUsd) {
+                "INSUFFICIENT_OPTION_BUYING_POWER (bp=$${fmt2(availableOptionBuyingPowerUsd)} < cost=$${fmt2(contractCost)})"
+            } else {
+                "contracts == 0 (max_debit=$${fmt2(effectiveMaxDebitUsd)} < cost=$${fmt2(contractCost)})"
+            }
             return SizingDecision(
                 accepted = false,
                 contracts = 0,
                 allocPct = effAlloc,
-                maxDebitUsd = maxDebitUsd,
-                reason = "contracts == 0 (max_debit=$${fmt2(maxDebitUsd)} < cost=$${fmt2(contractCost)})"
+                maxDebitUsd = effectiveMaxDebitUsd,
+                reason = reason
             )
         }
         return SizingDecision(
             accepted = true,
             contracts = contracts,
             allocPct = effAlloc,
-            maxDebitUsd = maxDebitUsd,
+            maxDebitUsd = effectiveMaxDebitUsd,
             reason = "SIZING_OK"
         )
     }

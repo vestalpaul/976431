@@ -819,7 +819,15 @@ class MarketDetailViewModelTest {
         } returns Result.success(
             OptionChainResult(
                 symbol = "NVDA",
-                chain = OptionChainParser().parse(liveChainMatchingSymbol),
+                chain = OptionChainParser().parse(
+                    liveChainMatchingSymbol,
+                    fetchedAtEpochMs = staleDemoContract.expirationDate
+                        .minusDays(staleDemoContract.dte.toLong().coerceAtLeast(1L))
+                        .atTime(10, 0)
+                        .atZone(java.time.ZoneId.of("America/New_York"))
+                        .toInstant()
+                        .toEpochMilli()
+                ),
                 origin = MarketDataOrigin.LIVE
             )
         )

@@ -1,4 +1,4 @@
-# Architecture Seam Map — SchwabQuantAndroid (`v2.16`)
+# Architecture Seam Map — SchwabQuantAndroid (`v2.17`)
 Base: `app/src/main/` (unless noted).
 
 ## Market Data
@@ -26,8 +26,11 @@ Base: `app/src/main/` (unless noted).
 - Thin `SentinelForegroundService.kt`, `SentinelRuntimeCoordinator.kt` (`SentinelChandelierSink`), `SentinelChandelierCoordinator.kt`, `domain/usecase/SentinelExecutionStateMachine.kt`.
 
 ## Institutional Short-DTE Options Engine
-- `java/com/schwabquant/app/core/quant/shortdte/` — `ShortDteStrategyEvaluator.kt`, `ShortDteLayer1RegimeEngine.kt`, `ShortDteLayer2SignalEngine.kt`, `ShortDteLayer3ExecutionEngine.kt`, `ShortDtePositionLifecycleEngine.kt` (`ShortDteOrderDraftBuilder`, `ShortDteOccRootValidator`), `InstitutionalShortDteConfig.kt`, `ShortDtePresetCatalog.kt`, `ShortDteTradingCalendar.kt`.
+- `java/com/schwabquant/app/core/quant/shortdte/` — `ShortDteStrategyEvaluator.kt`, `ShortDteLayer1RegimeEngine.kt`, `ShortDteLayer2SignalEngine.kt`, `ShortDteLayer3ExecutionEngine.kt`, `ShortDtePositionLifecycleEngine.kt` (`ShortDteOrderDraftBuilder`, `ShortDteOccRootValidator`), `InstitutionalShortDteConfig.kt`, `ShortDtePresetCatalog.kt`, `ShortDteTradingCalendar.kt`, `ShortDteRuntimePayloadModels.kt` (R8-covered by `proguard-rules.pro:95-96`).
+- `java/com/schwabquant/app/core/security/ShortDteLiveLeaseManager.kt` — RAM-only per-session biometric `ShortDteLiveExecutionLease` bound to `(accountHash, profileId, configSha256, 16:15:00 ET)` via `MessageDigest.isEqual` (never persisted to disk/DataStore/Room).
 - `java/com/schwabquant/app/domain/repository/ShortDteConfigRepository.kt` & `data/repository/ShortDteConfigRepositoryImpl.kt` — atomic `filesDir/short_dte_strategy_profiles.json` persistence (2 MB cap, `.tmp` + `fd.sync()` + `ATOMIC_MOVE`).
+- `java/com/schwabquant/app/data/repository/ShortDteRuntimeStore.kt` — atomic mode-partitioned `filesDir/short_dte_runtime_state.json` persistence (2 MB cap, `.tmp` + `fd.sync()` + `ATOMIC_MOVE`, durable `PersistedShortDteLifecycleOrder` tracking, omits `liveArmed`).
+- `java/com/schwabquant/app/service/ShortDteSentinelCoordinator.kt` — 24/5 Short-DTE background polling (drain-safe `pollSleepJob`/`pollingGeneration`, non-canceling coalesced `scheduleQuoteEval`, serialized `persistMutex`), quote-driven terminal-only anti-chase & runner monitor, pre-exit conflict cleanup, fail-closed `PendingShortDteEscalation` routing (`NavRoutes.SHORT_DTE_DESK` with domain-aligned `replacePriorOrderId` + `isEscalatedReprice = true`), and `ShortDteArmingStatus` (`DISARMED` / `SHADOW_AUTO` / `LIVE_LEASED`) wired into `SentinelSessionController`, `SentinelRuntimeCoordinator`, `SentinelForegroundService`, `ShortDteDeskViewModel`, `DashboardViewModel`, and `SentinelViewModel`.
 - `java/com/schwabquant/app/presentation/shortdte/ShortDteDeskViewModel.kt`, `ShortDteDeskScreen.kt`, `ShortDteConfigLabContent.kt`, `ShortDteGuidedFormState.kt`, `ShortDteDeskUiState.kt`, `presentation/components/ShortDteLaunchCard.kt` — mode-isolated 3-tab Short-DTE Strategy Desk (Live Desk, Runners & Risk, Config & JSON Lab) wired via `NavRoutes.SHORT_DTE_DESK` in `MainScaffold.kt` with fail-closed `LIVE` staging into global `OrderTicketSheet`.
 
 ## Retired / Deleted Legacy Classes (Do Not Search For)

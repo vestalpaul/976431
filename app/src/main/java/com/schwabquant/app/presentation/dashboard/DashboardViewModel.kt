@@ -40,6 +40,8 @@ import com.schwabquant.app.domain.usecase.WashSaleFlag
 import com.schwabquant.app.presentation.components.PmccFinderContext
 import com.schwabquant.app.presentation.components.PmccShortCallFinder
 import com.schwabquant.app.presentation.components.PmccStageOutcome
+import com.schwabquant.app.service.ShortDteArmingStatus
+import com.schwabquant.app.service.ShortDteSentinelCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -63,6 +65,7 @@ data class DashboardUiState(
     val executionMode: ExecutionMode = ExecutionMode.SHADOW,
     val selectedSource: PortfolioDataSource = PortfolioDataSource.SHADOW_PAPER_LEDGER,
     val activeShortDteProfile: ShortDteStrategyProfile = ShortDtePresetCatalog.defaultSeededProfiles().first(),
+    val shortDteArmingStatus: ShortDteArmingStatus = ShortDteArmingStatus.DISARMED,
     val snapshot: PortfolioSnapshot? = null,
     val stressMatrix: List<StressScenarioResult> = emptyList(),
     val stressSummary: StressMatrixSummary? = null,
@@ -99,7 +102,8 @@ class DashboardViewModel @Inject constructor(
     private val geminiHandoffManager: GeminiHandoffManager,
     private val regimeStateHolder: RegimeStateHolder,
     private val stagedOrderHolder: StagedOrderHolder,
-    private val shortDteConfigRepository: ShortDteConfigRepository
+    private val shortDteConfigRepository: ShortDteConfigRepository,
+    private val shortDteCoordinator: ShortDteSentinelCoordinator
 ) : ViewModel() {
 
     internal var nowProvider: () -> Long = System::currentTimeMillis
@@ -309,13 +313,20 @@ class DashboardViewModel @Inject constructor(
         )
     }
 
+    private val shortDteBundleFlow = combine(
+        shortDteConfigRepository.activeProfile,
+        shortDteCoordinator.daemonState
+    ) { profile, daemon ->
+        profile to daemon
+    }
+
     val uiState: StateFlow<DashboardUiState> = combine(
         coreFlow,
         orderAndUiFlow,
         chromeFlow,
         analyticsFlow,
-        shortDteConfigRepository.activeProfile
-    ) { core, orderUi, chrome, analytics, activeShortDteProfile ->
+        shortDteBundleFlow
+    ) { core, orderUi, chrome, analytics, (activeShortDteProfile, shortDteDaemon) ->
         val rawFinder = chrome.shortCallFinder
         val effectiveFinder = when {
             rawFinder == null -> null
@@ -331,6 +342,7 @@ class DashboardViewModel @Inject constructor(
             executionMode = core.mode,
             selectedSource = core.source,
             activeShortDteProfile = activeShortDteProfile,
+            shortDteArmingStatus = shortDteDaemon.armingStatusForMode(core.mode),
             snapshot = core.snapshot,
             stressMatrix = analytics.stressSummary?.scenarios.orEmpty(),
             stressSummary = analytics.stressSummary,

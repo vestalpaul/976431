@@ -92,4 +92,30 @@ class ShortDteTradingCalendarTest {
         // Reversed timestamps -> 0.0
         assertEquals(0.0, ShortDteTradingCalendar.rthMinutesBetween(thu1000, tue1500), 1e-6)
     }
+
+    @Test
+    fun `computes dynamic monthly OpEx with holiday Thursday shift and catalyst horizon`() {
+        // Regular 3rd Friday: Dec 2026 -> Dec 18
+        assertEquals(LocalDate.of(2026, 12, 18), ShortDteTradingCalendar.monthlyOpExDate(2026, 12))
+        // Good Friday shift: April 2025 3rd Friday is Good Friday Apr 18 -> Thu Apr 17
+        assertEquals(LocalDate.of(2025, 4, 17), ShortDteTradingCalendar.monthlyOpExDate(2025, 4))
+        // Juneteenth shift: June 2026 3rd Friday is Juneteenth Jun 19 -> Thu Jun 18
+        assertEquals(LocalDate.of(2026, 6, 18), ShortDteTradingCalendar.monthlyOpExDate(2026, 6))
+
+        // -1 through +14 months = 16 unique monthly OpEx dates
+        val window = ShortDteTradingCalendar.dynamicOpExDatesAround(LocalDate.of(2026, 6, 10))
+        assertEquals(16, window.size)
+        assertTrue(window.contains(LocalDate.of(2026, 5, 15)))
+        assertTrue(window.contains(LocalDate.of(2026, 6, 18)))
+        assertTrue(window.contains(LocalDate.of(2027, 8, 20)))
+
+        // Catalyst horizon
+        val catalysts = listOf(
+            MacroCatalyst("2027-01-08T08:30:00-05:00", "NFP"),
+            MacroCatalyst("2027-01-27T14:00:00-05:00", "FOMC")
+        )
+        assertEquals(14L, ShortDteTradingCalendar.daysUntilLatestScheduledCatalyst(LocalDate.of(2027, 1, 13), catalysts))
+        assertEquals(13L, ShortDteTradingCalendar.daysUntilLatestScheduledCatalyst(LocalDate.of(2027, 1, 14), catalysts))
+        assertEquals(null, ShortDteTradingCalendar.daysUntilLatestScheduledCatalyst(LocalDate.of(2027, 1, 14), emptyList()))
+    }
 }

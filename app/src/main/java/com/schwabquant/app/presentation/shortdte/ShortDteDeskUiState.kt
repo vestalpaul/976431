@@ -4,12 +4,16 @@ import com.schwabquant.app.core.quant.shortdte.OpenShortDtePosition
 import com.schwabquant.app.core.quant.shortdte.RunnerLockOrder
 import com.schwabquant.app.core.quant.shortdte.ScaleAction
 import com.schwabquant.app.core.quant.shortdte.ShortDteCycleEvaluation
+import com.schwabquant.app.core.quant.shortdte.ShortDteIvRankResolver
 import com.schwabquant.app.core.quant.shortdte.ShortDtePresetCatalog
 import com.schwabquant.app.core.quant.shortdte.ShortDteStrategyProfile
 import com.schwabquant.app.core.quant.shortdte.StopDecision
+import com.schwabquant.app.core.security.ShortDteLiveExecutionLease
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.MarketDataOrigin
 import com.schwabquant.app.domain.model.OrderDraft
+import com.schwabquant.app.service.PendingShortDteEscalation
+import com.schwabquant.app.service.ShortDteArmingStatus
 
 enum class ShortDteDeskTab(val label: String) {
     LIVE_DESK("Live Desk"),
@@ -30,6 +34,7 @@ data class ShortDteEvaluatedSnapshot(
     val spotPrice: Double,
     val latestRvol5m: Double? = null,
     val latestTickClose: Double? = null,
+    val ivRankSource: String = ShortDteIvRankResolver.SOURCE_UNAVAILABLE,
     val evaluatedAtEpochMs: Long
 ) {
     val isAllLiveOrigin: Boolean
@@ -84,5 +89,17 @@ data class ShortDteDeskUiState(
     val customProfileNameInput: String = "",
     val validationErrors: List<String> = emptyList(),
     val statusMessage: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val armingStatus: ShortDteArmingStatus = ShortDteArmingStatus.DISARMED,
+    val activeLiveLease: ShortDteLiveExecutionLease? = null,
+    val lastLeaseRevokeReason: String? = null,
+    val pendingEscalations: List<PendingShortDteEscalation> = emptyList(),
+    val pendingEntryCount: Int = 0,
+    val showLiveArmRiskDialog: Boolean = false,
+    val lastDaemonCycleSummary: String? = null,
+    val resolvedSizingEquity: Double? = ShortDtePresetCatalog.CONFIG9_TIER13.accountEquity,
+    val availableOptionBuyingPowerUsd: Double? = null,
+    val ivRankSource: String = ShortDteIvRankResolver.SOURCE_UNAVAILABLE,
+    val daysUntilLatestCatalyst: Long? = null,
+    val isCatalystCalendarStale: Boolean = false
 )

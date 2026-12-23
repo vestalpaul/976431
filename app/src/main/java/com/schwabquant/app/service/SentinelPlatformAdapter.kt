@@ -55,4 +55,9 @@ interface SentinelPlatformAdapter {
     fun releaseLocks()
     fun stopForegroundAndRemoveNotification()
     fun stopSelfWithStartId(startId: Int)
+    fun postShortDteAlertNotification(
+        title: String,
+        body: String,
+        isCritical: Boolean = true
+    ) = postDisconnectAlarm("$title: $body")
 }

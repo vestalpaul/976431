@@ -18,11 +18,14 @@ data class ShortDteCycleInput(
     val pairedCandles5m: List<ChartCandle> = emptyList(),
     val vixCandles5m: List<ChartCandle> = emptyList(),
     val tickValues: List<Double> = emptyList(),
+    val tickCandles5m: List<ChartCandle> = emptyList(),
     val optionChain: ParsedOptionChain,
     val openPosition: OpenShortDtePosition? = null,
     val currentPositionMarkMid: Double? = null,
     val currentPositionBid: Double? = null,
     val priorSessionAtmIvs: List<Double> = emptyList(),
+    val ivRankComparisonValueOverride: Double? = null,
+    val availableOptionBuyingPowerUsd: Double? = null,
     val latest1mBarHigh: Double? = null,
     val latest1mBarLow: Double? = null,
     val antiChaseElapsedSeconds: Double? = null,
@@ -40,6 +43,7 @@ data class ShortDteCycleEvaluation(
     val vixClose: Double?,
     val vixVwap: Double?,
     val vixVwapMode: VixVwapMode,
+    val entryIvRank: Double? = null,
     val emittedSignals: List<SetupSignal> = emptyList(),
     val selectedSignal: SetupSignal? = null,
     val targetLadder: TargetLadder? = null,
@@ -82,7 +86,8 @@ class ShortDteStrategyEvaluator @Inject constructor(
         riskTracker: ShortDteSessionRiskTracker = ShortDteSessionRiskTracker(
             startOfDayEquity = input.accountEquity,
             config = input.config.risk
-        )
+        ),
+        ivRankComparisonValueOverride: Double? = input.ivRankComparisonValueOverride
     ): ShortDteCycleEvaluation {
         val config = input.config.requireValid()
         val sym = input.symbol.trim().uppercase()
@@ -199,7 +204,9 @@ class ShortDteStrategyEvaluator @Inject constructor(
                 )
             }
 
-            lifecycleEngine.armProfitRatchetIfEligible(openPos, config.risk)
+            if (input.isClosed5mBar) {
+                lifecycleEngine.armProfitRatchetIfEligible(openPos, config.risk)
+            }
 
             val runnerLock = if (scaleDraft == null) {
                 lifecycleEngine.evaluateFreeSpreadRunnerLock(
@@ -258,35 +265,44 @@ class ShortDteStrategyEvaluator @Inject constructor(
         )
 
         val symAnchors = config.anchorPivots[sym]
-        val avwapA: Double?
-        val avwapB: Double?
-        val avwapC: Double?
+        val rollingAvwaps: List<RollingAvwapPoint>?
+        val fixedAvwapA: List<Double>?
+        val fixedAvwapB: List<Double>?
+        val fixedAvwapC: List<Double>?
         val climaxLowBPrice: Double?
         val compositeStartDate: LocalDate?
 
         val rollingLb = config.layer2.rollingAnchorLookbackSessions
         if (rollingLb != null) {
-            val rolling = layer2Engine.computeRollingMultiAnchorAvwaps(causalBars, rollingLb)
-            val lastRolling = rolling.last()
-            avwapA = lastRolling.avwapMacroHighA.takeIf { it.isFinite() }
-            avwapB = lastRolling.avwapClimaxLowB.takeIf { it.isFinite() }
-            avwapC = lastRolling.avwapLowerHighC.takeIf { it.isFinite() }
-            climaxLowBPrice = lastRolling.climaxLowBPrice.takeIf { it.isFinite() }
+            rollingAvwaps = layer2Engine.computeRollingMultiAnchorAvwaps(causalBars, rollingLb)
+            fixedAvwapA = null
+            fixedAvwapB = null
+            fixedAvwapC = null
+            climaxLowBPrice = rollingAvwaps.last().climaxLowBPrice.takeIf { it.isFinite() }
             compositeStartDate = null
         } else if (symAnchors != null) {
             val (aList, bList, cList) = layer2Engine.computeMultiAnchorAvwaps(causalBars, symAnchors)
-            avwapA = aList.lastOrNull()?.takeIf { it.isFinite() }
-            avwapB = bList.lastOrNull()?.takeIf { it.isFinite() }
-            avwapC = cList.lastOrNull()?.takeIf { it.isFinite() }
+            rollingAvwaps = null
+            fixedAvwapA = aList
+            fixedAvwapB = bList
+            fixedAvwapC = cList
             climaxLowBPrice = symAnchors.climaxLowB.price
             compositeStartDate = LocalDate.parse(symAnchors.macroHighA.date.trim().take(10))
         } else {
-            avwapA = null
-            avwapB = null
-            avwapC = null
+            rollingAvwaps = null
+            fixedAvwapA = null
+            fixedAvwapB = null
+            fixedAvwapC = null
             climaxLowBPrice = null
             compositeStartDate = null
         }
+        val lastIdx = causalBars.lastIndex
+        val avwapA = rollingAvwaps?.get(lastIdx)?.avwapMacroHighA?.takeIf { it.isFinite() }
+            ?: fixedAvwapA?.get(lastIdx)?.takeIf { it.isFinite() }
+        val avwapB = rollingAvwaps?.get(lastIdx)?.avwapClimaxLowB?.takeIf { it.isFinite() }
+            ?: fixedAvwapB?.get(lastIdx)?.takeIf { it.isFinite() }
+        val avwapC = rollingAvwaps?.get(lastIdx)?.avwapLowerHighC?.takeIf { it.isFinite() }
+            ?: fixedAvwapC?.get(lastIdx)?.takeIf { it.isFinite() }
 
         val causalPaired = input.pairedCandles5m.filter { it.epochSeconds + barDurationSec <= input.asOfEpochSeconds }
         val pairedVwapBands = layer2Engine.computeIntradayVwapBands(causalPaired)
@@ -340,19 +356,135 @@ class ShortDteStrategyEvaluator @Inject constructor(
             config = config.layer2
         )
 
-        val tickClose = input.tickValues.lastOrNull()?.takeIf { it.isFinite() }
-        val tickWindow = input.tickValues.takeLast(config.layer2.callTickWindowBars).filter { it.isFinite() }
-        val tickAvg = if (tickWindow.isNotEmpty()) tickWindow.average() else null
+        // Replay earlier same-day closed RTH 5m bars so mid-session starts/evaluations
+        // recover Phase-1 breakdowns, sweeps, and latches without skipping intraday history.
+        if (causalBars.size > 1) {
+            for (idx in 0 until lastIdx) {
+                val bar = causalBars[idx]
+                val barZdt = ShortDteTradingCalendar.toEtZonedDateTime(bar.epochSeconds)
+                if (barZdt.toLocalDate() != asOfDate || !ShortDteTradingCalendar.isWithinRth(barZdt.toLocalTime())) {
+                    continue
+                }
+                val replayCloseEpoch = bar.epochSeconds + barDurationSec
+                if (setupStateMachine.activeSessionDateEt == asOfDate) {
+                    val lastProcessed = setupStateMachine.lastEvaluatedBarTimestampEpochSeconds
+                    if (lastProcessed != null && lastProcessed >= replayCloseEpoch) {
+                        continue
+                    }
+                }
+                val replayPrevBar = if (idx >= 1) causalBars[idx - 1] else bar
+                val replayVwap = vwapBands[idx]
+                val replayRvol = rvolSeries[idx].takeIf { it.isFinite() } ?: 1.0
+                val replayLiq = layer2Engine.computeSessionLiquidity(
+                    candles = causalBars,
+                    asOfEpochSeconds = replayCloseEpoch,
+                    barMinutes = 5,
+                    gapMinPct = config.layer2.gapMinPct
+                )
+                val replayPaired = causalPaired.filter { it.epochSeconds + barDurationSec <= replayCloseEpoch }
+                val replayPairedVwapBands = if (replayPaired.isNotEmpty()) {
+                    layer2Engine.computeIntradayVwapBands(replayPaired)
+                } else {
+                    emptyList()
+                }
+                val replayPairedLiq = if (replayPaired.isNotEmpty()) {
+                    layer2Engine.computeSessionLiquidity(
+                        candles = replayPaired,
+                        asOfEpochSeconds = replayCloseEpoch,
+                        barMinutes = 5,
+                        gapMinPct = config.layer2.gapMinPct
+                    )
+                } else {
+                    null
+                }
+                val replayVix = causalVixBars.filter { it.epochSeconds + barDurationSec <= replayCloseEpoch }
+                val replayVixVwapSeries = if (replayVix.isNotEmpty()) {
+                    layer2Engine.computeVixIntradayVwap(replayVix)
+                } else {
+                    null
+                }
+                val (replayTickClose, replayTickAvg) = resolveTickStatsAt(
+                    asOfCloseSec = replayCloseEpoch,
+                    asOfDate = asOfDate,
+                    tickCandles5m = input.tickCandles5m,
+                    fallbackTickValues = input.tickValues,
+                    windowBars = config.layer2.callTickWindowBars
+                )
+                val replayProfileReclaim = layer2Engine.resolveProfileAndReclaimContext(
+                    spot = bar.close,
+                    priorVolumeProfileHvns = priorVp.hvns,
+                    liquidity = replayLiq,
+                    pairedPdl = replayPairedLiq?.pdl,
+                    config = config.layer2
+                )
+                val replayCtx = ClosedBarContext(
+                    symbol = sym,
+                    barTimestampEpochSeconds = replayCloseEpoch,
+                    isClosedBar = true,
+                    open5m = bar.open,
+                    high5m = bar.high,
+                    low5m = bar.low,
+                    close5m = bar.close,
+                    volume5m = bar.volume.toDouble(),
+                    prevOpen5m = replayPrevBar.open,
+                    prevHigh5m = replayPrevBar.high,
+                    prevLow5m = replayPrevBar.low,
+                    prevClose5m = replayPrevBar.close,
+                    rvol5m = replayRvol,
+                    intradayVwap = replayVwap.intradayVwap,
+                    vwapPlus1 = replayVwap.vwapPlus1,
+                    vwapMinus1 = replayVwap.vwapMinus1,
+                    vwapPlus2 = replayVwap.vwapPlus2,
+                    vwapMinus2 = replayVwap.vwapMinus2,
+                    liquidity = replayLiq,
+                    avwapMacroHighA = rollingAvwaps?.get(idx)?.avwapMacroHighA?.takeIf { it.isFinite() }
+                        ?: fixedAvwapA?.get(idx)?.takeIf { it.isFinite() },
+                    avwapClimaxLowB = rollingAvwaps?.get(idx)?.avwapClimaxLowB?.takeIf { it.isFinite() }
+                        ?: fixedAvwapB?.get(idx)?.takeIf { it.isFinite() },
+                    avwapLowerHighC = rollingAvwaps?.get(idx)?.avwapLowerHighC?.takeIf { it.isFinite() }
+                        ?: fixedAvwapC?.get(idx)?.takeIf { it.isFinite() },
+                    climaxLowBPrice = rollingAvwaps?.get(idx)?.climaxLowBPrice?.takeIf { it.isFinite() }
+                        ?: symAnchors?.climaxLowB?.price,
+                    upperHvnEdge = replayProfileReclaim.upperHvnEdge,
+                    pairedSpot = replayPaired.lastOrNull()?.close,
+                    pairedVwap = replayPairedVwapBands.lastOrNull()?.intradayVwap?.takeIf { it.isFinite() },
+                    pairedReclaimPivot = replayProfileReclaim.pairedReclaimPivot,
+                    primaryReclaimPivot = replayProfileReclaim.primaryReclaimPivot,
+                    vixClose = replayVix.lastOrNull()?.close,
+                    vixVwap = replayVixVwapSeries?.values?.lastOrNull()?.takeIf { it.isFinite() },
+                    vixRising2Bars = computeVixRising(replayVix, asOfDate, config.layer2.vixRisingLookbackBars),
+                    tickClose = replayTickClose,
+                    tick3BarAvg = replayTickAvg
+                )
+                setupStateMachine.evaluateBar(replayCtx)
+            }
+        }
+
+        val (tickClose, tickAvg) = resolveTickStatsAt(
+            asOfCloseSec = input.asOfEpochSeconds,
+            asOfDate = asOfDate,
+            tickCandles5m = input.tickCandles5m,
+            fallbackTickValues = input.tickValues,
+            windowBars = config.layer2.callTickWindowBars
+        )
 
         val lastBar = causalBars.last()
         val prevBar = if (causalBars.size >= 2) causalBars[causalBars.size - 2] else lastBar
         val lastVwap = vwapBands.last()
         val rawRvol = rvolSeries.last()
         val rvolVal = if (rawRvol.isFinite()) rawRvol else 1.0
+        val lastBarCloseEpoch = lastBar.epochSeconds + barDurationSec
+
+        val entryIvRank = layer1Engine.computeIvRank(
+            currentAtmIv = ivRankComparisonValueOverride ?: emIv,
+            priorSessionAtmIvs = input.priorSessionAtmIvs,
+            lookback = config.layer3.ivRankLookbackSessions,
+            minPeriods = config.layer3.ivRankMinPeriods
+        )
 
         val barCtx = ClosedBarContext(
             symbol = sym,
-            barTimestampEpochSeconds = input.asOfEpochSeconds,
+            barTimestampEpochSeconds = lastBarCloseEpoch,
             isClosedBar = input.isClosed5mBar,
             open5m = lastBar.open,
             high5m = lastBar.high,
@@ -398,6 +530,7 @@ class ShortDteStrategyEvaluator @Inject constructor(
                 vixClose = vixClose,
                 vixVwap = vixVwap,
                 vixVwapMode = vixVwapSeries.mode,
+                entryIvRank = entryIvRank,
                 emittedSignals = emptyList()
             )
         }
@@ -420,13 +553,6 @@ class ShortDteStrategyEvaluator @Inject constructor(
         } else {
             null
         }
-
-        val entryIvRank = computeIvRank(
-            currentAtmIv = emIv,
-            priorSessionAtmIvs = input.priorSessionAtmIvs,
-            lookback = config.layer3.ivRankLookbackSessions,
-            minPeriods = config.layer3.ivRankMinPeriods
-        )
 
         val rejectReasons = mutableListOf<String>()
         var latestTimeGate = baseTimeGate
@@ -566,7 +692,8 @@ class ShortDteStrategyEvaluator @Inject constructor(
                 gexRegime = gexState.regime,
                 entryLimitPrice = plan.entryLimitPrice,
                 config = config,
-                hasGexWallMagnet = ladder.hasGexWallMagnet
+                hasGexWallMagnet = ladder.hasGexWallMagnet,
+                availableOptionBuyingPowerUsd = input.availableOptionBuyingPowerUsd
             )
             if (!sizing.accepted) {
                 rejectReasons.add(sizing.reason)
@@ -590,6 +717,7 @@ class ShortDteStrategyEvaluator @Inject constructor(
                 vixClose = vixClose,
                 vixVwap = vixVwap,
                 vixVwapMode = vixVwapSeries.mode,
+                entryIvRank = entryIvRank,
                 emittedSignals = emittedSignals,
                 selectedSignal = sig,
                 targetLadder = ladder,
@@ -610,9 +738,32 @@ class ShortDteStrategyEvaluator @Inject constructor(
             vixClose = vixClose,
             vixVwap = vixVwap,
             vixVwapMode = vixVwapSeries.mode,
+            entryIvRank = entryIvRank,
             emittedSignals = emittedSignals,
             rejectReasons = rejectReasons
         )
+    }
+
+    private fun resolveTickStatsAt(
+        asOfCloseSec: Long,
+        asOfDate: LocalDate,
+        tickCandles5m: List<ChartCandle>,
+        fallbackTickValues: List<Double>,
+        windowBars: Int
+    ): Pair<Double?, Double?> {
+        val values = if (tickCandles5m.isNotEmpty()) {
+            tickCandles5m.filter { bar ->
+                bar.epochSeconds + 300L <= asOfCloseSec &&
+                    ShortDteTradingCalendar.toEtZonedDateTime(bar.epochSeconds).toLocalDate() == asOfDate &&
+                    bar.close.isFinite()
+            }.map { it.close }
+        } else {
+            fallbackTickValues.filter { it.isFinite() }
+        }
+        val tickClose = values.lastOrNull()
+        val tickWindow = values.takeLast(windowBars)
+        val tickAvg = if (tickWindow.isNotEmpty()) tickWindow.average() else null
+        return tickClose to tickAvg
     }
 
     private fun computeVixRising(
@@ -627,27 +778,6 @@ class ShortDteStrategyEvaluator @Inject constructor(
         val dPrev = ShortDteTradingCalendar.toEtZonedDateTime(causalVixBars[prevIdx].epochSeconds).toLocalDate()
         return dLast == asOfDate && dPrev == asOfDate &&
             causalVixBars[lastIdx].close > causalVixBars[prevIdx].close
-    }
-
-    private fun computeIvRank(
-        currentAtmIv: Double,
-        priorSessionAtmIvs: List<Double>,
-        lookback: Int,
-        minPeriods: Int
-    ): Double? {
-        if (!currentAtmIv.isFinite() || currentAtmIv <= 0.0 || priorSessionAtmIvs.size < minPeriods) {
-            return null
-        }
-        val window = priorSessionAtmIvs.takeLast(lookback).filter { it.isFinite() && it > 0.0 }
-        if (window.size < minPeriods) return null
-        val lo = window.min()
-        val hi = window.max()
-        return when {
-            hi > lo + 1e-12 -> ((currentAtmIv - lo) / (hi - lo) * 100.0).coerceIn(0.0, 100.0)
-            currentAtmIv > hi + 1e-12 -> 100.0
-            currentAtmIv < lo - 1e-12 -> 0.0
-            else -> 50.0
-        }
     }
 
     private fun resolvePositionMark(

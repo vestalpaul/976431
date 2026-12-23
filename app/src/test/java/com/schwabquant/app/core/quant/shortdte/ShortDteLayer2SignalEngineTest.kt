@@ -193,7 +193,7 @@ class ShortDteLayer2SignalEngineTest {
         )
         assertTrue(sm.evaluateBar(putABase).isEmpty())
 
-        val putASignals = sm.evaluateBar(putABase.copy(rvol5m = 1.15))
+        val putASignals = sm.evaluateBar(putABase.copy(barTimestampEpochSeconds = t1000 + 300L, rvol5m = 1.15))
         assertEquals(1, putASignals.size)
         assertEquals(SetupType.PUT_SETUP_A, putASignals[0].setupType)
         assertEquals("Intraday_VWAP", putASignals[0].referenceLevelName)
@@ -306,5 +306,82 @@ class ShortDteLayer2SignalEngineTest {
         assertEquals(595.0, wired.primaryReclaimPivot)
         assertEquals(508.0, wired.pairedReclaimPivot)
         assertNotNull(wired.upperHvnEdge)
+    }
+
+    @Test
+    fun `D-3 state machine resets cleanly on ET date rollover and skips duplicate bar timestamps`() {
+        val d1 = LocalDate.of(2026, 6, 3)
+        val d2 = LocalDate.of(2026, 6, 4)
+        val t1000d1 = ShortDteTradingCalendar.toEpochSeconds(d1, LocalTime.of(10, 0, 0))
+        val t1000d2 = ShortDteTradingCalendar.toEpochSeconds(d2, LocalTime.of(10, 0, 0))
+        val liqD1 = SessionLiquidityLevels(
+            asOfEpochSeconds = t1000d1,
+            sessionDate = "2026-06-03",
+            pdh = 610.0,
+            pdl = 595.0,
+            pdc = 602.0,
+            onh = 608.0,
+            onl = 596.0,
+            orh15 = 605.0,
+            orl15 = 598.0,
+            orMid = 601.5,
+            ibh60 = null,
+            ibl60 = null,
+            unfilledGapZones = emptyList()
+        )
+        val sm = ShortDteSetupStateMachine(
+            config = ShortDtePresetCatalog.CONFIG9_TIER13.layer2,
+            signalEngine = engine
+        )
+
+        // Phase 1 breakdown bar on d1 arms pending PUT_SETUP_B
+        val breakBar = ClosedBarContext(
+            symbol = "SPY",
+            barTimestampEpochSeconds = t1000d1,
+            isClosedBar = true,
+            open5m = 598.20,
+            high5m = 598.30,
+            low5m = 597.00,
+            close5m = 597.40,
+            volume5m = 1500.0,
+            prevOpen5m = 598.40,
+            prevHigh5m = 598.50,
+            prevLow5m = 597.80,
+            prevClose5m = 598.10,
+            rvol5m = 1.40,
+            intradayVwap = 601.00,
+            vwapPlus1 = 603.0,
+            vwapMinus1 = 599.0,
+            vwapPlus2 = 605.0,
+            vwapMinus2 = 594.0,
+            liquidity = liqD1,
+            pairedSpot = 510.0,
+            pairedVwap = 512.0,
+            vixClose = 19.5,
+            vixVwap = 18.8,
+            vixRising2Bars = true
+        )
+        assertTrue(sm.evaluateBar(breakBar).isEmpty())
+        assertEquals(d1, sm.activeSessionDateEt)
+        assertEquals(t1000d1, sm.lastEvaluatedBarTimestampEpochSeconds)
+
+        // Duplicate / older timestamp on same day is skipped
+        assertTrue(sm.evaluateBar(breakBar.copy(rvol5m = 2.0)).isEmpty())
+        assertTrue(sm.evaluateBar(breakBar.copy(barTimestampEpochSeconds = t1000d1 - 300L)).isEmpty())
+
+        // Roll over to d2 -> pending breakdown from d1 MUST be cleared so retest bar on d2 does NOT fire PUT_SETUP_B
+        val retestBarD2 = breakBar.copy(
+            barTimestampEpochSeconds = t1000d2,
+            open5m = 597.60,
+            high5m = 597.95,
+            low5m = 596.80,
+            close5m = 597.00,
+            prevOpen5m = 598.20,
+            prevClose5m = 597.40,
+            liquidity = liqD1.copy(asOfEpochSeconds = t1000d2, sessionDate = "2026-06-04")
+        )
+        assertTrue(sm.evaluateBar(retestBarD2).none { it.setupType == SetupType.PUT_SETUP_B })
+        assertEquals(d2, sm.activeSessionDateEt)
+        assertEquals(t1000d2, sm.lastEvaluatedBarTimestampEpochSeconds)
     }
 }

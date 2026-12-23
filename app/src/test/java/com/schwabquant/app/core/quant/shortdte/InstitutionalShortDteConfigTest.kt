@@ -166,4 +166,38 @@ class InstitutionalShortDteConfigTest {
             invalid.requireValid()
         }
     }
+
+    @Test
+    fun `D-6 sizing mode, max_base_trade_dollars, and always_use_debit_spread round-trip and scale proportionally`() {
+        val cfg9 = ShortDtePresetCatalog.CONFIG9_TIER13
+        assertEquals(ShortDteSizingMode.MAX_TRADE_DOLLARS, cfg9.risk.sizingMode)
+        assertEquals(null, cfg9.risk.maxBaseTradeDollars)
+        assertFalse(cfg9.layer3.alwaysUseDebitSpread)
+        assertEquals(1_000.0, cfg9.risk.effectiveMaxBaseTradeDollars(50_000.0), 1e-9)
+        assertEquals(50_000.0, cfg9.risk.impliedStrategyEquity(50_000.0), 1e-9)
+
+        val customRisk = cfg9.risk.copy(
+            sizingMode = ShortDteSizingMode.MAX_TRADE_DOLLARS,
+            maxBaseTradeDollars = 2_000.0
+        )
+        val implied = customRisk.impliedStrategyEquity(500_000.0)
+        assertEquals(100_000.0, implied, 1e-9)
+        assertEquals(2_000.0, implied * customRisk.putAllocPct, 1e-9)
+        assertEquals(1_250.0, implied * customRisk.callAllocPct, 1e-9)
+        assertEquals(1_300.0, implied * customRisk.putAllocPct * cfg9.layer1.positiveGexSizingMult, 1e-9)
+        assertEquals(-1_500.0, -implied * customRisk.globalDailyDrawdownPct, 1e-9)
+
+        val badCap = cfg9.copy(risk = cfg9.risk.copy(maxBaseTradeDollars = 0.0))
+        assertTrue(badCap.validate().any { it.contains("max_base_trade_dollars") })
+
+        val customCfg = cfg9.copy(
+            layer3 = cfg9.layer3.copy(alwaysUseDebitSpread = true),
+            risk = customRisk.copy(sizingMode = ShortDteSizingMode.LIVE_BROKERAGE_NLV)
+        )
+        val encoded = ShortDteJsonCodec.encodeConfig(customCfg)
+        assertTrue(encoded.contains("\"always_use_debit_spread\": true"))
+        assertTrue(encoded.contains("\"sizing_mode\": \"LIVE_BROKERAGE_NLV\""))
+        assertTrue(encoded.contains("\"max_base_trade_dollars\": 2000.0"))
+        assertEquals(customCfg, ShortDteJsonCodec.decodeConfig(encoded))
+    }
 }

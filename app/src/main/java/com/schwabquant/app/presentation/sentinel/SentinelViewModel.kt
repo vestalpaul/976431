@@ -40,6 +40,9 @@ import com.schwabquant.app.service.SentinelChandelierCoordinator
 import com.schwabquant.app.service.SentinelForegroundService
 import com.schwabquant.app.service.SentinelRuntimeCoordinator
 import com.schwabquant.app.service.ShadowReplaySimulator
+import com.schwabquant.app.service.ShortDteArmingStatus
+import com.schwabquant.app.service.ShortDteDaemonState
+import com.schwabquant.app.service.ShortDteSentinelCoordinator
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -82,6 +85,7 @@ data class NewSentinelRuleInput(
 data class SentinelUiState(
     val executionMode: ExecutionMode = ExecutionMode.SHADOW,
     val activeShortDteProfile: ShortDteStrategyProfile = ShortDtePresetCatalog.defaultSeededProfiles().first(),
+    val shortDteArmingStatus: ShortDteArmingStatus = ShortDteArmingStatus.DISARMED,
     val serviceStatus: SentinelServiceStatus = SentinelServiceStatus(),
     val connectionState: StreamerConnectionState = StreamerConnectionState.DISCONNECTED,
     val activeSession: MarketSessionWindow = MarketSessionWindow.OVERNIGHT_EXTO,
@@ -109,7 +113,8 @@ class SentinelViewModel @Inject constructor(
     private val portfolioRepository: PortfolioRepository,
     private val stagedOrderHolder: StagedOrderHolder,
     private val shadowReplaySimulator: ShadowReplaySimulator,
-    private val shortDteConfigRepository: ShortDteConfigRepository
+    private val shortDteConfigRepository: ShortDteConfigRepository,
+    private val shortDteCoordinator: ShortDteSentinelCoordinator
 ) : ViewModel() {
 
     private val feedbackState = MutableStateFlow<Pair<String, Boolean>?>(null)
@@ -142,19 +147,27 @@ class SentinelViewModel @Inject constructor(
         )
     }
 
+    private val shortDteBundleFlow = combine(
+        shortDteConfigRepository.activeProfile,
+        shortDteCoordinator.daemonState
+    ) { profile, daemon ->
+        profile to daemon
+    }
+
     private val rulesAndQuotesFlow = combine(
         sentinelRepository.observeRules(),
         runtimeCoordinator.ruleTelemetry,
         streamerClient.liveQuotesSnapshot,
         heldPositionsFlow,
-        shortDteConfigRepository.activeProfile
-    ) { rules, telemetry, quotes, positions, activeShortDteProfile ->
+        shortDteBundleFlow
+    ) { rules, telemetry, quotes, positions, (activeShortDteProfile, shortDteDaemon) ->
         RulesAndQuotesBundle(
             rules = rules,
             telemetry = telemetry,
             quotes = quotes,
             heldEquityPositions = positions.filter { it.category == AssetCategory.EQUITY },
-            activeShortDteProfile = activeShortDteProfile
+            activeShortDteProfile = activeShortDteProfile,
+            shortDteDaemonState = shortDteDaemon
         )
     }
 
@@ -168,6 +181,7 @@ class SentinelViewModel @Inject constructor(
         SentinelUiState(
             executionMode = statusBundle.mode,
             activeShortDteProfile = rqBundle.activeShortDteProfile,
+            shortDteArmingStatus = rqBundle.shortDteDaemonState.armingStatusForMode(statusBundle.mode),
             serviceStatus = statusBundle.serviceStatus,
             connectionState = statusBundle.connectionState,
             activeSession = statusBundle.activeSession,
@@ -198,7 +212,9 @@ class SentinelViewModel @Inject constructor(
     }
 
     fun stopSentinel(context: Context) {
-        if (runtimeCoordinator.activeExecutionCount.value > 0) {
+        val totalInFlight = runtimeCoordinator.activeExecutionCount.value +
+            shortDteCoordinator.activeExecutionCount.value
+        if (totalInFlight > 0) {
             SentinelForegroundService.requestStopSafely(context)
             setFeedback("Draining in-flight exit before stopping 24/5 Sentinel.", isError = false)
         } else {
@@ -648,6 +664,7 @@ class SentinelViewModel @Inject constructor(
         val telemetry: Map<Long, RuleRuntimeTelemetry>,
         val quotes: Map<String, LiveEquityQuote>,
         val heldEquityPositions: List<Position>,
-        val activeShortDteProfile: ShortDteStrategyProfile
+        val activeShortDteProfile: ShortDteStrategyProfile,
+        val shortDteDaemonState: ShortDteDaemonState
     )
 }

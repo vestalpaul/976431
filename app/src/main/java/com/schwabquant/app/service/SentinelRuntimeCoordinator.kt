@@ -118,14 +118,54 @@ sealed interface SentinelRuntimeEvent {
  * `SentinelExecutionStateMachine`, `OvernightAlertBuilder`, and `SentinelChandelierSink`.
  */
 @Singleton
-class SentinelRuntimeCoordinator @Inject constructor(
+class SentinelRuntimeCoordinator private constructor(
     private val sentinelRepository: SentinelRepository,
     private val antiStopHuntEvaluator: AntiStopHuntEvaluator,
     private val marketSessionResolver: MarketSessionResolver,
     private val executionStateMachine: SentinelExecutionStateMachine,
     private val alertBuilder: OvernightAlertBuilder,
-    private val preferences: AppPreferencesDataStore
+    private val preferences: AppPreferencesDataStore,
+    private val shortDteCoordinator: ShortDteSentinelCoordinator?,
+    private val eventHandlingAckTimeoutMs: Long
 ) : SentinelChandelierSink {
+
+    @Inject
+    constructor(
+        sentinelRepository: SentinelRepository,
+        antiStopHuntEvaluator: AntiStopHuntEvaluator,
+        marketSessionResolver: MarketSessionResolver,
+        executionStateMachine: SentinelExecutionStateMachine,
+        alertBuilder: OvernightAlertBuilder,
+        preferences: AppPreferencesDataStore,
+        shortDteCoordinator: ShortDteSentinelCoordinator
+    ) : this(
+        sentinelRepository = sentinelRepository,
+        antiStopHuntEvaluator = antiStopHuntEvaluator,
+        marketSessionResolver = marketSessionResolver,
+        executionStateMachine = executionStateMachine,
+        alertBuilder = alertBuilder,
+        preferences = preferences,
+        shortDteCoordinator = shortDteCoordinator,
+        eventHandlingAckTimeoutMs = EVENT_HANDLING_ACK_TIMEOUT_MS
+    )
+
+    constructor(
+        sentinelRepository: SentinelRepository,
+        antiStopHuntEvaluator: AntiStopHuntEvaluator,
+        marketSessionResolver: MarketSessionResolver,
+        executionStateMachine: SentinelExecutionStateMachine,
+        alertBuilder: OvernightAlertBuilder,
+        preferences: AppPreferencesDataStore
+    ) : this(
+        sentinelRepository = sentinelRepository,
+        antiStopHuntEvaluator = antiStopHuntEvaluator,
+        marketSessionResolver = marketSessionResolver,
+        executionStateMachine = executionStateMachine,
+        alertBuilder = alertBuilder,
+        preferences = preferences,
+        shortDteCoordinator = null,
+        eventHandlingAckTimeoutMs = EVENT_HANDLING_ACK_TIMEOUT_MS
+    )
 
     private val trackerLock = Any()
     private val trackers = ConcurrentHashMap<Long, RuleEvaluationTracker>()
@@ -155,7 +195,7 @@ class SentinelRuntimeCoordinator @Inject constructor(
         if (_trackedRuntimeEvents.subscriptionCount.value > 0) {
             val ack = CompletableDeferred<Unit>()
             _trackedRuntimeEvents.emit(TrackedRuntimeEvent(event, ack))
-            withTimeoutOrNull(EVENT_HANDLING_ACK_TIMEOUT_MS) {
+            withTimeoutOrNull(eventHandlingAckTimeoutMs) {
                 ack.await()
             }
         }
@@ -207,6 +247,16 @@ class SentinelRuntimeCoordinator @Inject constructor(
         }
         clearAllTrackers()
         try {
+            shortDteCoordinator?.disarmMode(
+                mode = activeMode,
+                reason = note
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            // Best-effort Short-DTE disarm; live lease revocation already guarded inside coordinator
+        }
+        try {
             sentinelRepository.recordAuditEvent(
                 category = "SENTINEL_DISARM_ALL",
                 severity = "WARNING",
@@ -221,7 +271,8 @@ class SentinelRuntimeCoordinator @Inject constructor(
         }
         return DisarmAllResult(
             executionMode = activeMode,
-            hasInFlightExecutions = activeExecutionCount.value > 0
+            hasInFlightExecutions = activeExecutionCount.value > 0 ||
+                (shortDteCoordinator?.activeExecutionCount?.value ?: 0) > 0
         )
     }
 

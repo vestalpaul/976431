@@ -97,7 +97,9 @@ data class CalendarGateState(
     val prohibitOvernight0To2Dte: Boolean,
     val opexPinGateActive: Boolean,
     val minAllowedExpiration: LocalDate?,
-    val activeReasons: List<String>
+    val activeReasons: List<String>,
+    val daysUntilLatestCatalyst: Long? = null,
+    val isCatalystCalendarStale: Boolean = false
 )
 
 data class Layer1EntryGateVerdict(
@@ -388,12 +390,13 @@ class ShortDteLayer1RegimeEngine @Inject constructor(
 
         for ((exp, contracts) in byExp.entries.sortedBy { it.key }) {
             val tradingDte = ShortDteTradingCalendar.tradingSessionDte(asOfDate, exp)
+            if (tradingDte < 1) continue
             val atmCall = contracts.filter { it.isCall && it.mid > 0.0 }.minByOrNull { abs(it.strike - spot) }
             val atmPut = contracts.filter { !it.isCall && it.mid > 0.0 }.minByOrNull { abs(it.strike - spot) }
 
             if (atmCall != null && atmPut != null && abs(atmCall.strike - atmPut.strike) <= 1.0) {
                 val straddleMid = atmCall.mid + atmPut.mid
-                val horizonKey = max(1, tradingDte).toDouble()
+                val horizonKey = tradingDte.toDouble()
                 if (!straddleByHorizon.containsKey(horizonKey) && straddleMid > 0.0) {
                     straddleByHorizon[horizonKey] = straddleMid
                 }
@@ -461,6 +464,27 @@ class ShortDteLayer1RegimeEngine @Inject constructor(
         }
     }
 
+    fun computeIvRank(
+        currentAtmIv: Double,
+        priorSessionAtmIvs: List<Double>,
+        lookback: Int,
+        minPeriods: Int
+    ): Double? {
+        if (!currentAtmIv.isFinite() || currentAtmIv <= 0.0 || priorSessionAtmIvs.size < minPeriods) {
+            return null
+        }
+        val window = priorSessionAtmIvs.takeLast(lookback).filter { it.isFinite() && it > 0.0 }
+        if (window.size < minPeriods) return null
+        val lo = window.min()
+        val hi = window.max()
+        return when {
+            hi > lo + 1e-12 -> ((currentAtmIv - lo) / (hi - lo) * 100.0).coerceIn(0.0, 100.0)
+            currentAtmIv > hi + 1e-12 -> 100.0
+            currentAtmIv < lo - 1e-12 -> 0.0
+            else -> 50.0
+        }
+    }
+
     fun evaluateCalendarGates(
         asOfEpochSeconds: Long,
         config: InstitutionalShortDteConfig
@@ -507,12 +531,16 @@ class ShortDteLayer1RegimeEngine @Inject constructor(
 
         var opexPinActive = false
         var minAllowedExp: LocalDate? = null
+        val opexDates = LinkedHashSet<LocalDate>()
         for (opexStr in config.opexDates) {
-            val opexDate = LocalDate.parse(opexStr.trim())
-            val thuDate = opexDate.minusDays(1)
-            val isThuAfterCutoff = curDate == thuDate && !curTime.isBefore(opexThuCutoff)
-            val isOpexFriday = curDate == opexDate
-            if (isThuAfterCutoff || isOpexFriday) {
+            runCatching { LocalDate.parse(opexStr.trim()) }.getOrNull()?.let(opexDates::add)
+        }
+        opexDates.addAll(ShortDteTradingCalendar.dynamicOpExDatesAround(curDate))
+        for (opexDate in opexDates.sorted()) {
+            val priorDay = opexDate.minusDays(1)
+            val isPriorDayAfterCutoff = curDate == priorDay && !curTime.isBefore(opexThuCutoff)
+            val isOpexDay = curDate == opexDate
+            if (isPriorDayAfterCutoff || isOpexDay) {
                 opexPinActive = true
                 val rolled = ShortDteTradingCalendar.addTradingDays(opexDate, 1)
                 if (minAllowedExp == null || rolled.isAfter(minAllowedExp)) {
@@ -522,13 +550,21 @@ class ShortDteLayer1RegimeEngine @Inject constructor(
             }
         }
 
+        val daysUntilLatest = ShortDteTradingCalendar.daysUntilLatestScheduledCatalyst(
+            asOfDate = curDate,
+            catalysts = config.macroCatalystsEt
+        )
+        val isCatalystCalendarStale = daysUntilLatest == null || daysUntilLatest < 14L
+
         return CalendarGateState(
             asOfEpochSeconds = asOfEpochSeconds,
             postCatalystObserveOnly = postCatObserve,
             prohibitOvernight0To2Dte = prohibitOvernight,
             opexPinGateActive = opexPinActive,
             minAllowedExpiration = minAllowedExp,
-            activeReasons = reasons
+            activeReasons = reasons,
+            daysUntilLatestCatalyst = daysUntilLatest,
+            isCatalystCalendarStale = isCatalystCalendarStale
         )
     }
 

@@ -1047,6 +1047,251 @@ class SentinelSessionControllerTest {
         }
     }
 
+    @Test
+    fun `armed Short-DTE work keeps service alive, counts in ongoing notification, and DISARM_ALL revokes lease and drains`() = runBlocking {
+        val adapter = InMemorySentinelPlatformAdapter()
+        val shortDteState = MutableStateFlow(
+            ShortDteDaemonState(
+                shadowArmed = true,
+                activeProfileSymbols = setOf("SPY", "QQQ")
+            )
+        )
+        val shortDteExecCount = MutableStateFlow(0)
+        val shortDteCoordinator = mockk<ShortDteSentinelCoordinator>(relaxed = true) {
+            every { daemonState } returns shortDteState
+            every { activeExecutionCount } returns shortDteExecCount
+        }
+        val mockStreamer = mockk<SchwabStreamerClient>(relaxed = true) {
+            every { connectionState } returns MutableStateFlow(StreamerConnectionState.SIMULATED)
+            every { lastHeartbeatEpochMs } returns MutableStateFlow(0L)
+            every { lastErrorMessage } returns MutableStateFlow(null)
+            every { equityQuotes } returns MutableSharedFlow()
+            every { isError12Halted() } returns false
+            every { currentConnectionGeneration() } returns 1L
+            every { currentOwnerEpoch() } returns 1L
+            coEvery { disconnectGracefully(any(), any()) } returns Unit
+        }
+        val controller = createController(
+            streamerClient = mockStreamer,
+            sentinelRepository = InMemorySentinelRepository(emptyList()),
+            platformAdapter = adapter,
+            shortDteCoordinator = shortDteCoordinator
+        )
+        try {
+            assertEquals(SentinelStartResult.START_STICKY, controller.onStartCommand(SentinelCommand.START_EXPLICIT, startId = 1))
+            awaitCondition { adapter.wakeLockHeld && adapter.ongoingNotifications.any { it.armedCount >= 1 } }
+            assertTrue(adapter.ongoingNotifications.any { it.armedCount == 1 })
+            verify(atLeast = 1) {
+                shortDteCoordinator.syncPollingLoop(any(), ExecutionMode.SHADOW, adapter, any())
+            }
+
+            // DISARM_ALL must stop polling, revoke live lease, and stop cleanly
+            shortDteExecCount.value = 1
+            val disarmRes = controller.onStartCommand(SentinelCommand.DISARM_ALL, startId = 2)
+            assertEquals(SentinelStartResult.START_NOT_STICKY, disarmRes)
+            verify(atLeast = 1) { shortDteCoordinator.stopPolling() }
+            verify(atLeast = 1) { shortDteCoordinator.revokeLiveLease(any()) }
+            assertEquals(0, adapter.stopForegroundCount.get())
+
+            // Drain completes when Short-DTE activeExecutionCount reaches 0
+            shortDteExecCount.value = 0
+            awaitCondition { adapter.stopForegroundCount.get() == 1 }
+            assertEquals(listOf(2), adapter.stopSelfStartIds)
+        } finally {
+            controller.onDestroy()
+        }
+    }
+
+    @Test
+    fun `H-3 real ShortDteSentinelCoordinator drains in-flight execution cleanly on STOP and DISARM_ALL without cancellation`() = runBlocking {
+        val tempDir = java.nio.file.Files.createTempDirectory("shortdte-h3-drain").toFile()
+        val occ = com.schwabquant.app.core.quant.OccSymbolFormatter()
+        val dCur = java.time.LocalDate.of(2026, 6, 10)
+        val expThu = java.time.LocalDate.of(2026, 6, 11)
+        val asOfSec = com.schwabquant.app.core.quant.shortdte.ShortDteTradingCalendar.toEpochSeconds(dCur, java.time.LocalTime.of(10, 0))
+        val clockMs = asOfSec * 1_000L
+        val longOcc = occ.format("SPY", expThu, false, BigDecimal.valueOf(599.0))
+
+        val marketDataRepo = mockk<com.schwabquant.app.domain.repository.MarketDataRepository>(relaxed = true)
+        val orderRepo = mockk<com.schwabquant.app.domain.repository.OrderRepository>(relaxed = true)
+        val portfolioRepo = mockk<com.schwabquant.app.domain.repository.PortfolioRepository>(relaxed = true) {
+            every { observeAccountSummary(any()) } returns flowOf(null)
+        }
+        val prefs = mockk<AppPreferencesDataStore>(relaxed = true) {
+            every { executionMode } returns MutableStateFlow(ExecutionMode.SHADOW)
+            every { isLiveMode } returns MutableStateFlow(false)
+        }
+        val spyBars = listOf(
+            com.schwabquant.app.core.quant.ChartCandle(asOfSec - 300L, 600.0, 600.5, 599.0, 599.4, 1500L)
+        )
+        val crashedChain = com.schwabquant.app.core.quant.ParsedOptionChain(
+            symbol = "SPY",
+            underlyingPrice = 599.4,
+            chainVolatility = 0.22,
+            riskFreeRate = 0.045,
+            contracts = listOf(
+                com.schwabquant.app.core.quant.ParsedOptionContract(
+                    symbol = longOcc,
+                    isCall = false,
+                    strike = 599.0,
+                    expirationDate = expThu,
+                    dte = 1,
+                    bid = 1.00,
+                    ask = 1.04,
+                    mid = 1.02,
+                    last = 1.02,
+                    openInterest = 4000,
+                    volume = 2000,
+                    iv = 0.22,
+                    delta = -0.52,
+                    gamma = 0.05,
+                    thetaPerDay = -0.18,
+                    vegaPer1Pct = 0.10,
+                    rhoPer1Pct = 0.01,
+                    intrinsicValue = 0.0,
+                    extrinsicValue = 1.02,
+                    spreadWidthPct = 0.04,
+                    greeksFromBlackScholesFallback = false
+                )
+            ),
+            atm30DayIv = 0.22,
+            fetchedAtEpochMs = clockMs
+        )
+        coEvery { marketDataRepo.getChartCandles(any(), any(), any(), any(), any(), any(), any()) } returns Result.failure(
+            NoSuchElementException("Optional auxiliary feed omitted")
+        )
+        coEvery { marketDataRepo.getChartCandles("SPY", any(), any(), any(), any(), any(), any()) } returns Result.success(
+            com.schwabquant.app.domain.model.ChartCandlesResult("SPY", com.schwabquant.app.core.quant.ChartTimeframe.M5, spyBars, com.schwabquant.app.domain.model.MarketDataOrigin.DEMO)
+        )
+        coEvery { marketDataRepo.getSingleTickerOptionChain("SPY", any(), any(), any(), any()) } returns Result.success(
+            com.schwabquant.app.domain.model.OptionChainResult("SPY", crashedChain, com.schwabquant.app.domain.model.MarketDataOrigin.DEMO)
+        )
+        coEvery { orderRepo.getWorkingOrders(any()) } returns Result.success(emptyList())
+
+        val submitEntered = CompletableDeferred<Unit>()
+        val submitGate = CompletableDeferred<Unit>()
+        val cancellations = java.util.concurrent.atomic.AtomicInteger(0)
+        val completed = java.util.concurrent.atomic.AtomicInteger(0)
+        coEvery { orderRepo.submitOrder(any(), true, any(), any()) } coAnswers {
+            submitEntered.complete(Unit)
+            try {
+                submitGate.await()
+                completed.incrementAndGet()
+                Result.success(
+                    com.schwabquant.app.domain.model.OrderSubmissionResult(
+                        orderId = "SHADOW-DRAIN-1",
+                        executionMode = ExecutionMode.SHADOW,
+                        status = "FILLED",
+                        message = "Filled",
+                        submittedAtEpochMs = clockMs,
+                        fillPrice = BigDecimal("1.00")
+                    )
+                )
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                cancellations.incrementAndGet()
+                throw ce
+            }
+        }
+
+        val configRepo = com.schwabquant.app.data.repository.ShortDteConfigRepositoryImpl(
+            storageFile = java.io.File(tempDir, "profiles.json"),
+            ioDispatcher = Dispatchers.IO,
+            nowEpochMsProvider = { clockMs }
+        )
+        val runtimeStore = com.schwabquant.app.data.repository.ShortDteRuntimeStore(
+            storageFile = java.io.File(tempDir, "runtime_state.json"),
+            ioDispatcher = Dispatchers.IO
+        )
+        val realShortDte = ShortDteSentinelCoordinator(
+            preferences = prefs,
+            shortDteConfigRepository = configRepo,
+            marketDataRepository = marketDataRepo,
+            portfolioRepository = portfolioRepo,
+            orderRepository = orderRepo,
+            sentinelRepository = InMemorySentinelRepository(emptyList()),
+            credentialVault = FakeCredentialVault(null, defaultAuthSnapshot()),
+            liveLeaseManager = com.schwabquant.app.core.security.ShortDteLiveLeaseManager { clockMs },
+            runtimeStore = runtimeStore,
+            evaluator = com.schwabquant.app.core.quant.shortdte.ShortDteStrategyEvaluator(),
+            layer1Engine = com.schwabquant.app.core.quant.shortdte.ShortDteLayer1RegimeEngine(),
+            layer3Engine = com.schwabquant.app.core.quant.shortdte.ShortDteLayer3ExecutionEngine(),
+            lifecycleEngine = com.schwabquant.app.core.quant.shortdte.ShortDtePositionLifecycleEngine(),
+            orderDraftBuilder = com.schwabquant.app.core.quant.shortdte.ShortDteOrderDraftBuilder(),
+            ioDispatcher = Dispatchers.IO,
+            computeDispatcher = Dispatchers.Default,
+            nowEpochMsProvider = { clockMs },
+            cancelConfirmTimeoutMs = 50L,
+            cancelPollIntervalMs = 5L,
+            exitFillTimeoutMs = 50L,
+            exitFillPollIntervalMs = 5L,
+            quoteEvalDebounceMs = 0L,
+            autoStartWatchers = false
+        )
+        realShortDte.armShadow().getOrThrow()
+        realShortDte.trackManualOpenPosition(
+            ExecutionMode.SHADOW,
+            com.schwabquant.app.core.quant.shortdte.OpenShortDtePosition(
+                tradeId = "DRAIN_POS_1",
+                symbol = "SPY",
+                vehicle = "SPY",
+                direction = com.schwabquant.app.core.quant.shortdte.TradeDirection.PUT,
+                entryTimestampEpochSeconds = asOfSec - 600L,
+                dteAtEntry = 1,
+                isCall = false,
+                longStrike = 599.0,
+                longOptionSymbol = longOcc,
+                expiration = expThu,
+                entryFillPrice = 4.00,
+                initialContracts = 1,
+                remainingContracts = 1,
+                chartInvalidationLevel = 605.0,
+                t1Price = 595.0,
+                t2Price = 590.0
+            )
+        )
+
+        val adapter = InMemorySentinelPlatformAdapter()
+        val controller = createController(
+            sentinelRepository = InMemorySentinelRepository(emptyList()),
+            preferences = prefs,
+            platformAdapter = adapter,
+            shortDteCoordinator = realShortDte
+        )
+        try {
+            assertEquals(SentinelStartResult.START_STICKY, controller.onStartCommand(SentinelCommand.START_EXPLICIT, startId = 1))
+            withTimeout(5_000L) { submitEntered.await() }
+            assertEquals(1, realShortDte.activeExecutionCount.value)
+
+            // Send STOP and DISARM_ALL while submitOrder is suspended mid-flight
+            assertEquals(SentinelStartResult.START_NOT_STICKY, controller.onStartCommand(SentinelCommand.STOP, startId = 2))
+            delay(100L)
+            assertEquals(0, cancellations.get())
+            assertEquals(0, adapter.stopForegroundCount.get())
+            assertTrue(adapter.stopSelfStartIds.isEmpty())
+
+            assertEquals(SentinelStartResult.START_NOT_STICKY, controller.onStartCommand(SentinelCommand.DISARM_ALL, startId = 3))
+            delay(100L)
+            assertEquals(0, cancellations.get())
+            assertEquals(0, adapter.stopForegroundCount.get())
+            assertTrue(adapter.stopSelfStartIds.isEmpty())
+
+            // Allow suspended exit to finish -> drains cleanly to activeExecutionCount == 0, THEN stops foreground/self
+            submitGate.complete(Unit)
+            awaitCondition(timeoutMs = 5_000L) {
+                realShortDte.activeExecutionCount.value == 0 && adapter.stopForegroundCount.get() == 1
+            }
+            assertEquals(0, cancellations.get())
+            assertEquals(1, completed.get())
+            assertTrue(realShortDte.daemonState.value.openPositionsByMode[ExecutionMode.SHADOW].orEmpty().isEmpty())
+            assertEquals(listOf(3), adapter.stopSelfStartIds)
+        } finally {
+            submitGate.complete(Unit)
+            realShortDte.stopWatchers()
+            controller.onDestroy()
+            tempDir.deleteRecursively()
+        }
+    }
+
     private fun createController(
         streamerClient: SchwabStreamerClient = mockk(relaxed = true) {
             every { connectionState } returns MutableStateFlow(StreamerConnectionState.SIMULATED)
@@ -1082,7 +1327,8 @@ class SentinelSessionControllerTest {
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
         nowProvider: () -> Long = { System.currentTimeMillis() },
         watchdogIntervalMs: Long = 5_000L,
-        inFlightDrainTimeoutMs: Long = SentinelSessionController.IN_FLIGHT_DRAIN_TIMEOUT_MS
+        inFlightDrainTimeoutMs: Long = SentinelSessionController.IN_FLIGHT_DRAIN_TIMEOUT_MS,
+        shortDteCoordinator: ShortDteSentinelCoordinator? = null
     ): SentinelSessionController = SentinelSessionController(
         streamerClient = streamerClient,
         sentinelRepository = sentinelRepository,
@@ -1096,7 +1342,8 @@ class SentinelSessionControllerTest {
         ioDispatcher = ioDispatcher,
         nowProvider = nowProvider,
         watchdogIntervalMs = watchdogIntervalMs,
-        inFlightDrainTimeoutMs = inFlightDrainTimeoutMs
+        inFlightDrainTimeoutMs = inFlightDrainTimeoutMs,
+        shortDteCoordinator = shortDteCoordinator
     )
 
     private suspend fun awaitCondition(timeoutMs: Long = 3_000L, predicate: () -> Boolean) {

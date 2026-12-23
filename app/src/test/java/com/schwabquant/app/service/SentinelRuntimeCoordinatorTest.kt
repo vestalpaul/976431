@@ -690,4 +690,34 @@ class SentinelRuntimeCoordinatorTest {
 
         silentCollector.cancel()
     }
+
+    @Test
+    fun `disarmAllActiveModeRules disarms Short-DTE coordinator and counts its activeExecutionCount`() = runTest {
+        val shortDteExecCount = MutableStateFlow(2)
+        val shortDteCoordinator = mockk<ShortDteSentinelCoordinator>(relaxed = true) {
+            every { activeExecutionCount } returns shortDteExecCount
+        }
+        val coordinator = SentinelRuntimeCoordinator(
+            sentinelRepository = mockk(relaxed = true),
+            antiStopHuntEvaluator = AntiStopHuntEvaluator(),
+            marketSessionResolver = MarketSessionResolver(),
+            executionStateMachine = mockk(relaxed = true),
+            alertBuilder = OvernightAlertBuilder(),
+            preferences = mockk<AppPreferencesDataStore>(relaxed = true) {
+                every { executionMode } returns flowOf(ExecutionMode.LIVE)
+            },
+            shortDteCoordinator = shortDteCoordinator
+        )
+
+        val result = coordinator.disarmAllActiveModeRules(
+            note = "Disarm All test",
+            auditMessage = { "Disarmed ${it.name}" }
+        )
+
+        assertEquals(ExecutionMode.LIVE, result.executionMode)
+        assertTrue(result.hasInFlightExecutions)
+        coVerify(exactly = 1) {
+            shortDteCoordinator.disarmMode(mode = ExecutionMode.LIVE, reason = "Disarm All test")
+        }
+    }
 }
