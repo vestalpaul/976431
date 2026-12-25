@@ -8,6 +8,13 @@ import com.schwabquant.app.core.quant.shortdte.ShortDteIvRankResolver
 import com.schwabquant.app.core.quant.shortdte.ShortDtePresetCatalog
 import com.schwabquant.app.core.quant.shortdte.ShortDteStrategyProfile
 import com.schwabquant.app.core.quant.shortdte.StopDecision
+import com.schwabquant.app.core.quant.shortdte.backtest.HistoricalChainImportReport
+import com.schwabquant.app.core.quant.shortdte.backtest.ImportedChainSymbolCoverage
+import com.schwabquant.app.core.quant.shortdte.backtest.ShortDteBacktestChainMode
+import com.schwabquant.app.core.quant.shortdte.backtest.ShortDteBacktestComparisonResult
+import com.schwabquant.app.core.quant.shortdte.backtest.ShortDteBacktestProgress
+import com.schwabquant.app.core.quant.shortdte.backtest.ShortDteBacktestWindow
+import com.schwabquant.app.core.quant.shortdte.guide.ShortDteGuideCategory
 import com.schwabquant.app.core.security.ShortDteLiveExecutionLease
 import com.schwabquant.app.domain.model.ExecutionMode
 import com.schwabquant.app.domain.model.MarketDataOrigin
@@ -18,8 +25,31 @@ import com.schwabquant.app.service.ShortDteArmingStatus
 enum class ShortDteDeskTab(val label: String) {
     LIVE_DESK("Live Desk"),
     RUNNERS_AND_RISK("Runners & Risk"),
-    CONFIG_LAB("Config & JSON Lab")
+    CONFIG_LAB("Config & JSON Lab"),
+    BACKTEST("Backtest"),
+    GUIDE("Guide")
 }
+
+data class ShortDteGuideUiState(
+    val searchQuery: String = "",
+    val selectedCategory: ShortDteGuideCategory = ShortDteGuideCategory.ALL,
+    val focusedEntryId: String? = null
+)
+
+data class ShortDteBacktestUiState(
+    val window: ShortDteBacktestWindow = ShortDteBacktestWindow.SESSIONS_60,
+    val chainMode: ShortDteBacktestChainMode = ShortDteBacktestChainMode.IMPORTED_WITH_SYNTHETIC_FALLBACK,
+    val compareVsConfig9: Boolean = true,
+    val forceRefreshBars: Boolean = false,
+    val isRunning: Boolean = false,
+    val isImportingChains: Boolean = false,
+    val progress: ShortDteBacktestProgress? = null,
+    val importedCoverage: List<ImportedChainSymbolCoverage> = emptyList(),
+    val lastImportReport: HistoricalChainImportReport? = null,
+    val result: ShortDteBacktestComparisonResult? = null,
+    val evaluatedUsingUnsavedGuidedForm: Boolean = false,
+    val errorMessage: String? = null
+)
 
 data class ShortDteEvaluatedSnapshot(
     val symbol: String,
@@ -101,5 +131,7 @@ data class ShortDteDeskUiState(
     val availableOptionBuyingPowerUsd: Double? = null,
     val ivRankSource: String = ShortDteIvRankResolver.SOURCE_UNAVAILABLE,
     val daysUntilLatestCatalyst: Long? = null,
-    val isCatalystCalendarStale: Boolean = false
+    val isCatalystCalendarStale: Boolean = false,
+    val backtest: ShortDteBacktestUiState = ShortDteBacktestUiState(),
+    val guide: ShortDteGuideUiState = ShortDteGuideUiState()
 )

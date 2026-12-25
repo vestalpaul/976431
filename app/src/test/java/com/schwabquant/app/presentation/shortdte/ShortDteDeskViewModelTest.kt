@@ -21,6 +21,8 @@ import com.schwabquant.app.core.quant.shortdte.ShortDteStrategyProfile
 import com.schwabquant.app.core.quant.shortdte.ShortDteTradingCalendar
 import com.schwabquant.app.core.quant.shortdte.StopLayer
 import com.schwabquant.app.core.quant.shortdte.TradeDirection
+import com.schwabquant.app.core.quant.shortdte.backtest.ShortDteBacktestRunner
+import com.schwabquant.app.core.quant.shortdte.guide.ShortDteGuideCategory
 import com.schwabquant.app.core.security.BiometricAuthResult
 import com.schwabquant.app.core.security.BiometricGate
 import com.schwabquant.app.core.security.CredentialVault
@@ -45,6 +47,7 @@ import com.schwabquant.app.domain.repository.MarketDataRepository
 import com.schwabquant.app.domain.repository.OrderRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
 import com.schwabquant.app.domain.repository.SentinelRepository
+import com.schwabquant.app.domain.repository.ShortDteBacktestDataRepository
 import com.schwabquant.app.service.PendingShortDteEscalation
 import com.schwabquant.app.service.SentinelActionableNotificationCategory
 import com.schwabquant.app.service.SentinelOngoingNotificationState
@@ -112,6 +115,7 @@ class ShortDteDeskViewModelTest {
     private lateinit var liveLeaseManager: ShortDteLiveLeaseManager
     private lateinit var shortDteCoordinator: ShortDteSentinelCoordinator
     private lateinit var biometricGate: BiometricGate
+    private lateinit var backtestDataRepository: ShortDteBacktestDataRepository
     private lateinit var viewModel: ShortDteDeskViewModel
     private var clockMs: Long = 0L
 
@@ -156,6 +160,9 @@ class ShortDteDeskViewModelTest {
         biometricGate = mockk(relaxed = true) {
             every { canAuthenticate() } returns true
             coEvery { authenticate(any(), any(), any()) } returns BiometricAuthResult.Succeeded
+        }
+        backtestDataRepository = mockk(relaxed = true) {
+            every { importedCoverage } returns MutableStateFlow(emptyList())
         }
         stagedOrderHolder = StagedOrderHolder()
         configRepository = ShortDteConfigRepositoryImpl(
@@ -203,7 +210,9 @@ class ShortDteDeskViewModelTest {
             credentialVault = credentialVault,
             shortDteCoordinator = shortDteCoordinator,
             liveLeaseManager = liveLeaseManager,
-            biometricGate = biometricGate
+            biometricGate = biometricGate,
+            backtestDataRepository = backtestDataRepository,
+            backtestRunner = ShortDteBacktestRunner()
         ).apply {
             nowEpochMsProvider = { clockMs }
             computeDispatcher = testDispatcher
@@ -1016,6 +1025,44 @@ class ShortDteDeskViewModelTest {
             assertEquals(-225.0, afterClose.dailyDrawdownLimitUsd, 1e-6)
             assertTrue(afterClose.isPutHalted)
             assertTrue(afterClose.isCallHalted)
+            collectJob.cancel()
+        }
+
+    @Test
+    fun `guide navigation search category and clearFocus update uiState without disturbing unsaved guidedForm edits`() =
+        runTest(testDispatcher) {
+            val collectJob = backgroundScope.launch { viewModel.uiState.collect {} }
+            advanceUntilIdle()
+
+            // Make unsaved Guided Form edits on CONFIG_LAB
+            viewModel.selectTab(ShortDteDeskTab.CONFIG_LAB)
+            viewModel.updateGuidedForm { form ->
+                form.copy(putAllocPct = "0.024", minVixEntry = "17.5")
+            }
+            advanceUntilIdle()
+
+            // Open Guide focused on a specific setting from an inline '?' sheet
+            viewModel.openUserGuide(focusedEntryId = "layer3_max_implied_chart_stop_pct")
+            advanceUntilIdle()
+            assertEquals(ShortDteDeskTab.GUIDE, viewModel.uiState.value.selectedTab)
+            assertEquals("layer3_max_implied_chart_stop_pct", viewModel.uiState.value.guide.focusedEntryId)
+            assertEquals(ShortDteGuideCategory.ALL, viewModel.uiState.value.guide.selectedCategory)
+
+            // Search & filter inside Guide
+            viewModel.updateGuideSearchQuery("gamma flip")
+            viewModel.selectGuideCategory(ShortDteGuideCategory.GLOSSARY)
+            advanceUntilIdle()
+            assertEquals("gamma flip", viewModel.uiState.value.guide.searchQuery)
+            assertEquals(ShortDteGuideCategory.GLOSSARY, viewModel.uiState.value.guide.selectedCategory)
+
+            // Clear focus and return to CONFIG_LAB — unsaved Guided Form edits MUST remain intact
+            viewModel.clearGuideFocus()
+            viewModel.selectTab(ShortDteDeskTab.CONFIG_LAB)
+            advanceUntilIdle()
+            assertNull(viewModel.uiState.value.guide.focusedEntryId)
+            assertEquals(ShortDteDeskTab.CONFIG_LAB, viewModel.uiState.value.selectedTab)
+            assertEquals("0.024", viewModel.uiState.value.guidedForm.putAllocPct)
+            assertEquals("17.5", viewModel.uiState.value.guidedForm.minVixEntry)
             collectJob.cancel()
         }
 

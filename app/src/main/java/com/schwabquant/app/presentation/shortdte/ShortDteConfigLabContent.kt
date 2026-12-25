@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
@@ -34,6 +35,10 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -45,9 +50,14 @@ import com.schwabquant.app.core.quant.shortdte.DteTierName
 import com.schwabquant.app.core.quant.shortdte.EodUnlockedFlattenMode
 import com.schwabquant.app.core.quant.shortdte.ExecutionVehicle
 import com.schwabquant.app.core.quant.shortdte.ShortDteSizingMode
+import com.schwabquant.app.core.quant.shortdte.guide.ShortDteGuidedFieldId
+import com.schwabquant.app.core.quant.shortdte.guide.ShortDteUserGuideCatalog
 import com.schwabquant.app.presentation.components.TelemetryPill
 import com.schwabquant.app.presentation.components.TerminalCard
 import com.schwabquant.app.presentation.components.TerminalSectionHeader
+import com.schwabquant.app.presentation.shortdte.guide.ShortDteParamHelpButton
+import com.schwabquant.app.presentation.shortdte.guide.ShortDteSettingExplainerSheet
+import com.schwabquant.app.presentation.shortdte.guide.resolveGuidedFormDisplayValue
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -63,11 +73,14 @@ internal fun ShortDteConfigLabContent(
     onUpdateRawJson: (String) -> Unit,
     onReloadRawJson: () -> Unit,
     onExportJson: ((String) -> Unit) -> Unit,
-    onImportRawJson: () -> Unit
+    onImportRawJson: () -> Unit,
+    onOpenGuide: (String?) -> Unit
 ) {
     val context = LocalContext.current
     val colors = SchwabQuantTheme.colors
     val form = state.guidedForm
+    var activeHelpFieldId by remember { mutableStateOf<ShortDteGuidedFieldId?>(null) }
+    val helpClick: (ShortDteGuidedFieldId) -> Unit = { activeHelpFieldId = it }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -183,6 +196,12 @@ internal fun ShortDteConfigLabContent(
                 value = form.accountEquity,
                 onValueChange = { v -> onUpdateGuidedForm { it.copy(accountEquity = v) } },
                 label = { Text("Account Equity ($)") },
+                trailingIcon = {
+                    ShortDteParamHelpButton(
+                        contentDescription = "Explain Account Equity",
+                        onClick = { helpClick(ShortDteGuidedFieldId.ACCOUNT_EQUITY) }
+                    )
+                },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 modifier = Modifier.fillMaxWidth()
@@ -191,12 +210,22 @@ internal fun ShortDteConfigLabContent(
                 value = form.primarySymbolsCsv,
                 onValueChange = { v -> onUpdateGuidedForm { it.copy(primarySymbolsCsv = v) } },
                 label = { Text("Primary Symbols (CSV, e.g. SPY, QQQ)") },
+                trailingIcon = {
+                    ShortDteParamHelpButton(
+                        contentDescription = "Explain Primary Symbols",
+                        onClick = { helpClick(ShortDteGuidedFieldId.PRIMARY_SYMBOLS) }
+                    )
+                },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Text("Daily Trend Bias", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            GuidedLabelWithHelp(
+                label = "Daily Trend Bias",
+                fieldId = ShortDteGuidedFieldId.DAILY_TREND_BIAS,
+                onHelpClick = helpClick
+            )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 DailyTrendBias.entries.forEach { bias ->
                     FilterChip(
@@ -207,7 +236,11 @@ internal fun ShortDteConfigLabContent(
                 }
             }
 
-            Text("Execution Vehicle", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            GuidedLabelWithHelp(
+                label = "Execution Vehicle",
+                fieldId = ShortDteGuidedFieldId.EXECUTION_VEHICLE,
+                onHelpClick = helpClick
+            )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ExecutionVehicle.entries.forEach { vehicle ->
                     FilterChip(
@@ -218,7 +251,11 @@ internal fun ShortDteConfigLabContent(
                 }
             }
 
-            Text("Default DTE Tier", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+            GuidedLabelWithHelp(
+                label = "Default DTE Tier",
+                fieldId = ShortDteGuidedFieldId.DEFAULT_DTE_TIER,
+                onHelpClick = helpClick
+            )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 DteTierName.entries.forEach { tier ->
                     FilterChip(
@@ -232,18 +269,28 @@ internal fun ShortDteConfigLabContent(
             SwitchRow(
                 label = "Allow High-IV Put Debit Spread",
                 checked = form.allowHighIvPutDebitSpread,
-                onCheckedChange = { checked -> onUpdateGuidedForm { it.copy(allowHighIvPutDebitSpread = checked) } }
+                onCheckedChange = { checked -> onUpdateGuidedForm { it.copy(allowHighIvPutDebitSpread = checked) } },
+                helpFieldId = ShortDteGuidedFieldId.ALLOW_HIGH_IV_PUT_DEBIT_SPREAD,
+                onHelpClick = helpClick
             )
             SwitchRow(
                 label = "Always Use Debit Spread (Force Vertical)",
                 checked = form.alwaysUseDebitSpread,
-                onCheckedChange = { checked -> onUpdateGuidedForm { it.copy(alwaysUseDebitSpread = checked) } }
+                onCheckedChange = { checked -> onUpdateGuidedForm { it.copy(alwaysUseDebitSpread = checked) } },
+                helpFieldId = ShortDteGuidedFieldId.ALWAYS_USE_DEBIT_SPREAD,
+                onHelpClick = helpClick
             )
 
             OutlinedTextField(
                 value = form.maxImpliedChartStopPct,
                 onValueChange = { v -> onUpdateGuidedForm { it.copy(maxImpliedChartStopPct = v) } },
                 label = { Text("Max Implied Chart Stop % (optional decimal, e.g. 0.28)") },
+                trailingIcon = {
+                    ShortDteParamHelpButton(
+                        contentDescription = "Explain Max Implied Chart Stop %",
+                        onClick = { helpClick(ShortDteGuidedFieldId.MAX_IMPLIED_CHART_STOP_PCT) }
+                    )
+                },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 modifier = Modifier.fillMaxWidth()
@@ -259,20 +306,30 @@ internal fun ShortDteConfigLabContent(
             SwitchRow(
                 label = "Block Positive GEX Entries",
                 checked = form.blockPositiveGexEntries,
-                onCheckedChange = { checked -> onUpdateGuidedForm { it.copy(blockPositiveGexEntries = checked) } }
+                onCheckedChange = { checked -> onUpdateGuidedForm { it.copy(blockPositiveGexEntries = checked) } },
+                helpFieldId = ShortDteGuidedFieldId.BLOCK_POSITIVE_GEX_ENTRIES,
+                onHelpClick = helpClick
             )
             SwitchRow(
                 label = "Require Positive GEX Pin Alignment",
                 checked = form.requirePositiveGexPinAlignment,
                 onCheckedChange = { checked ->
                     onUpdateGuidedForm { it.copy(requirePositiveGexPinAlignment = checked) }
-                }
+                },
+                helpFieldId = ShortDteGuidedFieldId.REQUIRE_POSITIVE_GEX_PIN_ALIGNMENT,
+                onHelpClick = helpClick
             )
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 OutlinedTextField(
                     value = form.minVixEntry,
                     onValueChange = { v -> onUpdateGuidedForm { it.copy(minVixEntry = v) } },
                     label = { Text("Min VIX (opt)") },
+                    trailingIcon = {
+                        ShortDteParamHelpButton(
+                            contentDescription = "Explain Min VIX Entry",
+                            onClick = { helpClick(ShortDteGuidedFieldId.MIN_VIX_ENTRY) }
+                        )
+                    },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.weight(1f)
@@ -281,6 +338,12 @@ internal fun ShortDteConfigLabContent(
                     value = form.maxVixEntry,
                     onValueChange = { v -> onUpdateGuidedForm { it.copy(maxVixEntry = v) } },
                     label = { Text("Max VIX (opt)") },
+                    trailingIcon = {
+                        ShortDteParamHelpButton(
+                            contentDescription = "Explain Max VIX Entry",
+                            onClick = { helpClick(ShortDteGuidedFieldId.MAX_VIX_ENTRY) }
+                        )
+                    },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.weight(1f)
@@ -291,6 +354,12 @@ internal fun ShortDteConfigLabContent(
                     value = form.minVixEntryCall,
                     onValueChange = { v -> onUpdateGuidedForm { it.copy(minVixEntryCall = v) } },
                     label = { Text("Min VIX Call") },
+                    trailingIcon = {
+                        ShortDteParamHelpButton(
+                            contentDescription = "Explain Min VIX Call",
+                            onClick = { helpClick(ShortDteGuidedFieldId.MIN_VIX_ENTRY_CALL) }
+                        )
+                    },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.weight(1f)
@@ -299,6 +368,12 @@ internal fun ShortDteConfigLabContent(
                     value = form.putSetupAMinRvol,
                     onValueChange = { v -> onUpdateGuidedForm { it.copy(putSetupAMinRvol = v) } },
                     label = { Text("Put A Min RVOL") },
+                    trailingIcon = {
+                        ShortDteParamHelpButton(
+                            contentDescription = "Explain Put Setup A Min RVOL",
+                            onClick = { helpClick(ShortDteGuidedFieldId.PUT_SETUP_A_MIN_RVOL) }
+                        )
+                    },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.weight(1f)
@@ -308,6 +383,12 @@ internal fun ShortDteConfigLabContent(
                 value = form.callTickMin,
                 onValueChange = { v -> onUpdateGuidedForm { it.copy(callTickMin = v) } },
                 label = { Text("Call \$TICK Minimum") },
+                trailingIcon = {
+                    ShortDteParamHelpButton(
+                        contentDescription = "Explain Call \$TICK Minimum",
+                        onClick = { helpClick(ShortDteGuidedFieldId.CALL_TICK_MIN) }
+                    )
+                },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 modifier = Modifier.fillMaxWidth()
@@ -320,10 +401,10 @@ internal fun ShortDteConfigLabContent(
                 eyebrow = "GUIDED FORM · 3/3",
                 title = "Risk & Lifecycle"
             )
-            Text(
-                "Sizing Mode",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold
+            GuidedLabelWithHelp(
+                label = "Sizing Mode",
+                fieldId = ShortDteGuidedFieldId.SIZING_MODE,
+                onHelpClick = helpClick
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ShortDteSizingMode.entries.forEach { mode ->
@@ -346,6 +427,12 @@ internal fun ShortDteConfigLabContent(
                 value = form.maxBaseTradeDollars,
                 onValueChange = { v -> onUpdateGuidedForm { it.copy(maxBaseTradeDollars = v) } },
                 label = { Text("Max Base Trade Cap ($ optional; blank = default)") },
+                trailingIcon = {
+                    ShortDteParamHelpButton(
+                        contentDescription = "Explain Max Base Trade Dollars",
+                        onClick = { helpClick(ShortDteGuidedFieldId.MAX_BASE_TRADE_DOLLARS) }
+                    )
+                },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 modifier = Modifier.fillMaxWidth()
@@ -355,6 +442,12 @@ internal fun ShortDteConfigLabContent(
                     value = form.putAllocPct,
                     onValueChange = { v -> onUpdateGuidedForm { it.copy(putAllocPct = v) } },
                     label = { Text("Put Alloc (dec)") },
+                    trailingIcon = {
+                        ShortDteParamHelpButton(
+                            contentDescription = "Explain Put Allocation %",
+                            onClick = { helpClick(ShortDteGuidedFieldId.PUT_ALLOC_PCT) }
+                        )
+                    },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.weight(1f)
@@ -363,6 +456,12 @@ internal fun ShortDteConfigLabContent(
                     value = form.callAllocPct,
                     onValueChange = { v -> onUpdateGuidedForm { it.copy(callAllocPct = v) } },
                     label = { Text("Call Alloc (dec)") },
+                    trailingIcon = {
+                        ShortDteParamHelpButton(
+                            contentDescription = "Explain Call Allocation %",
+                            onClick = { helpClick(ShortDteGuidedFieldId.CALL_ALLOC_PCT) }
+                        )
+                    },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.weight(1f)
@@ -373,6 +472,12 @@ internal fun ShortDteConfigLabContent(
                     value = form.globalMaxConsecutiveStops,
                     onValueChange = { v -> onUpdateGuidedForm { it.copy(globalMaxConsecutiveStops = v) } },
                     label = { Text("Max Consec Stops") },
+                    trailingIcon = {
+                        ShortDteParamHelpButton(
+                            contentDescription = "Explain Max Consecutive Stops",
+                            onClick = { helpClick(ShortDteGuidedFieldId.GLOBAL_MAX_CONSECUTIVE_STOPS) }
+                        )
+                    },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.weight(1f)
@@ -381,6 +486,12 @@ internal fun ShortDteConfigLabContent(
                     value = form.globalDailyDrawdownPct,
                     onValueChange = { v -> onUpdateGuidedForm { it.copy(globalDailyDrawdownPct = v) } },
                     label = { Text("Daily DD % (dec)") },
+                    trailingIcon = {
+                        ShortDteParamHelpButton(
+                            contentDescription = "Explain Global Daily Drawdown %",
+                            onClick = { helpClick(ShortDteGuidedFieldId.GLOBAL_DAILY_DRAWDOWN_PCT) }
+                        )
+                    },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.weight(1f)
@@ -391,6 +502,12 @@ internal fun ShortDteConfigLabContent(
                     value = form.putHardPremiumStopPct,
                     onValueChange = { v -> onUpdateGuidedForm { it.copy(putHardPremiumStopPct = v) } },
                     label = { Text("Put Hard Stop") },
+                    trailingIcon = {
+                        ShortDteParamHelpButton(
+                            contentDescription = "Explain Put Hard Premium Stop %",
+                            onClick = { helpClick(ShortDteGuidedFieldId.PUT_HARD_PREMIUM_STOP_PCT) }
+                        )
+                    },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.weight(1f)
@@ -399,6 +516,12 @@ internal fun ShortDteConfigLabContent(
                     value = form.callHardPremiumStopPct,
                     onValueChange = { v -> onUpdateGuidedForm { it.copy(callHardPremiumStopPct = v) } },
                     label = { Text("Call Hard Stop") },
+                    trailingIcon = {
+                        ShortDteParamHelpButton(
+                            contentDescription = "Explain Call Hard Premium Stop %",
+                            onClick = { helpClick(ShortDteGuidedFieldId.CALL_HARD_PREMIUM_STOP_PCT) }
+                        )
+                    },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                     modifier = Modifier.weight(1f)
@@ -408,23 +531,29 @@ internal fun ShortDteConfigLabContent(
             SwitchRow(
                 label = "Allow Selective Trend Window",
                 checked = form.allowSelectiveTrendWindow,
-                onCheckedChange = { checked -> onUpdateGuidedForm { it.copy(allowSelectiveTrendWindow = checked) } }
+                onCheckedChange = { checked -> onUpdateGuidedForm { it.copy(allowSelectiveTrendWindow = checked) } },
+                helpFieldId = ShortDteGuidedFieldId.ALLOW_SELECTIVE_TREND_WINDOW,
+                onHelpClick = helpClick
             )
             SwitchRow(
                 label = "Single-Contract T1 Trail Breakeven",
                 checked = form.singleContractT1TrailBe,
-                onCheckedChange = { checked -> onUpdateGuidedForm { it.copy(singleContractT1TrailBe = checked) } }
+                onCheckedChange = { checked -> onUpdateGuidedForm { it.copy(singleContractT1TrailBe = checked) } },
+                helpFieldId = ShortDteGuidedFieldId.SINGLE_CONTRACT_T1_TRAIL_BE,
+                onHelpClick = helpClick
             )
             SwitchRow(
                 label = "Intrabar Breakeven Stop",
                 checked = form.intrabarBreakevenStop,
-                onCheckedChange = { checked -> onUpdateGuidedForm { it.copy(intrabarBreakevenStop = checked) } }
+                onCheckedChange = { checked -> onUpdateGuidedForm { it.copy(intrabarBreakevenStop = checked) } },
+                helpFieldId = ShortDteGuidedFieldId.INTRABAR_BREAKEVEN_STOP,
+                onHelpClick = helpClick
             )
 
-            Text(
-                "EOD Unlocked Flatten Mode",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold
+            GuidedLabelWithHelp(
+                label = "EOD Unlocked Flatten Mode",
+                fieldId = ShortDteGuidedFieldId.EOD_UNLOCKED_FLATTEN_MODE,
+                onHelpClick = helpClick
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 EodUnlockedFlattenMode.entries.forEach { mode ->
@@ -439,6 +568,12 @@ internal fun ShortDteConfigLabContent(
                 value = form.eodUnlockedFlattenEt,
                 onValueChange = { v -> onUpdateGuidedForm { it.copy(eodUnlockedFlattenEt = v) } },
                 label = { Text("EOD Unlocked Flatten ET (HH:MM:SS)") },
+                trailingIcon = {
+                    ShortDteParamHelpButton(
+                        contentDescription = "Explain EOD Unlocked Flatten ET",
+                        onClick = { helpClick(ShortDteGuidedFieldId.EOD_UNLOCKED_FLATTEN_ET) }
+                    )
+                },
                 singleLine = true,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                 modifier = Modifier.fillMaxWidth()
@@ -515,7 +650,56 @@ internal fun ShortDteConfigLabContent(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Validate & Import JSON")
             }
+
+            OutlinedButton(
+                onClick = { onOpenGuide(null) },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.AutoMirrored.Outlined.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Browse All Raw JSON Fields in Guide")
+            }
         }
+    }
+
+    activeHelpFieldId?.let { fieldId ->
+        val entry = ShortDteUserGuideCatalog.settingByGuidedField(fieldId)
+        val liveValue = resolveGuidedFormDisplayValue(
+            fieldId = fieldId,
+            form = form,
+            activeConfig = state.activeProfile.config
+        )
+        ShortDteSettingExplainerSheet(
+            entry = entry,
+            currentValue = liveValue,
+            onOpenInFullManual = { entryId ->
+                activeHelpFieldId = null
+                onOpenGuide(entryId)
+            },
+            onDismiss = { activeHelpFieldId = null }
+        )
+    }
+}
+
+@Composable
+private fun GuidedLabelWithHelp(
+    label: String,
+    fieldId: ShortDteGuidedFieldId,
+    onHelpClick: (ShortDteGuidedFieldId) -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold
+        )
+        ShortDteParamHelpButton(
+            contentDescription = "Explain $label",
+            onClick = { onHelpClick(fieldId) }
+        )
     }
 }
 
@@ -523,18 +707,32 @@ internal fun ShortDteConfigLabContent(
 private fun SwitchRow(
     label: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    helpFieldId: ShortDteGuidedFieldId,
+    onHelpClick: (ShortDteGuidedFieldId) -> Unit
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            modifier = Modifier.weight(1f)
-        )
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            ShortDteParamHelpButton(
+                contentDescription = "Explain $label",
+                onClick = { onHelpClick(helpFieldId) }
+            )
+        }
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange

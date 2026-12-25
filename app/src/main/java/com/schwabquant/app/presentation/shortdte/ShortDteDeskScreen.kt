@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ShowChart
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Warning
@@ -31,7 +32,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.PrimaryScrollableTabRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -55,6 +56,7 @@ import com.schwabquant.app.presentation.components.TerminalCard
 import com.schwabquant.app.presentation.components.TerminalMetricTile
 import com.schwabquant.app.presentation.components.TerminalSectionHeader
 import com.schwabquant.app.presentation.sentinel.findFragmentActivity
+import com.schwabquant.app.presentation.shortdte.guide.shortDteGuideTabContent
 import com.schwabquant.app.presentation.theme.SchwabQuantTheme
 import com.schwabquant.app.service.PendingShortDteEscalation
 import com.schwabquant.app.service.SentinelForegroundService
@@ -109,6 +111,12 @@ fun ShortDteDeskScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = { viewModel.openUserGuide() }) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.MenuBook,
+                            contentDescription = "Open Short-DTE Strategy Guide"
                         )
                     }
                     TelemetryPill(
@@ -176,9 +184,10 @@ fun ShortDteDeskScreen(
             }
         }
 
-        // 3-Tab navigation
-        PrimaryTabRow(
-            selectedTabIndex = state.selectedTab.ordinal
+        // 4-Tab navigation
+        PrimaryScrollableTabRow(
+            selectedTabIndex = state.selectedTab.ordinal,
+            edgePadding = 8.dp
         ) {
             ShortDteDeskTab.entries.forEach { tab ->
                 Tab(
@@ -268,17 +277,21 @@ fun ShortDteDeskScreen(
                 }
             }
 
-            item(key = "auto_execution_control_card") {
-                AutoExecutionControlCard(
-                    state = state,
-                    onArmShadow = {
-                        viewModel.armShadowAutoExecution {
-                            SentinelForegroundService.startSafely(context)
-                        }
-                    },
-                    onRequestLiveArm = viewModel::requestLiveAutoExecutionArm,
-                    onDisarm = viewModel::disarmAutoExecution
-                )
+            if (state.selectedTab != ShortDteDeskTab.BACKTEST &&
+                state.selectedTab != ShortDteDeskTab.GUIDE
+            ) {
+                item(key = "auto_execution_control_card") {
+                    AutoExecutionControlCard(
+                        state = state,
+                        onArmShadow = {
+                            viewModel.armShadowAutoExecution {
+                                SentinelForegroundService.startSafely(context)
+                            }
+                        },
+                        onRequestLiveArm = viewModel::requestLiveAutoExecutionArm,
+                        onDisarm = viewModel::disarmAutoExecution
+                    )
+                }
             }
 
             when (state.selectedTab) {
@@ -352,9 +365,32 @@ fun ShortDteDeskScreen(
                             onUpdateRawJson = viewModel::updateRawJsonText,
                             onReloadRawJson = viewModel::reloadRawJsonFromActive,
                             onExportJson = viewModel::exportActiveProfileJson,
-                            onImportRawJson = viewModel::importRawJson
+                            onImportRawJson = viewModel::importRawJson,
+                            onOpenGuide = viewModel::openUserGuide
                         )
                     }
+                }
+
+                ShortDteDeskTab.BACKTEST -> {
+                    item(key = "backtest_tab") {
+                        ShortDteBacktestTabContent(
+                            state = state,
+                            onUpdateOptions = viewModel::updateBacktestOptions,
+                            onRunBacktest = viewModel::runBacktest,
+                            onCancelBacktest = viewModel::cancelBacktest,
+                            onImportChainUri = viewModel::importHistoricalChainUri,
+                            onClearImportedChains = viewModel::clearImportedHistoricalChains
+                        )
+                    }
+                }
+
+                ShortDteDeskTab.GUIDE -> {
+                    shortDteGuideTabContent(
+                        state = state,
+                        onUpdateSearchQuery = viewModel::updateGuideSearchQuery,
+                        onSelectCategory = viewModel::selectGuideCategory,
+                        onClearFocus = viewModel::clearGuideFocus
+                    )
                 }
             }
         }

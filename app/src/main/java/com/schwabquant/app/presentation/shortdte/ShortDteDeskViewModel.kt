@@ -19,6 +19,15 @@ import com.schwabquant.app.core.quant.shortdte.ShortDteStrategyEvaluator
 import com.schwabquant.app.core.quant.shortdte.ShortDteStrategyProfile
 import com.schwabquant.app.core.quant.shortdte.ShortDteTradingCalendar
 import com.schwabquant.app.core.quant.shortdte.TradeDirection
+import com.schwabquant.app.core.quant.shortdte.backtest.HistoricalChainImportReport
+import com.schwabquant.app.core.quant.shortdte.backtest.ShortDteBacktestChainMode
+import com.schwabquant.app.core.quant.shortdte.backtest.ShortDteBacktestChainPort
+import com.schwabquant.app.core.quant.shortdte.backtest.ShortDteBacktestComparisonResult
+import com.schwabquant.app.core.quant.shortdte.backtest.ShortDteBacktestProgress
+import com.schwabquant.app.core.quant.shortdte.backtest.ShortDteBacktestRunRequest
+import com.schwabquant.app.core.quant.shortdte.backtest.ShortDteBacktestRunner
+import com.schwabquant.app.core.quant.shortdte.backtest.ShortDteBacktestWindow
+import com.schwabquant.app.core.quant.shortdte.guide.ShortDteGuideCategory
 import com.schwabquant.app.core.security.BiometricAuthResult
 import com.schwabquant.app.core.security.BiometricGate
 import com.schwabquant.app.core.security.CredentialVault
@@ -31,6 +40,7 @@ import com.schwabquant.app.domain.model.MarketDataOrigin
 import com.schwabquant.app.domain.model.StagedOrderHolder
 import com.schwabquant.app.domain.repository.MarketDataRepository
 import com.schwabquant.app.domain.repository.PortfolioRepository
+import com.schwabquant.app.domain.repository.ShortDteBacktestDataRepository
 import com.schwabquant.app.domain.repository.ShortDteConfigRepository
 import com.schwabquant.app.domain.usecase.ExecutionDomainFirewall
 import com.schwabquant.app.service.ShortDteDaemonState
@@ -68,7 +78,9 @@ class ShortDteDeskViewModel @Inject constructor(
     private val credentialVault: CredentialVault,
     private val shortDteCoordinator: ShortDteSentinelCoordinator,
     private val liveLeaseManager: ShortDteLiveLeaseManager,
-    private val biometricGate: BiometricGate
+    private val biometricGate: BiometricGate,
+    private val backtestDataRepository: ShortDteBacktestDataRepository,
+    private val backtestRunner: ShortDteBacktestRunner
 ) : ViewModel() {
 
     internal var nowEpochMsProvider: () -> Long = System::currentTimeMillis
@@ -79,6 +91,8 @@ class ShortDteDeskViewModel @Inject constructor(
 
     private var evaluateJob: Job? = null
     private var evaluateToken: Long = 0L
+    private var backtestJob: Job? = null
+    private var backtestToken: Long = 0L
 
     private val selectedTabState = MutableStateFlow(ShortDteDeskTab.LIVE_DESK)
     private val selectedSymbolState = MutableStateFlow(
@@ -105,6 +119,16 @@ class ShortDteDeskViewModel @Inject constructor(
     private val statusState = MutableStateFlow<String?>(null)
     private val errorState = MutableStateFlow<String?>(null)
     private val latestModeState = MutableStateFlow(ExecutionMode.SHADOW)
+
+    private val backtestOptionsState = MutableStateFlow(BacktestOptions())
+    private val backtestRunningState = MutableStateFlow(false)
+    private val backtestImportingState = MutableStateFlow(false)
+    private val backtestProgressState = MutableStateFlow<ShortDteBacktestProgress?>(null)
+    private val backtestImportReportState = MutableStateFlow<HistoricalChainImportReport?>(null)
+    private val backtestResultState = MutableStateFlow<ShortDteBacktestComparisonResult?>(null)
+    private val backtestUsedUnsavedFormState = MutableStateFlow(false)
+    private val backtestErrorState = MutableStateFlow<String?>(null)
+    private val guideState = MutableStateFlow(ShortDteGuideUiState())
 
     private val layer2Helper = ShortDteLayer2SignalEngine()
 
@@ -148,23 +172,64 @@ class ShortDteDeskViewModel @Inject constructor(
     private val bannerStateFlow = combine(
         statusState,
         errorState,
-        accountSummaryFlow
-    ) { status, error, accountSummary ->
-        Triple(status, error, accountSummary)
+        accountSummaryFlow,
+        guideState
+    ) { status, error, accountSummary, guide ->
+        BannerAndGuideBundle(status, error, accountSummary, guide)
+    }
+
+    private val backtestMetaFlow = combine(
+        backtestOptionsState,
+        backtestRunningState,
+        backtestImportingState,
+        backtestProgressState,
+        backtestDataRepository.importedCoverage
+    ) { opts, running, importing, progress, coverage ->
+        BacktestMetaBundle(opts, running, importing, progress, coverage)
+    }
+
+    private val backtestOutputFlow = combine(
+        backtestImportReportState,
+        backtestResultState,
+        backtestUsedUnsavedFormState,
+        backtestErrorState
+    ) { importReport, result, usedUnsaved, err ->
+        BacktestOutputBundle(importReport, result, usedUnsaved, err)
+    }
+
+    private val backtestUiStateFlow = combine(
+        backtestMetaFlow,
+        backtestOutputFlow
+    ) { meta, out ->
+        ShortDteBacktestUiState(
+            window = meta.options.window,
+            chainMode = meta.options.chainMode,
+            compareVsConfig9 = meta.options.compareVsConfig9,
+            forceRefreshBars = meta.options.forceRefreshBars,
+            isRunning = meta.isRunning,
+            isImportingChains = meta.isImporting,
+            progress = meta.progress,
+            importedCoverage = meta.coverage,
+            lastImportReport = out.importReport,
+            result = out.result,
+            evaluatedUsingUnsavedGuidedForm = out.usedUnsavedForm,
+            errorMessage = out.errorMessage
+        )
     }
 
     val uiState: StateFlow<ShortDteDeskUiState> = combine(
         coreStateFlow,
         deskRuntimeFlow,
         labStateFlow,
-        bannerStateFlow
-    ) { core, runtime, lab, banners ->
+        bannerStateFlow,
+        backtestUiStateFlow
+    ) { core, runtime, lab, banners, backtestUi ->
         val safeSnapshot = runtime.snapshot?.takeIf { snap ->
             snap.evaluatedMode == core.mode &&
                 (core.mode != ExecutionMode.LIVE || snap.isAllLiveOrigin)
         }
         val daemon = runtime.daemonState
-        val accountSummary = banners.third?.takeIf { it.executionMode == core.mode }
+        val accountSummary = banners.accountSummary?.takeIf { it.executionMode == core.mode }
         val nlv = accountSummary?.netLiquidationValue?.toDouble()?.takeIf { it.isFinite() && it > 0.0 }
         val optionBp = accountSummary?.optionBuyingPower?.toDouble()?.takeIf { it.isFinite() }
         val config = core.activeProfile.config
@@ -200,8 +265,8 @@ class ShortDteDeskViewModel @Inject constructor(
             rawJsonText = lab.rawJsonText,
             customProfileNameInput = lab.customProfileNameInput,
             validationErrors = lab.validationErrors,
-            statusMessage = banners.first,
-            errorMessage = banners.second,
+            statusMessage = banners.status,
+            errorMessage = banners.error,
             armingStatus = daemon.armingStatusForMode(core.mode),
             activeLiveLease = daemon.liveLease.takeIf { core.mode == ExecutionMode.LIVE },
             lastLeaseRevokeReason = daemon.lastLeaseRevokeReason,
@@ -213,7 +278,17 @@ class ShortDteDeskViewModel @Inject constructor(
             availableOptionBuyingPowerUsd = optionBp,
             ivRankSource = safeSnapshot?.ivRankSource ?: ShortDteIvRankResolver.SOURCE_UNAVAILABLE,
             daysUntilLatestCatalyst = daysUntilLatestCatalyst,
-            isCatalystCalendarStale = isCatalystCalendarStale
+            isCatalystCalendarStale = isCatalystCalendarStale,
+            backtest = backtestUi.let { bt ->
+                if (core.mode == ExecutionMode.LIVE &&
+                    bt.result?.candidate?.datasetOrigin == "DEMO_SYNTHETIC"
+                ) {
+                    bt.copy(result = null)
+                } else {
+                    bt
+                }
+            },
+            guide = banners.guide
         )
     }.stateIn(
         scope = viewModelScope,
@@ -238,6 +313,15 @@ class ShortDteDeskViewModel @Inject constructor(
                     evaluateToken++
                     isEvaluatingState.value = false
                     snapshotState.value = null
+                    backtestJob?.cancel()
+                    backtestToken++
+                    backtestRunningState.value = false
+                    backtestProgressState.value = null
+                    if (mode == ExecutionMode.LIVE &&
+                        backtestResultState.value?.candidate?.datasetOrigin == "DEMO_SYNTHETIC"
+                    ) {
+                        backtestResultState.value = null
+                    }
                     showLiveArmRiskDialogState.value = false
                     errorState.value = null
                     statusState.value = null
@@ -276,6 +360,30 @@ class ShortDteDeskViewModel @Inject constructor(
         selectedTabState.value = tab
     }
 
+    fun openUserGuide(focusedEntryId: String? = null) {
+        guideState.value = guideState.value.copy(
+            focusedEntryId = focusedEntryId,
+            selectedCategory = if (focusedEntryId != null) {
+                ShortDteGuideCategory.ALL
+            } else {
+                guideState.value.selectedCategory
+            }
+        )
+        selectedTabState.value = ShortDteDeskTab.GUIDE
+    }
+
+    fun updateGuideSearchQuery(query: String) {
+        guideState.value = guideState.value.copy(searchQuery = query)
+    }
+
+    fun selectGuideCategory(category: ShortDteGuideCategory) {
+        guideState.value = guideState.value.copy(selectedCategory = category)
+    }
+
+    fun clearGuideFocus() {
+        guideState.value = guideState.value.copy(focusedEntryId = null)
+    }
+
     fun selectSymbol(rawSymbol: String) {
         val clean = rawSymbol.trim().uppercase(Locale.US)
         if (clean.isEmpty()) return
@@ -285,6 +393,167 @@ class ShortDteDeskViewModel @Inject constructor(
     fun clearBanners() {
         statusState.value = null
         errorState.value = null
+    }
+
+    fun updateBacktestOptions(
+        window: ShortDteBacktestWindow = backtestOptionsState.value.window,
+        chainMode: ShortDteBacktestChainMode = backtestOptionsState.value.chainMode,
+        compareVsConfig9: Boolean = backtestOptionsState.value.compareVsConfig9,
+        forceRefreshBars: Boolean = backtestOptionsState.value.forceRefreshBars
+    ) {
+        backtestOptionsState.value = BacktestOptions(
+            window = window,
+            chainMode = chainMode,
+            compareVsConfig9 = compareVsConfig9,
+            forceRefreshBars = forceRefreshBars
+        )
+    }
+
+    fun runBacktest() {
+        backtestJob?.cancel()
+        val token = ++backtestToken
+        backtestJob = viewModelScope.launch {
+            backtestRunningState.value = true
+            backtestErrorState.value = null
+            backtestProgressState.value = ShortDteBacktestProgress("Preparing backtest", 0.02f)
+            try {
+                val mode = preferences.executionMode.first()
+                val activeProfile = shortDteConfigRepository.activeProfile.value
+                val formApplied = guidedFormState.value.applyTo(activeProfile.config).getOrNull()
+                val hasValidUnsavedGuidedChanges = formApplied != null && formApplied != activeProfile.config
+                val effectiveConfig = formApplied ?: activeProfile.config
+                val effectiveName = if (hasValidUnsavedGuidedChanges) {
+                    "${activeProfile.name} (Unsaved Draft)"
+                } else {
+                    activeProfile.name
+                }
+                val opts = backtestOptionsState.value
+                val datasetResult = backtestDataRepository.loadBacktestDataset(
+                    symbols = effectiveConfig.primarySymbols,
+                    window = opts.window,
+                    executionMode = mode,
+                    forceRefresh = opts.forceRefreshBars,
+                    allowLiveNetwork = true,
+                    onProgress = { progress ->
+                        if (token == backtestToken) {
+                            backtestProgressState.value = progress.copy(fraction = progress.fraction * 0.40f)
+                        }
+                    }
+                )
+                val dataset = datasetResult.getOrElse { err ->
+                    if (token == backtestToken) {
+                        backtestErrorState.value = err.message ?: "Failed to load historical 5m bars for backtest."
+                    }
+                    return@launch
+                }
+                if (mode == ExecutionMode.LIVE && dataset.originLabel == "DEMO_SYNTHETIC") {
+                    if (token == backtestToken) {
+                        backtestResultState.value = null
+                        backtestErrorState.value = "LIVE backtest blocked: DEMO_SYNTHETIC dataset rejected."
+                    }
+                    return@launch
+                }
+
+                val request = ShortDteBacktestRunRequest(
+                    config = effectiveConfig,
+                    profileName = effectiveName,
+                    window = opts.window,
+                    chainMode = opts.chainMode,
+                    compareVsConfig9 = opts.compareVsConfig9
+                )
+                val shardLoader = backtestDataRepository.createShardLoader()
+                val comparison = withContext(computeDispatcher) {
+                    backtestRunner.runComparison(
+                        dataset = dataset,
+                        request = request,
+                        chainPortFactory = { chainMode ->
+                            ShortDteBacktestChainPort(
+                                chainMode = chainMode,
+                                shardLoader = shardLoader
+                            )
+                        },
+                        onProgress = { progress ->
+                            if (token == backtestToken) {
+                                backtestProgressState.value = progress.copy(
+                                    fraction = 0.40f + progress.fraction * 0.60f
+                                )
+                            }
+                        }
+                    )
+                }
+
+                val modeNow = preferences.executionMode.first()
+                if (token != backtestToken || modeNow != mode) return@launch
+                if (modeNow == ExecutionMode.LIVE && comparison.candidate.datasetOrigin == "DEMO_SYNTHETIC") {
+                    backtestResultState.value = null
+                    backtestErrorState.value = "LIVE backtest blocked: DEMO_SYNTHETIC result rejected."
+                    return@launch
+                }
+
+                backtestUsedUnsavedFormState.value = hasValidUnsavedGuidedChanges
+                backtestResultState.value = comparison
+                backtestErrorState.value = null
+                statusState.value = "Backtest complete: ${comparison.candidate.tradeCount} trades (${comparison.candidate.datasetOrigin})."
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (token == backtestToken) {
+                    backtestErrorState.value = t.message ?: "Short-DTE backtest failed."
+                }
+            } finally {
+                if (token == backtestToken) {
+                    backtestRunningState.value = false
+                    backtestProgressState.value = null
+                }
+            }
+        }
+    }
+
+    fun cancelBacktest() {
+        backtestJob?.cancel()
+        backtestToken++
+        backtestRunningState.value = false
+        backtestProgressState.value = null
+        statusState.value = "Backtest cancelled."
+    }
+
+    fun importHistoricalChainUri(uriString: String, displayName: String) {
+        viewModelScope.launch {
+            backtestImportingState.value = true
+            backtestErrorState.value = null
+            try {
+                backtestDataRepository.importHistoricalChainUri(
+                    uriString = uriString,
+                    displayName = displayName,
+                    onProgress = { backtestProgressState.value = it }
+                ).onSuccess { report ->
+                    backtestImportReportState.value = report
+                    statusState.value = "Imported ${report.sessionsWritten} sessions (${report.snapshotsWritten} snapshots) from ${report.sourceName}."
+                }.onFailure { err ->
+                    backtestErrorState.value = err.message ?: "Failed to import historical chain file."
+                }
+            } finally {
+                backtestImportingState.value = false
+                backtestProgressState.value = null
+            }
+        }
+    }
+
+    fun clearImportedHistoricalChains(symbol: String? = null) {
+        viewModelScope.launch {
+            backtestDataRepository.clearImportedHistoricalChains(symbol)
+                .onSuccess {
+                    backtestImportReportState.value = null
+                    statusState.value = if (symbol.isNullOrBlank()) {
+                        "Cleared all imported historical option chain shards."
+                    } else {
+                        "Cleared imported chain shards for $symbol."
+                    }
+                }
+                .onFailure { err ->
+                    backtestErrorState.value = err.message ?: "Failed to clear imported chains."
+                }
+        }
     }
 
     fun armShadowAutoExecution(onStartSentinelService: () -> Result<Unit>) {
@@ -1362,6 +1631,35 @@ class ShortDteDeskViewModel @Inject constructor(
         val rawJsonText: String,
         val customProfileNameInput: String,
         val validationErrors: List<String>
+    )
+
+    private data class BannerAndGuideBundle(
+        val status: String?,
+        val error: String?,
+        val accountSummary: AccountSummary?,
+        val guide: ShortDteGuideUiState
+    )
+
+    private data class BacktestOptions(
+        val window: ShortDteBacktestWindow = ShortDteBacktestWindow.SESSIONS_60,
+        val chainMode: ShortDteBacktestChainMode = ShortDteBacktestChainMode.IMPORTED_WITH_SYNTHETIC_FALLBACK,
+        val compareVsConfig9: Boolean = true,
+        val forceRefreshBars: Boolean = false
+    )
+
+    private data class BacktestMetaBundle(
+        val options: BacktestOptions,
+        val isRunning: Boolean,
+        val isImporting: Boolean,
+        val progress: ShortDteBacktestProgress?,
+        val coverage: List<com.schwabquant.app.core.quant.shortdte.backtest.ImportedChainSymbolCoverage>
+    )
+
+    private data class BacktestOutputBundle(
+        val importReport: HistoricalChainImportReport?,
+        val result: ShortDteBacktestComparisonResult?,
+        val usedUnsavedForm: Boolean,
+        val errorMessage: String?
     )
 
     companion object {
